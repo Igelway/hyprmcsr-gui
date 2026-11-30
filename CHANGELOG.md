@@ -40,7 +40,7 @@ Initial Rust rewrite.
   capture/conflict detection, tools/repositories tab, first-run wizard,
   settings (audio, worlds, deps) and typed daemon errors. Mode switching and
   mode editing are intentionally not in the GUI (hotkeys + Advanced JSON only).
-- GUI redesign for beginners (English UI): Dashboard, Profile, Hotkeys, Programs,
+- GUI redesign for beginners (English UI): Dashboard, Profile, Modes, Programs,
   Monitors, Tools & Repos and Settings. Advanced mode is a persisted
   switch with mode sizes/hooks, custom binds, raw commands, paths and the full
   JSON editor; simple mode has switches, inline help and a profile wizard that
@@ -67,6 +67,9 @@ Initial Rust rewrite.
   with a persisted snap switch and temporary free movement while holding Shift.
 - Monitor layout editor: mode selection now combines a dropdown of Hyprland's
   detected `availableModes` (resolution/FPS) with free-form `WxH@Hz` input.
+- Replaced the Hotkeys tab with a Modes tab: add/edit/rename/delete modes with
+  size, optional sensitivity and hotkey capture; delete removes the mode and its
+  bind. Switching remains hotkey-only.
 - Jingle v1.3.0 Resizing review; see `docs/JINGLE.md`. No sizes/presets or GUI
   mode controls were shipped.
 - Packaging script for `.deb`/tar and optional AppImage, desktop entry, docs,

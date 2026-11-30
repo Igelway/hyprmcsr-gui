@@ -235,3 +235,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .repo-main { display: flex; flex-direction: column; gap: 0.1rem; }
 .repo-form { margin-top: 0.9rem; padding-top: 0.8rem; border-top: 1px solid var(--border); }
 .repo-form h3 { margin-top: 0; }
+
+.mode-row-main { display: flex; flex-direction: column; gap: 0.15rem; }
+.mode-meta { display: flex; gap: 0.6rem; flex-wrap: wrap; color: var(--muted); }

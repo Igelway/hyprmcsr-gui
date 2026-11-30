@@ -14,7 +14,7 @@ timing and the PrismLauncher wrapper contract are compatible.
 |---|---|
 | M1 core config + state engine + Hyprland IPC + CLI + tests | done |
 | M2 session/destroy, Prism wrapper, window discovery, audio move, sensitivity restore | done |
-| M3 GUI (Tauri v2 + Svelte/TS) | beginner redesign: Dashboard, Profile, Hotkeys, Programs, Monitors, Tools & Repos, Settings; Advanced slider; profile wizard; modes only via hotkeys |
+| M3 GUI (Tauri v2 + Svelte/TS) | beginner redesign: Dashboard, Profile, Modes, Programs, Monitors, Tools & Repos, Settings; Advanced slider; profile wizard; mode editing but switching only via hotkeys |
 | M4 wizard surface, dependency check, JAR downloads, audio splitter, world cleanup | core done, GUI screens present |
 | M5 packaging scripts, docs, migration, parity | done (packaging script; not run in CI) |
 
@@ -60,11 +60,12 @@ npm run build          # frontend
 npx tauri build        # desktop bundle (needs WebKitGTK/GTK; see packaging)
 ```
 
-The GUI has Dashboard, Profile, Hotkeys, Programs, Monitors, Tools & Repos and
+The GUI has Dashboard, Profile, Modes, Programs, Monitors, Tools & Repos and
 Settings. Simple mode is the default; the persisted **Advanced** switch reveals
-mode sizes/hooks, custom binds, raw commands, paths and the full JSON editor.
-Mode switching is deliberately hotkey-only. The Monitors tab wraps the optional
-Rust `monitors` layout (the former `mcsr-monitors.sh` behaviour).
+hooks, custom binds, raw commands, paths and the full JSON editor. Modes are
+added/edited (including their hotkeys) in the Modes tab, but switching is
+deliberately hotkey-only. The Monitors tab wraps the optional Rust `monitors`
+layout (the former `mcsr-monitors.sh` behaviour).
 
 The GUI backend needs the `hyprmcsr` CLI in `PATH` (or `HYPRMCSR_BIN`) so it can
 auto-start the daemon.

@@ -6,7 +6,7 @@
   type Tab =
     | "dashboard"
     | "profile"
-    | "hotkeys"
+    | "modes"
     | "programs"
     | "monitors"
     | "tools"
@@ -15,7 +15,7 @@
   const tabs: { id: Tab; label: string }[] = [
     { id: "dashboard", label: "Dashboard" },
     { id: "profile", label: "Profile" },
-    { id: "hotkeys", label: "Hotkeys" },
+    { id: "modes", label: "Modes" },
     { id: "programs", label: "Programs" },
     { id: "monitors", label: "Monitors" },
     { id: "tools", label: "Tools & Repos" },
@@ -127,11 +127,12 @@
     profileConfig = null;
     monitorData = null;
     monitorJson = "";
+    resetModeForm();
     await refreshAll();
-    if (tab === "profile" || tab === "programs" || tab === "hotkeys") {
+    if (tab === "profile" || tab === "programs" || tab === "modes") {
       await loadProfileEditor();
     }
-    if (tab === "hotkeys") await loadBinds();
+    if (tab === "modes") await loadBinds();
     if (tab === "monitors") await loadMonitors();
     if (tab === "programs" || tab === "tools") await loadTools();
     if (tab === "settings") {
@@ -151,7 +152,7 @@
     notice = "";
     if (next === "profile" || next === "programs") loadProfileEditor();
     if (next === "programs") loadTools();
-    if (next === "hotkeys") {
+    if (next === "modes") {
       loadBinds();
       if (!profileConfig) loadProfileEditor();
     }
@@ -706,21 +707,18 @@
     });
   }
 
-  // Hotkeys ---------------------------------------------------------------
+  // Modes -----------------------------------------------------------------
   let binds: any = { toggleBinds: "", modeSwitch: {}, custom: {} };
   let toggleKey = "";
-  let modeName = "";
-  let modeKey = "";
+  let modeFormName = "";
+  let modeFormSize = "";
+  let modeFormSensitivity = "";
+  let modeFormKey = "";
+  let modeEditOriginal: string | null = null;
   let customKey = "";
   let customValue = "";
   let captureTarget: "toggle" | "mode" | "custom" | null = null;
   let captureMessage = "";
-
-  $: availableModes = (() => {
-    const fromProfile = Object.keys(profileConfig?.modeSwitch?.modes ?? {});
-    const fromStatus = status?.availableModes ?? [];
-    return Array.from(new Set([...fromStatus, ...fromProfile])).sort();
-  })();
 
   function normalizedBind(key: string): string {
     return key.replace(/\s+/g, " ").trim().toUpperCase();
@@ -748,8 +746,19 @@
   }
 
   $: toggleConflict = conflictFor(toggleKey, "toggle");
-  $: modeConflict = conflictFor(modeKey, `mode:${modeName}`);
+  $: modeConflict = conflictFor(
+    modeFormKey,
+    modeEditOriginal ? `mode:${modeEditOriginal}` : `mode:${modeFormName.trim()}`,
+  );
   $: customConflict = conflictFor(customKey, `custom:${customKey}`);
+  $: modeRows = Object.entries(profileConfig?.modeSwitch?.modes ?? {})
+    .map(([name, config]: [string, any]) => ({
+      name,
+      size: config?.size ?? "",
+      sensitivity: config?.sensitivity != null ? String(config.sensitivity) : "",
+      key: binds.modeSwitch?.[name] ?? "",
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 
   function hyprKeyFromEvent(event: KeyboardEvent): string | null {
     if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return null;
@@ -816,9 +825,9 @@
     if (!spec) return;
     event.preventDefault();
     if (captureTarget === "toggle") toggleKey = spec;
-    else if (captureTarget === "mode") modeKey = spec;
+    else if (captureTarget === "mode") modeFormKey = spec;
     else customKey = spec;
-    captureMessage = `Erfasst: ${spec}`;
+    captureMessage = `Captured: ${spec}`;
     captureTarget = null;
   }
 
@@ -845,17 +854,110 @@
     });
   }
 
-  async function addModeBind() {
-    if (!modeName.trim() || !modeKey.trim()) return;
-    if (!availableModes.includes(modeName)) {
-      error = `Mode “${modeName}” is not defined in modeSwitch.modes.`;
+  function resetModeForm() {
+    modeEditOriginal = null;
+    modeFormName = "";
+    modeFormSize = "";
+    modeFormSensitivity = "";
+    modeFormKey = "";
+    captureTarget = null;
+  }
+
+  function editMode(name: string) {
+    const config = profileConfig?.modeSwitch?.modes?.[name] ?? {};
+    modeEditOriginal = name;
+    modeFormName = name;
+    modeFormSize = config.size ?? "";
+    modeFormSensitivity =
+      config.sensitivity != null ? String(config.sensitivity) : "";
+    modeFormKey = binds.modeSwitch?.[name] ?? "";
+    captureTarget = null;
+  }
+
+  function sensitivityValue(text: string, original: any): string | number | undefined {
+    const trimmed = text.trim();
+    if (!trimmed) return undefined;
+    const numeric = Number(trimmed);
+    const isNumber = Number.isFinite(numeric);
+    if (typeof original === "string") return trimmed;
+    if (typeof original === "number") return isNumber ? numeric : trimmed;
+    return isNumber ? numeric : trimmed;
+  }
+
+  async function saveMode() {
+    const name = modeFormName.trim();
+    if (!name) {
+      error = "Please enter a mode name.";
       return;
     }
+    if (!/^[A-Za-z0-9._-]+$/.test(name)) {
+      error =
+        "Invalid mode name. Use letters, numbers, dots, underscores and hyphens.";
+      return;
+    }
+    const size = modeFormSize.trim();
+    if (size && size !== "fullscreen" && !/^[1-9]\d*x[1-9]\d*$/.test(size)) {
+      error = "Invalid size. Use WxH (e.g. 350x750) or fullscreen.";
+      return;
+    }
+    const key = modeFormKey.trim();
+    const exclude = modeEditOriginal ? `mode:${modeEditOriginal}` : `mode:${name}`;
+    const conflict = conflictFor(key, exclude);
+    if (conflict) {
+      error = `Hotkey already used by ${conflict}.`;
+      return;
+    }
+    const modes = profileConfig?.modeSwitch?.modes ?? {};
+    if ((!modeEditOriginal || modeEditOriginal !== name) && modes[name]) {
+      error = `Mode “${name}” already exists.`;
+      return;
+    }
+    const originalName = modeEditOriginal;
     await guard(async () => {
-      binds = await api.bindsSet(profile, "mode", modeName.trim(), modeKey.trim());
-      notice = `Hotkey for mode “${modeName}” saved.`;
-      modeName = "";
-      modeKey = "";
+      updateConfig((config) => {
+        config.modeSwitch = config.modeSwitch ?? { default: {}, modes: {} };
+        config.modeSwitch.modes = config.modeSwitch.modes ?? {};
+        config.binds = config.binds ?? {};
+        config.binds.modeSwitch = config.binds.modeSwitch ?? {};
+        const modeMap = config.modeSwitch.modes;
+        const bindMap = config.binds.modeSwitch;
+        const existing = originalName ? modeMap[originalName] : undefined;
+        if (originalName && originalName !== name) {
+          delete modeMap[originalName];
+          delete bindMap[originalName];
+        }
+        const nextMode = { ...(existing ?? modeMap[name] ?? {}) };
+        if (size) nextMode.size = size;
+        else delete nextMode.size;
+        const sensitivity = sensitivityValue(modeFormSensitivity, nextMode.sensitivity);
+        if (sensitivity === undefined) delete nextMode.sensitivity;
+        else nextMode.sensitivity = sensitivity;
+        modeMap[name] = nextMode;
+        if (key) bindMap[name] = key;
+        else delete bindMap[name];
+      });
+      await persistProfile();
+      binds = await api.binds(profile);
+      toggleKey = binds.toggleBinds ?? "";
+      resetModeForm();
+      notice = originalName
+        ? `Mode “${name}” saved.`
+        : `Mode “${name}” added.`;
+    });
+  }
+
+  async function deleteMode(name: string) {
+    if (!confirm(`Delete mode “${name}” and its hotkey?`)) return;
+    await guard(async () => {
+      updateConfig((config) => {
+        if (config.modeSwitch?.modes) delete config.modeSwitch.modes[name];
+        if (config.binds?.modeSwitch) delete config.binds.modeSwitch[name];
+      });
+      await persistProfile();
+      binds = await api.binds(profile);
+      toggleKey = binds.toggleBinds ?? "";
+      if (modeEditOriginal === name) resetModeForm();
+      notice = `Mode “${name}” removed.`;
     });
   }
 
@@ -1583,7 +1685,7 @@
             <h2>Quick access</h2>
             <div class="quick-links">
               <button on:click={() => setTab("profile")}>Set up profile</button>
-              <button on:click={() => setTab("hotkeys")}>Edit hotkeys</button>
+              <button on:click={() => setTab("modes")}>Edit modes</button>
               <button on:click={() => setTab("programs")}>Manage programs</button>
               <button on:click={() => setTab("monitors")}>Monitors</button>
               <button on:click={() => setTab("tools")}>Tools & Repos</button>
@@ -1709,7 +1811,7 @@
             <div class="row wrap">
               <button class="primary" disabled={busy} on:click={saveProfile}>Save profile</button>
               <button disabled={busy} on:click={loadProfileEditor}>Reload</button>
-              <button disabled={busy} on:click={() => setTab("hotkeys")}>Edit hotkeys</button>
+              <button disabled={busy} on:click={() => setTab("modes")}>Edit modes</button>
             </div>
           {:else if profiles.length === 0}
             <div class="empty">
@@ -2032,10 +2134,100 @@
       </section>
     {/if}
 
-    {#if tab === "hotkeys"}
+    {#if tab === "modes"}
       <section class="stack">
         <div class="card">
-          <h2>Enable and disable binds</h2>
+          <div class="card-head">
+            <div>
+              <h2>Modes</h2>
+              <p class="muted small">
+                Modes for profile <strong>{profile}</strong>. Hotkeys switch modes during a
+                session; there are deliberately no mode-switch buttons in the GUI.
+              </p>
+            </div>
+            <button class="primary" disabled={busy} on:click={resetModeForm}>
+              + New mode
+            </button>
+          </div>
+
+          {#if modeRows.length}
+            <ul class="list">
+              {#each modeRows as row}
+                <li>
+                  <span class="mode-row-main">
+                    <strong>{row.name}</strong>
+                    <span class="mode-meta">
+                      <span class="mono small">{row.size || "default size"}</span>
+                      {#if row.sensitivity}
+                        <span class="mono small">sensitivity {row.sensitivity}</span>
+                      {/if}
+                    </span>
+                  </span>
+                  <span class="row wrap">
+                    <span class="mono small">{row.key || "no hotkey"}</span>
+                    <button class="tiny" disabled={busy} on:click={() => editMode(row.name)}>Edit</button>
+                    <button class="tiny danger" disabled={busy} on:click={() => deleteMode(row.name)}>Delete</button>
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <div class="empty">
+              <strong>No modes configured</strong>
+              <span class="muted">Add the first mode below.</span>
+            </div>
+          {/if}
+        </div>
+
+        <div class="card">
+          <h2>
+            {modeEditOriginal
+              ? `Edit mode “${modeEditOriginal}”`
+              : "Add mode"}
+          </h2>
+          <div class="form-grid">
+            <label class="field">
+              <span>Mode name</span>
+              <input bind:value={modeFormName} placeholder="e.g. tall" />
+              <span class="help">Letters, numbers, dots, underscores, hyphens.</span>
+            </label>
+            <label class="field">
+              <span>Size</span>
+              <input bind:value={modeFormSize} placeholder="e.g. 350x750 or fullscreen" />
+              <span class="help">WxH in pixels, or fullscreen.</span>
+            </label>
+            <label class="field">
+              <span>Sensitivity (optional)</span>
+              <input bind:value={modeFormSensitivity} placeholder="e.g. -0.9" />
+              <span class="help">Leave empty to use the default sensitivity.</span>
+            </label>
+            <label class="field">
+              <span>Hotkey</span>
+              <div class="row wrap">
+                <input bind:value={modeFormKey} placeholder="e.g. ,H" />
+                <button on:click={() => startCapture("mode")}>Capture</button>
+              </div>
+              <span class="help">Optional. The mode is still selectable via CLI/observer.</span>
+            </label>
+          </div>
+          {#if captureTarget === "mode"}<p class="help">{captureMessage}</p>{/if}
+          {#if modeConflict}<p class="bad small">Conflict with {modeConflict}</p>{/if}
+          <div class="row wrap">
+            <button class="primary" disabled={busy} on:click={saveMode}>
+              {modeEditOriginal ? "Save mode" : "Add mode"}
+            </button>
+            {#if modeEditOriginal}
+              <button disabled={busy} on:click={resetModeForm}>Cancel</button>
+            {/if}
+          </div>
+          <p class="help">
+            Hotkeys are installed as Hyprland binds. onEnter/onExit hooks stay in
+            <strong>Profile → Advanced → Modes (modeSwitch)</strong>.
+          </p>
+        </div>
+
+        <div class="card">
+          <h2>Binds toggle hotkey</h2>
           <p class="muted small">
             One hotkey mutes all hyprmcsr binds during the session.
           </p>
@@ -2050,55 +2242,6 @@
           </label>
           {#if captureTarget === "toggle"}<p class="help">{captureMessage}</p>{/if}
           {#if toggleConflict}<p class="bad small">Conflict with {toggleConflict}</p>{/if}
-        </div>
-
-        <div class="card">
-          <h2>Mode hotkeys</h2>
-          <p class="muted small">
-            Modes are switched only with these Hyprland hotkeys. Mode names must exist
-            under <span class="mono">modeSwitch.modes</span> in Advanced mode.
-          </p>
-          {#if Object.keys(binds.modeSwitch ?? {}).length}
-            <ul class="list">
-              {#each Object.entries(binds.modeSwitch ?? {}) as [mode, key]}
-                <li>
-                  <span><strong>{mode}</strong> <span class="mono small">{key}</span></span>
-                  <button class="tiny danger" disabled={busy} on:click={() => removeBind("mode", mode)}>Remove</button>
-                </li>
-              {/each}
-            </ul>
-          {:else}
-            <div class="empty">
-              <strong>No mode hotkeys yet</strong>
-              <span class="muted">Add a mode and a key below.</span>
-            </div>
-          {/if}
-          <div class="form-grid">
-            <label class="field">
-              <span>Mode</span>
-              <select bind:value={modeName}>
-                <option value="">Choose mode…</option>
-                {#each availableModes as mode}
-                  <option value={mode}>{mode}</option>
-                {/each}
-              </select>
-              <span class="help">
-                Available: {availableModes.length ? availableModes.join(", ") : "none (create them in Advanced mode)"}
-              </span>
-            </label>
-            <label class="field">
-              <span>Key combination</span>
-              <div class="row wrap">
-                <input bind:value={modeKey} placeholder="e.g. ,H" />
-                <button on:click={() => startCapture("mode")}>Capture</button>
-              </div>
-            </label>
-          </div>
-          {#if captureTarget === "mode"}<p class="help">{captureMessage}</p>{/if}
-          {#if modeConflict}<p class="bad small">Conflict with {modeConflict}</p>{/if}
-          <div class="row wrap">
-            <button class="primary" disabled={busy} on:click={addModeBind}>Save hotkey</button>
-          </div>
         </div>
 
         {#if advanced}

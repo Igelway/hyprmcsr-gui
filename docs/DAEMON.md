@@ -155,10 +155,12 @@ mode is the default. There is no mode switching in the GUI at all.
      raw `onStart`/`onDestroy`/`onToggleBinds`, deprecated-field warnings and the
      full profile JSON with Apply/Validate/Save/Reload (`config.replace`,
      `config.validateValue`).
-3. **Hotkeys**
-   - Toggle bind and mode binds via `binds.list/set/remove`, key capture and
-     conflict detection. Mode names must exist in `modeSwitch.modes`.
-   - Custom command binds (e.g. OBS) are advanced-only.
+3. **Modes**
+   - Add, edit/rename and delete the profile's modes (`modeSwitch.modes`) with
+     name, size, optional sensitivity and a Hyprland hotkey. Mode binds are
+     written through `binds.set` and conflicts are detected before saving.
+   - There are still no mode-switch buttons: the GUI only edits modes and their
+     hotkeys. Advanced mode adds custom command binds (e.g. OBS).
 4. **Programs**
    - Simple mode lists all run-jar programs (repository names from
      `repositories.json` plus already-configured run-jar commands) as

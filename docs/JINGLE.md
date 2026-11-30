@@ -37,14 +37,15 @@ Files:
 2. **Per-mode sensitivity** remains supported (`sensitivity` is applied on mode
    entry and restored on `normal`; `destroy` restores the pre-session value).
 3. **Hotkey-only mode switching.** Like Jingle's resize hotkeys, switching is
-   done from Hyprland binds, not a GUI button. The GUI intentionally has no
-   mode-switch buttons or mode editor.
+   done from Hyprland binds, not a GUI button. The GUI has a Modes tab for
+   adding/editing modes and their hotkeys, but intentionally no mode-switch
+   buttons.
 
 ## What was not copied, and why
 
-- **GUI mode creation/switching.** Modes are configured in the profile JSON
-  (`modeSwitch`) and triggered only by hotkeys. This keeps the GUI simple and
-  avoids a second control path beside Hyprland binds.
+- **GUI mode switching.** Modes are edited in the Modes tab (or the profile
+  JSON) but triggered only by hotkeys. This avoids a second control path beside
+  Hyprland binds.
 - **Restoring the exact previous rectangle on a second press.** The hyprmcsr
   contract (and this rewrite's non-negotiable compatibility rule) is: pressing
   the active mode again selects `normal`, whose size is `modeSwitch.default`.
@@ -59,12 +60,10 @@ Files:
 
 ## Practical recipe
 
-1. Enable **Advanced** in the GUI header and edit the profile JSON. Add your
-   modes under `modeSwitch.modes` with your own `size` (`WxH` or `fullscreen`),
-   optional `sensitivity` and optional `onEnter`/`onExit` hooks.
-2. Add the hotkeys under **Binds → mode binds** (or edit `binds.modeSwitch`) and
-   capture/set the key.
-3. Save. While a session is running, bind changes are reinstalled immediately;
+1. Open **Modes**, add a mode with name, `size` (`WxH` or `fullscreen`) and
+   optional `sensitivity`; capture its hotkey in the same form. For
+   `onEnter`/`onExit` hooks use Profile → Advanced → `modeSwitch`.
+2. Save. While a session is running, bind changes are reinstalled immediately;
    mode switching itself is only done with the Hyprland hotkeys.
 
 The `normal` mode/default size is what a reset returns to. There are no
