@@ -1,0 +1,728 @@
+use std::process::Command;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpcMode {
+    Legacy,
+    Lua,
+}
+
+pub trait HyprctlRunner: Send + Sync {
+    fn run(&self, args: &[String]) -> Result<String>;
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcessRunner {
+    pub binary: String,
+    pub env: Vec<(String, String)>,
+}
+
+impl Default for ProcessRunner {
+    fn default() -> Self {
+        Self {
+            binary: "hyprctl".to_string(),
+            env: Vec::new(),
+        }
+    }
+}
+
+impl ProcessRunner {
+    pub fn new(binary: impl Into<String>) -> Self {
+        Self {
+            binary: binary.into(),
+            env: Vec::new(),
+        }
+    }
+
+    pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+}
+
+impl HyprctlRunner for ProcessRunner {
+    fn run(&self, args: &[String]) -> Result<String> {
+        let output = Command::new(&self.binary)
+            .args(args)
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .output()
+            .map_err(|err| Error::Hyprctl(format!("cannot execute {}: {err}", self.binary)))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(Error::Hyprctl(format!(
+                "{} {} failed ({}): {}{}",
+                self.binary,
+                args.join(" "),
+                output.status,
+                stderr.trim(),
+                stdout.trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    pub address: String,
+    pub pid: Option<i64>,
+    pub class: Option<String>,
+    pub title: Option<String>,
+    pub monitor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Monitor {
+    pub id: String,
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+    pub refresh_rate: f64,
+    pub disabled: bool,
+}
+
+impl Monitor {
+    pub fn center(&self) -> (f64, f64) {
+        let scale = if self.scale == 0.0 { 1.0 } else { self.scale };
+        (
+            self.x + self.width / scale / 2.0,
+            self.y + self.height / scale / 2.0,
+        )
+    }
+
+    pub fn logical_size(&self) -> (f64, f64) {
+        let scale = if self.scale == 0.0 { 1.0 } else { self.scale };
+        (self.width / scale, self.height / scale)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawClient {
+    address: String,
+    #[serde(default)]
+    pid: Option<i64>,
+    #[serde(default)]
+    class: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    monitor: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct RawMonitor {
+    id: Value,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    x: f64,
+    #[serde(default)]
+    y: f64,
+    #[serde(default)]
+    width: f64,
+    #[serde(default)]
+    height: f64,
+    #[serde(default = "one")]
+    scale: f64,
+    #[serde(default, rename = "refreshRate")]
+    refresh_rate: f64,
+    #[serde(default)]
+    disabled: bool,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+pub struct Hyprland {
+    pub mode: IpcMode,
+    runner: Box<dyn HyprctlRunner>,
+}
+
+impl Hyprland {
+    pub fn with_runner(mode: IpcMode, runner: Box<dyn HyprctlRunner>) -> Self {
+        Self { mode, runner }
+    }
+
+    pub fn process() -> Self {
+        let runner = ProcessRunner::default();
+        let mode = runner
+            .run(&["systeminfo".to_string()])
+            .ok()
+            .map(|text| ipc_mode_from_systeminfo(&text))
+            .unwrap_or(IpcMode::Legacy);
+        Self {
+            mode,
+            runner: Box::new(runner),
+        }
+    }
+
+    pub fn detect_with(runner: &dyn HyprctlRunner) -> IpcMode {
+        match runner.run(&["systeminfo".to_string()]) {
+            Ok(text) => ipc_mode_from_systeminfo(&text),
+            Err(_) => IpcMode::Legacy,
+        }
+    }
+
+    pub fn mode(&self) -> IpcMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: IpcMode) {
+        self.mode = mode;
+    }
+
+    pub fn refresh_mode(&mut self) {
+        self.mode = Self::detect_with(self.runner.as_ref());
+    }
+
+    pub fn bind(&self, key: &str, command: &str, flags: &str) -> Result<()> {
+        self.run_call(bind_call(self.mode, key, command, flags)?)
+    }
+
+    pub fn unbind(&self, key: &str) -> Result<()> {
+        self.run_call(unbind_call(self.mode, key))
+    }
+
+    pub fn set_sensitivity(&self, value: &str) -> Result<()> {
+        self.run_call(sensitivity_call(self.mode, value))
+    }
+
+    pub fn focus_window(&self, address: &str) -> Result<()> {
+        self.run_call(focus_call(self.mode, address))
+    }
+
+    pub fn resize_window(&self, address: &str, width: u32, height: u32) -> Result<()> {
+        self.run_call(resize_call(self.mode, address, width, height))
+    }
+
+    pub fn center_window(&self, address: &str) -> Result<()> {
+        self.run_call(center_call(self.mode, address))
+    }
+
+    pub fn set_floating(&self, address: &str) -> Result<()> {
+        self.run_call(floating_call(self.mode, address))
+    }
+
+    pub fn set_window_prop(&self, address: &str, prop: &str, value: &str) -> Result<()> {
+        self.run_call(setprop_call(self.mode, address, prop, value))
+    }
+
+    pub fn move_cursor(&self, x: f64, y: f64) -> Result<()> {
+        self.run_call(move_cursor_call(self.mode, x, y))
+    }
+
+    /// Applies a monitor layout entry (`output`, mode, position, scale).
+    pub fn apply_monitor(
+        &self,
+        output: &str,
+        mode: &str,
+        position: &str,
+        scale: f64,
+    ) -> Result<()> {
+        self.run_call(monitor_call(self.mode, output, mode, position, scale))
+    }
+
+    pub fn get_sensitivity(&self) -> Result<Option<String>> {
+        let raw =
+            self.runner
+                .run(&["getoption".into(), "input:sensitivity".into(), "-j".into()])?;
+        let value: Value = serde_json::from_str(&raw)
+            .map_err(|err| Error::Hyprctl(format!("cannot parse sensitivity: {err}")))?;
+        let float = value.get("float").and_then(Value::as_f64);
+        let int = value.get("int").and_then(Value::as_i64);
+        Ok(float
+            .map(|v| v.to_string())
+            .or_else(|| int.map(|v| v.to_string())))
+    }
+
+    pub fn clients(&self) -> Result<Vec<Client>> {
+        let raw = self.runner.run(&["clients".into(), "-j".into()])?;
+        parse_clients(&raw)
+    }
+
+    pub fn monitors(&self) -> Result<Vec<Monitor>> {
+        let raw = self.runner.run(&["monitors".into(), "-j".into()])?;
+        parse_monitors(&raw)
+    }
+
+    pub fn window(&self, address: &str) -> Result<Option<Client>> {
+        Ok(self
+            .clients()?
+            .into_iter()
+            .find(|client| client.address == address))
+    }
+
+    pub fn window_exists(&self, address: &str) -> Result<bool> {
+        Ok(self.window(address)?.is_some())
+    }
+
+    pub fn monitor_by_id_or_name(&self, id_or_name: &str) -> Result<Option<Monitor>> {
+        Ok(self
+            .monitors()?
+            .into_iter()
+            .find(|monitor| monitor.id == id_or_name || monitor.name == id_or_name))
+    }
+
+    pub fn monitor_for_window(&self, address: &str) -> Result<Option<Monitor>> {
+        let Some(client) = self.window(address)? else {
+            return Ok(None);
+        };
+        let Some(monitor_id) = client.monitor else {
+            return Ok(None);
+        };
+        self.monitor_by_id_or_name(&monitor_id)
+    }
+
+    pub fn cursor_center(&self, monitor_id_or_name: &str) -> Result<Option<(f64, f64)>> {
+        Ok(self
+            .monitor_by_id_or_name(monitor_id_or_name)?
+            .map(|monitor| monitor.center()))
+    }
+
+    fn run_call(&self, call: Vec<String>) -> Result<()> {
+        self.runner.run(&call).map(|_| ())
+    }
+}
+
+pub fn ipc_mode_from_systeminfo(text: &str) -> IpcMode {
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() == "configProvider" && value.trim() == "lua" {
+            return IpcMode::Lua;
+        }
+    }
+    IpcMode::Legacy
+}
+
+pub fn lua_key(spec: &str) -> String {
+    let Some((mods, key)) = spec.split_once(',') else {
+        return spec.trim().to_string();
+    };
+    let mods = mods.trim();
+    let key = key.trim();
+    if mods.is_empty() {
+        return key.to_string();
+    }
+    let mods = mods.split_whitespace().collect::<Vec<_>>().join(" + ");
+    format!("{mods} + {key}")
+}
+
+pub fn lua_string(value: &str) -> String {
+    format!("[==[{value}]==]")
+}
+
+pub fn bind_call(mode: IpcMode, key: &str, command: &str, flags: &str) -> Result<Vec<String>> {
+    match mode {
+        IpcMode::Legacy => Ok(vec![
+            "-q".into(),
+            "keyword".into(),
+            format!("bind{flags}"),
+            format!("{key},exec,{command}"),
+        ]),
+        IpcMode::Lua => {
+            let lua_flags = match flags {
+                "" => "",
+                "ni" => ", { non_consuming = true, ignore_mods = true }",
+                other => {
+                    return Err(Error::Hyprctl(format!(
+                        "unsupported bind flags {other:?} for Hyprland Lua IPC"
+                    )))
+                }
+            };
+            Ok(vec![
+                "-q".into(),
+                "eval".into(),
+                format!(
+                    "hl.bind({}, hl.dsp.exec_cmd({}){})",
+                    lua_string(&lua_key(key)),
+                    lua_string(command),
+                    lua_flags
+                ),
+            ])
+        }
+    }
+}
+
+pub fn unbind_call(mode: IpcMode, key: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec!["-q".into(), "keyword".into(), "unbind".into(), key.into()],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!("hl.unbind({})", lua_string(&lua_key(key))),
+        ],
+    }
+}
+
+pub fn sensitivity_call(mode: IpcMode, value: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "--".into(),
+            "keyword".into(),
+            "input:sensitivity".into(),
+            value.into(),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!("hl.config({{ input = {{ sensitivity = {value} }} }})"),
+        ],
+    }
+}
+
+pub fn focus_call(mode: IpcMode, address: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "focuswindow".into(),
+            format!("address:{address}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!("hl.dispatch(hl.dsp.focus({{ window = \"address:{address}\" }}))"),
+        ],
+    }
+}
+
+pub fn resize_call(mode: IpcMode, address: &str, width: u32, height: u32) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "resizewindowpixel".into(),
+            format!("exact {width} {height},address:{address}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"address:{address}\" }}))"
+            ),
+        ],
+    }
+}
+
+pub fn center_call(mode: IpcMode, address: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec!["-q".into(), "dispatch".into(), "centerwindow".into()],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!("hl.dispatch(hl.dsp.window.center({{ window = \"address:{address}\" }}))"),
+        ],
+    }
+}
+
+pub fn floating_call(mode: IpcMode, address: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "setfloating".into(),
+            format!("address:{address}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.float({{ action = \"set\", window = \"address:{address}\" }}))"
+            ),
+        ],
+    }
+}
+
+pub fn setprop_call(mode: IpcMode, address: &str, prop: &str, value: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "setprop".into(),
+            format!("address:{address}"),
+            prop.into(),
+            value.into(),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.set_prop({{ prop = \"{prop}\", value = \"{value}\", window = \"address:{address}\" }}))"
+            ),
+        ],
+    }
+}
+
+pub fn move_cursor_call(mode: IpcMode, x: f64, y: f64) -> Vec<String> {
+    let x = format_number(x);
+    let y = format_number(y);
+    match mode {
+        IpcMode::Legacy => vec!["-q".into(), "dispatch".into(), "movecursor".into(), x, y],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!("hl.dispatch(hl.dsp.cursor.move({{ x = {x}, y = {y} }}))"),
+        ],
+    }
+}
+
+pub fn monitor_call(
+    mode: IpcMode,
+    output: &str,
+    monitor_mode: &str,
+    position: &str,
+    scale: f64,
+) -> Vec<String> {
+    let scale = format_number(scale);
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "keyword".into(),
+            "monitor".into(),
+            format!("{output},{monitor_mode},{position},{scale}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.monitor({{ output = {}, mode = {}, position = {}, scale = {scale} }})",
+                lua_string(output),
+                lua_string(monitor_mode),
+                lua_string(position)
+            ),
+        ],
+    }
+}
+
+fn format_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{}", value as i64)
+    } else {
+        value.to_string()
+    }
+}
+
+pub fn parse_clients(raw: &str) -> Result<Vec<Client>> {
+    let raw: Vec<RawClient> = serde_json::from_str(raw)
+        .map_err(|err| Error::Hyprctl(format!("cannot parse hyprctl clients JSON: {err}")))?;
+    Ok(raw
+        .into_iter()
+        .map(|client| Client {
+            address: client.address,
+            pid: client.pid,
+            class: client.class,
+            title: client.title,
+            monitor: client.monitor.map(|value| match value {
+                Value::String(s) => s,
+                other => other.to_string(),
+            }),
+        })
+        .collect())
+}
+
+pub fn parse_monitors(raw: &str) -> Result<Vec<Monitor>> {
+    let raw: Vec<RawMonitor> = serde_json::from_str(raw)
+        .map_err(|err| Error::Hyprctl(format!("cannot parse hyprctl monitors JSON: {err}")))?;
+    Ok(raw
+        .into_iter()
+        .map(|monitor| Monitor {
+            id: match monitor.id {
+                Value::String(s) => s,
+                other => other.to_string(),
+            },
+            name: monitor.name.unwrap_or_default(),
+            x: monitor.x,
+            y: monitor.y,
+            width: monitor.width,
+            height: monitor.height,
+            scale: monitor.scale,
+            refresh_rate: monitor.refresh_rate,
+            disabled: monitor.disabled,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_lua_provider() {
+        let text = "Hyprland 0.57.0\nconfigProvider: lua\nother: x\n";
+        assert_eq!(ipc_mode_from_systeminfo(text), IpcMode::Lua);
+        assert_eq!(
+            ipc_mode_from_systeminfo("configProvider: hyprlang"),
+            IpcMode::Legacy
+        );
+        assert_eq!(ipc_mode_from_systeminfo("garbage"), IpcMode::Legacy);
+    }
+
+    #[test]
+    fn lua_key_conversion() {
+        assert_eq!(lua_key(",HOME"), "HOME");
+        assert_eq!(lua_key("HOME"), "HOME");
+        assert_eq!(lua_key("SUPER SHIFT, Q"), "SUPER + SHIFT + Q");
+        assert_eq!(lua_key("  ,  X  "), "X");
+    }
+
+    #[test]
+    fn legacy_bind_golden() {
+        assert_eq!(
+            bind_call(IpcMode::Legacy, ",HOME", "hyprmcsr toggle-binds", "").unwrap(),
+            vec!["-q", "keyword", "bind", ",HOME,exec,hyprmcsr toggle-binds"]
+        );
+        assert_eq!(
+            bind_call(IpcMode::Legacy, ",H", "cmd", "ni").unwrap(),
+            vec!["-q", "keyword", "bindni", ",H,exec,cmd"]
+        );
+        assert_eq!(
+            unbind_call(IpcMode::Legacy, ",HOME"),
+            vec!["-q", "keyword", "unbind", ",HOME"]
+        );
+    }
+
+    #[test]
+    fn lua_bind_golden() {
+        assert_eq!(
+            bind_call(IpcMode::Lua, ",HOME", "hyprmcsr toggle-binds", "").unwrap(),
+            vec![
+                "-q",
+                "eval",
+                "hl.bind([==[HOME]==], hl.dsp.exec_cmd([==[hyprmcsr toggle-binds]==]))"
+            ]
+        );
+        assert_eq!(
+            bind_call(IpcMode::Lua, "SUPER SHIFT, Q", "cmd", "ni").unwrap(),
+            vec![
+                "-q",
+                "eval",
+                "hl.bind([==[SUPER + SHIFT + Q]==], hl.dsp.exec_cmd([==[cmd]==]), { non_consuming = true, ignore_mods = true })"
+            ]
+        );
+        assert_eq!(
+            unbind_call(IpcMode::Lua, ",HOME"),
+            vec!["-q", "eval", "hl.unbind([==[HOME]==])"]
+        );
+        assert!(bind_call(IpcMode::Lua, ",H", "cmd", "weird").is_err());
+    }
+
+    #[test]
+    fn dispatch_goldens() {
+        assert_eq!(
+            sensitivity_call(IpcMode::Legacy, "-0.9375"),
+            vec!["-q", "--", "keyword", "input:sensitivity", "-0.9375"]
+        );
+        assert_eq!(
+            sensitivity_call(IpcMode::Lua, "0.0"),
+            vec!["-q", "eval", "hl.config({ input = { sensitivity = 0.0 } })"]
+        );
+        assert_eq!(
+            focus_call(IpcMode::Legacy, "0x1"),
+            vec!["-q", "dispatch", "focuswindow", "address:0x1"]
+        );
+        assert_eq!(
+            focus_call(IpcMode::Lua, "0x1"),
+            vec![
+                "-q",
+                "eval",
+                "hl.dispatch(hl.dsp.focus({ window = \"address:0x1\" }))"
+            ]
+        );
+        assert_eq!(
+            resize_call(IpcMode::Legacy, "0x1", 350, 750),
+            vec![
+                "-q",
+                "dispatch",
+                "resizewindowpixel",
+                "exact 350 750,address:0x1"
+            ]
+        );
+        assert_eq!(
+            resize_call(IpcMode::Lua, "0x1", 350, 750),
+            vec![
+                "-q",
+                "eval",
+                "hl.dispatch(hl.dsp.window.resize({ x = 350, y = 750, window = \"address:0x1\" }))"
+            ]
+        );
+        assert_eq!(
+            center_call(IpcMode::Legacy, "0x1"),
+            vec!["-q", "dispatch", "centerwindow"]
+        );
+        assert_eq!(
+            center_call(IpcMode::Lua, "0x1"),
+            vec![
+                "-q",
+                "eval",
+                "hl.dispatch(hl.dsp.window.center({ window = \"address:0x1\" }))"
+            ]
+        );
+        assert_eq!(
+            floating_call(IpcMode::Legacy, "0x1"),
+            vec!["-q", "dispatch", "setfloating", "address:0x1"]
+        );
+        assert_eq!(
+            setprop_call(IpcMode::Legacy, "0x1", "no_anim", "true"),
+            vec![
+                "-q",
+                "dispatch",
+                "setprop",
+                "address:0x1",
+                "no_anim",
+                "true"
+            ]
+        );
+        assert_eq!(
+            move_cursor_call(IpcMode::Legacy, 960.0, 540.5),
+            vec!["-q", "dispatch", "movecursor", "960", "540.5"]
+        );
+    }
+
+    #[test]
+    fn parses_clients_and_monitors() {
+        let clients = parse_clients(
+            r#"[{"address":"0x1","pid":42,"class":"Minecraft","title":"Minecraft 1.16.1","monitor":0}]"#,
+        )
+        .unwrap();
+        assert_eq!(clients[0].address, "0x1");
+        assert_eq!(clients[0].pid, Some(42));
+        assert_eq!(clients[0].monitor.as_deref(), Some("0"));
+
+        let monitors = parse_monitors(
+            r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":3840,"height":2160,"scale":2.0,"refreshRate":143.9,"disabled":false}]"#,
+        )
+        .unwrap();
+        assert_eq!(monitors[0].center(), (960.0, 540.0));
+        assert_eq!(monitors[0].logical_size(), (1920.0, 1080.0));
+        assert_eq!(monitors[0].refresh_rate, 143.9);
+        assert!(!monitors[0].disabled);
+    }
+
+    #[test]
+    fn monitor_calls_golden() {
+        assert_eq!(
+            monitor_call(IpcMode::Legacy, "DP-1", "1920x1080@144", "2560x0", 1.0),
+            vec!["-q", "keyword", "monitor", "DP-1,1920x1080@144,2560x0,1"]
+        );
+        assert_eq!(
+            monitor_call(IpcMode::Lua, "DP-1", "1920x1080@144", "2560x0", 1.0),
+            vec![
+                "-q",
+                "eval",
+                "hl.monitor({ output = [==[DP-1]==], mode = [==[1920x1080@144]==], position = [==[2560x0]==], scale = 1 })"
+            ]
+        );
+    }
+}

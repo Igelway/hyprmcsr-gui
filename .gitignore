@@ -1,0 +1,9 @@
+/target/
+/apps/gui/node_modules/
+/apps/gui/dist/
+/apps/gui/src-tauri/target/
+*.deb
+*.AppImage
+*.AppImage.zsync
+/packaging/dist/
+/apps/gui/src-tauri/gen/

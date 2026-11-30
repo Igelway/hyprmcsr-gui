@@ -1,0 +1,303 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+use hyprmcsr_core::config::{self, Profile, Sensitivity};
+use hyprmcsr_core::hyprland::Hyprland;
+use hyprmcsr_core::observer::Engine;
+use hyprmcsr_core::paths::{Env, Paths};
+use hyprmcsr_core::state::StateStore;
+use hyprmcsr_core::state_machine::{binds_allowed, read_live, wall_lock_from_env, Action};
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    fn set(pairs: &[(&'static str, OsString)]) -> Self {
+        let mut saved = Vec::new();
+        for (key, value) in pairs {
+            saved.push((*key, std::env::var_os(key)));
+            std::env::set_var(key, value);
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..).rev() {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    paths: Paths,
+    _guard: EnvGuard,
+    calls: PathBuf,
+}
+
+fn write_executable(path: &Path, content: &str) {
+    fs::write(path, content).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn fixture(profile_setup: impl FnOnce(&mut Profile)) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cfg = root.join("cfg");
+    let home = root.join("home");
+    let run = root.join("run");
+    let cache = root.join("cache");
+    let data = root.join("data");
+    let bin = root.join("bin");
+    for path in [&cfg, &home, &run, &cache, &data, &bin] {
+        fs::create_dir_all(path).unwrap();
+    }
+
+    let calls = root.join("calls.log");
+    let clients = root.join("clients.json");
+    let monitors = root.join("monitors.json");
+    fs::write(
+        &clients,
+        r#"[{"address":"0x1","pid":42,"class":"Minecraft","title":"Minecraft 1.16.1","monitor":0}]"#,
+    )
+    .unwrap();
+    fs::write(
+        &monitors,
+        r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.0}]"#,
+    )
+    .unwrap();
+    write_executable(
+        &bin.join("hyprctl"),
+        r#"#!/bin/sh
+case "$1" in
+  systeminfo) echo "configProvider: ${FAKE_PROVIDER:-hyprlang}" ;;
+  clients) cat "$FAKE_CLIENTS" ;;
+  monitors) cat "$FAKE_MONITORS" ;;
+  getoption) echo '{"float": 0.5}' ;;
+  *) printf '%s\n' "$*" >> "$FAKE_CALLS" ;;
+esac
+exit 0
+"#,
+    );
+    for name in ["prismlauncher", "pactl", "wpctl", "java"] {
+        write_executable(&bin.join(name), "#!/bin/sh\nexit 0\n");
+    }
+
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let new_path = format!("{}:{}", bin.display(), old_path.to_string_lossy());
+    let guard = EnvGuard::set(&[
+        ("HOME", home.clone().into_os_string()),
+        ("XDG_CONFIG_HOME", cfg.clone().into_os_string()),
+        ("XDG_RUNTIME_DIR", run.clone().into_os_string()),
+        ("XDG_CACHE_HOME", cache.clone().into_os_string()),
+        ("XDG_DATA_HOME", data.clone().into_os_string()),
+        ("PATH", OsString::from(new_path)),
+        ("FAKE_CALLS", calls.clone().into_os_string()),
+        ("FAKE_CLIENTS", clients.clone().into_os_string()),
+        ("FAKE_MONITORS", monitors.clone().into_os_string()),
+        ("FAKE_PROVIDER", OsString::from("hyprlang")),
+    ]);
+
+    let env = Env {
+        config_home: Some(cfg),
+        home: Some(home),
+        runtime_dir: Some(run),
+        cache_home: Some(cache),
+        data_home: Some(data),
+        uid: 1000,
+        profile: Some("test".into()),
+    };
+    let paths = Paths::discover(Some("test"), env).unwrap();
+    let mut profile = Profile::template();
+    profile.mode_switch.default.size = Some("800x600".into());
+    profile.mode_switch.default.sensitivity = Some(Sensitivity::Text("0.5".into()));
+    profile.binds.mode_switch.insert("tall".into(), ",H".into());
+    profile.binds.toggle_binds = Some(",HOME".into());
+    profile.minecraft.prism_launcher = Some(config::PrismLauncher {
+        instance_id: Some("1.16.1".into()),
+        auto_launch: Some(false),
+        ..Default::default()
+    });
+    profile_setup(&mut profile);
+    config::save_profile(&paths, &profile).unwrap();
+
+    Fixture {
+        _dir: dir,
+        paths,
+        _guard: guard,
+        calls,
+    }
+}
+
+fn hermes_state(root: &Path, raw: &str) {
+    fs::create_dir_all(root.join("hermes")).unwrap();
+    fs::write(root.join("hermes/state.json"), raw).unwrap();
+}
+
+fn tick(engine: &mut Engine) -> Option<hyprmcsr_core::observer::ObserverEvent> {
+    engine.tick(SystemTime::now()).unwrap()
+}
+
+#[test]
+fn wall_world_and_loading_transitions_with_fake_hyprctl() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    let mc = fixture._dir.path().join("mc");
+    fs::create_dir_all(&mc).unwrap();
+    hermes_state(&mc, r#"{"world":null,"screen":null}"#);
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_minecraft_root(mc.to_str().unwrap()).unwrap();
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("tall").unwrap();
+    store.set_binds_enabled(true).unwrap();
+
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let mut engine = Engine::new(fixture.paths.clone(), profile, Hyprland::process());
+    engine.set_observing(true);
+    assert!(tick(&mut engine).is_some());
+
+    hermes_state(
+        &mc,
+        r#"{"world":null,"screen":{"class":"me.contaria.seedqueue.gui.wall.SeedQueueWallScreen"}}"#,
+    );
+    let event = tick(&mut engine).expect("wall event");
+    assert!(event
+        .actions
+        .iter()
+        .any(|action| matches!(action, Action::SetBinds(false))));
+    assert_eq!(store.current_mode().unwrap(), "normal");
+    assert!(!store.binds_enabled().unwrap());
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert!(calls.contains("resizewindowpixel exact 800 600,address:0x1"));
+    assert!(calls.contains("input:sensitivity 0.5"));
+    assert!(calls.contains("movecursor 960 540"));
+
+    // Wall updates alone must not undo a deliberate change.
+    let again = tick(&mut engine);
+    assert!(again.is_none(), "identical raw state is deduped");
+
+    // Loading a world forces normal and enables binds.
+    hermes_state(
+        &mc,
+        r#"{"world":{"path":"/saves/a"},"screen":{"class":"net.minecraft.class_435"}}"#,
+    );
+    let event = tick(&mut engine).expect("world loading event");
+    assert!(event
+        .actions
+        .iter()
+        .any(|action| matches!(action, Action::ForceMode(mode) if mode == "normal")));
+    assert!(store.binds_enabled().unwrap());
+
+    // Loading another world from a user mode again forces normal.
+    store.set_current_mode("tall").unwrap();
+    hermes_state(
+        &mc,
+        r#"{"world":{"path":"/saves/b"},"screen":{"class":"net.minecraft.class_435"}}"#,
+    );
+    let _ = tick(&mut engine).expect("second world event");
+    assert_eq!(store.current_mode().unwrap(), "normal");
+}
+
+#[test]
+fn wall_lock_and_legacy_source() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    let mc = fixture._dir.path().join("mc");
+    fs::create_dir_all(&mc).unwrap();
+    fs::write(mc.join("wpstateout.txt"), "wall\n").unwrap();
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_minecraft_root(mc.to_str().unwrap()).unwrap();
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("tall").unwrap();
+    store.set_binds_enabled(true).unwrap();
+
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let mut engine = Engine::new(fixture.paths.clone(), profile, Hyprland::process());
+    engine.set_observing(true);
+    let event = tick(&mut engine).expect("legacy wall event");
+    assert!(event
+        .actions
+        .iter()
+        .any(|action| matches!(action, Action::SetBinds(false))));
+    assert_eq!(store.current_mode().unwrap(), "normal");
+
+    // Keypress guard: the wall file is fresh → blocked.
+    let live = read_live(Some(&mc));
+    assert!(!binds_allowed(
+        true,
+        &live,
+        SystemTime::now(),
+        wall_lock_from_env()
+    ));
+    std::thread::sleep(Duration::from_millis(1100));
+    let live = read_live(Some(&mc));
+    assert!(binds_allowed(
+        true,
+        &live,
+        SystemTime::now(),
+        wall_lock_from_env()
+    ));
+
+    fs::write(mc.join("wpstateout.txt"), "generating,0\n").unwrap();
+    let _ = tick(&mut engine).expect("legacy generating event");
+    assert!(store.binds_enabled().unwrap());
+}
+
+#[test]
+fn generates_legacy_and_lua_binds() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    let profile = config::load_profile(&fixture.paths).unwrap();
+
+    let hypr = Hyprland::process();
+    assert_eq!(hypr.mode(), hyprmcsr_core::hyprland::IpcMode::Legacy);
+    hyprmcsr_core::binds::install_binds(&hypr, &profile, "/bin/hyprmcsr", "test").unwrap();
+    hyprmcsr_core::binds::unbind_all(&hypr, &profile).unwrap();
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert!(calls.contains("-q keyword bindni ,H,exec,/bin/hyprmcsr -h test toggle_mode tall"));
+    assert!(calls.contains("-q keyword bind ,HOME,exec,/bin/hyprmcsr -h test toggle-binds"));
+    assert!(calls.contains("-q keyword unbind ,H"));
+
+    std::env::set_var("FAKE_PROVIDER", "lua");
+    fs::write(&fixture.calls, "").unwrap();
+    let hypr = Hyprland::process();
+    assert_eq!(hypr.mode(), hyprmcsr_core::hyprland::IpcMode::Lua);
+    hyprmcsr_core::binds::install_binds(&hypr, &profile, "/bin/hyprmcsr", "test").unwrap();
+    hyprmcsr_core::binds::unbind_all(&hypr, &profile).unwrap();
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert!(calls.contains("hl.bind([==[H]==], hl.dsp.exec_cmd([==[/bin/hyprmcsr -h test toggle_mode tall]==]), { non_consuming = true, ignore_mods = true })"));
+    assert!(calls.contains("hl.unbind([==[HOME]==])"));
+}
+
+#[test]
+fn dependency_check_sees_fake_tools() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let report = hyprmcsr_core::deps::check(&profile);
+    assert!(
+        report.ok,
+        "fake hyprctl/prismlauncher must satisfy required deps"
+    );
+    assert!(report
+        .optional
+        .iter()
+        .any(|dep| dep.name == "pactl" && dep.found));
+    assert!(report
+        .optional
+        .iter()
+        .any(|dep| dep.name == "java" && dep.found));
+}

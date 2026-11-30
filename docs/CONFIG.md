@@ -1,0 +1,256 @@
+# Configuration contract
+
+All paths are bit-compatible with the Bash reference. Nothing in
+`/home/christian/hyprmcsr` is touched.
+
+## Paths
+
+```
+CONFIG_ROOT = ${XDG_CONFIG_HOME:-$HOME/.config}/hyprmcsr
+PROFILE_FILE = $CONFIG_ROOT/<profile>.profile.json
+REPOSITORIES = $CONFIG_ROOT/repositories.json
+```
+
+Profile names: `^[A-Za-z0-9._-]+$` and not `.` / `..`. Invalid names are a typed
+error before any path is built.
+
+### State directory
+
+```
+stateDir = profile.stateDir                     (if present and non-empty)
+         | ${XDG_RUNTIME_DIR:-/run/user/$UID}/hyprmcsr/profile/<profile>
+           if that base directory exists and is writable
+         | /tmp/hyprmcsr-$UID/profile/<profile>
+```
+
+The daemon socket is per profile: `<stateDir>/daemon.sock`. This keeps the
+single source of truth scoped to the profile whose state files it owns.
+
+### State files (names are part of the contract)
+
+| File | Content | Lifetime |
+|---|---|---|
+| `profile` | active profile name | session |
+| `window_address` | Hyprland window address (e.g. `0x55…`) | persistent |
+| `prism_instance_id` | Prism instance folder name | persistent |
+| `minecraft_root` | instance `minecraft/` directory | persistent |
+| `current_mode` | mode name | session |
+| `binds_enabled` | `1` or `0` | session |
+| `original_sensitivity` | pre-session `input:sensitivity` | session |
+| `last_monitor` | last monitor id | session |
+| `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
+| `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
+| `observe_state.pid` | observer process group (legacy compatibility) | session |
+| `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
+
+### App metadata (not profile JSON)
+
+| File | Content |
+|---|---|
+| `$CONFIG_ROOT/.default-profile` | GUI default profile name (see `profiles.default`) |
+
+This file is a convenience for the GUI. It is not a new profile key and the
+Bash reference ignores it.
+
+`destroy` deletes every regular file in `stateDir` except `window_address`,
+`prism_instance_id`, `minecraft_root` (exact reference behavior).
+
+## Profile JSON
+
+Unknown fields are preserved at every object level (serde
+`#[serde(flatten)] extra: BTreeMap<String, Value>`). Fields below are the
+current contract.
+
+```jsonc
+{
+  "downloadRoot": "",                  // optional string, JAR download root
+  "requireSudo": false,                // optional bool, default false
+  "autoDestroyOnExit": true,           // optional bool, default true
+  "stateDir": "",                      // optional string
+  "monitors": {                        // optional session monitor layout
+    "enabled": false,
+    "primary": "DP-1",
+    "primaryStartMode": "1920x1080@144",
+    "primaryRestoreMode": "2560x1440@144",
+    "primaryPosition": "2560x0",
+    "scale": 1.0,
+    "secondary": "HDMI-A-1",
+    "alignSecondary": true,
+    "restoreSecondary": true,
+    "startLayout": {
+      "outputs": {
+        "DP-1": { "mode": "1920x1080@144", "position": "2560x0", "scale": 1.0 },
+        "HDMI-A-1": { "mode": "1920x1080@60", "position": "4480x0", "scale": 1.0 }
+      }
+    },
+    "restoreLayout": {
+      "outputs": {
+        "DP-1": { "mode": "2560x1440@144", "position": "2560x0", "scale": 1.0 },
+        "HDMI-A-1": { "mode": "1920x1080@60", "position": "5120x246", "scale": 1.0 }
+      }
+    }
+  },
+
+  "onStart":       [ Command, ... ],
+  "onDestroy":     [ Command, ... ],
+  "onToggleBinds": [ Command, ... ],
+
+  "binds": {
+    "toggleBinds": ",HOME",            // optional key spec
+    "modeSwitch": { "tall": ",H", "boat-eye": ",J" },
+    "custom": {
+      ",F1": "notify-send hi",
+      ",F2": ["cmd1", "cmd2"]
+    }
+  },
+
+  "modeSwitch": {
+    "default": {
+      "size": "fullscreen",            // "WxH" | "fullscreen"
+      "sensitivity": "0.0",            // string OR number, optional
+      "onEnter": [ Command, ... ],
+      "onExit":  [ Command, ... ]
+    },
+    "modes": {
+      "normal": {},
+      "tall": { "size": "350x750" },
+      "boat-eye": { "size": "384x16384", "sensitivity": -0.9375 }
+    }
+  },
+
+  "minecraft": {
+    "onStart": [ Command, ... ],
+    "windowClassRegex": "Minecraft",   // optional
+    "windowTitleRegex": "Minecraft",   // optional
+    "observeState": { "enabled": true },
+    "prismLauncher": {
+      "flatpak": false,
+      "prismPrefix": "",               // optional, highest priority
+      "instanceId": "1.16.1",
+      "instanceIdScript": "echo $PROFILE",
+      "autoLaunch": true,
+      "autoReplaceWrapperCommand": {
+        "enabled": true,
+        "innerCommand": "obs-gamecapture"
+      }
+    },
+
+    // deprecated, still accepted and written only if present
+    "observeLog": { "enabled": true },
+    "prismPrefix": "~/.local/share/PrismLauncher",
+    "prismWrapperCommand": {
+      "autoReplace": true,
+      "innerCommand": "obs-gamecapture",
+      "prismMinecraftInstanceIds": ["1.16.1"]
+    }
+  }
+}
+```
+
+Command is either a string or:
+
+```json
+{ "if": "<bash test>", "exec": "<command>" }
+```
+
+`if` is optional; an empty/missing `if` is `true`. An object without `exec` is
+ignored (reference behavior).
+
+Sensitivity accepts string or number and is re-emitted in the same JSON shape.
+It is only passed to Hyprland when configured (not empty and not `null`).
+
+### Deprecated-field semantics
+
+- `minecraft.observeState.enabled` wins; `minecraft.observeLog.enabled` is the
+  fallback. A present `observeLog` object produces a deprecation warning.
+- Prism prefix priority:
+  1. `minecraft.prismLauncher.prismPrefix`
+  2. `minecraft.prismLauncher.flatpak` → `~/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher`
+  3. `minecraft.prismPrefix` (deprecated)
+  4. `~/.local/share/PrismLauncher`
+  `~` is expanded.
+- Wrapper source: `prismLauncher.autoReplaceWrapperCommand.enabled` first; if
+  false, `prismWrapperCommand.autoReplace`. `prismWrapperCommand` instance ids
+  are used only in the deprecated path.
+
+### Defaults used by the code (matching the reference)
+
+| Field | Default |
+|---|---|
+| `requireSudo` | `false` |
+| `autoDestroyOnExit` | `true` |
+| `observeState.enabled` (and `observeLog`) | `true` |
+| `prismLauncher.flatpak` | `false` |
+| `prismLauncher.autoLaunch` | `false` |
+| `modeSwitch.default.size` | none; a mode without size is an error |
+| `minecraft.windowClassRegex` / `TitleRegex` | unset = accept any |
+
+### Session monitor layout (`monitors`)
+
+`monitors` is the only key added by the Rust rewrite. It is optional and has no
+effect when absent, so existing profiles are unchanged. It implements the
+behaviour of the user helper `~/.config/hypr/scripts/mcsr-monitors.sh` without
+calling the script or parsing shell output.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Apply/restore the layout with sessions |
+| `primary` | string | `"DP-1"` | Hyprland output switched for the session |
+| `primaryStartMode` | string | `"1920x1080@144"` | Mode on session start (`WxH` or `WxH@Hz`) |
+| `primaryRestoreMode` | string | `"2560x1440@144"` | Mode on destroy |
+| `primaryPosition` | string | `"2560x0"` | Position of the primary output (`XxY`) |
+| `scale` | number | `1.0` | Scale applied to the primary output |
+| `secondary` | string | `"HDMI-A-1"` | Output aligned next to the primary |
+| `alignSecondary` | bool | `true` | Move the secondary to the right of the primary |
+| `restoreSecondary` | bool | `true` | Remember/restore the secondary's Y position |
+| `startLayout` | object | none | Optional explicit visual layout for session start |
+| `restoreLayout` | object | none | Optional explicit visual layout for destroy |
+
+When `enabled` is true:
+
+1. `session.start` reads `hyprctl monitors -j`, remembers the secondary's Y in
+   `<stateDir>/monitors_restore` (only if no file exists yet), applies the
+   primary start mode/position/scale, re-reads the monitors and places the
+   secondary at `primary.x + primary width` / `primary.y` with scale `1`.
+2. `session.destroy` applies the primary restore mode/position/scale and moves
+   the secondary back to the remembered Y (then removes the state file).
+
+Each explicit layout has `outputs`, keyed by Hyprland output name:
+`{ "mode": "WxH@Hz", "position": "XxY", "scale": 1.0 }`. Missing mode/position/
+scale fields are filled from the connected monitor; an output that is not
+connected must supply at least mode and position. An empty/absent layout falls
+back to the primary/secondary fields above. Explicit layouts take precedence
+over `primaryStartMode`/`primaryRestoreMode` and the automatic secondary
+alignment.
+
+The same layout can be applied and restored manually from the GUI's
+**Monitors** tab or with the `monitors.apply` / `monitors.restore` RPC methods.
+The GUI layout editor writes these explicit layouts when monitors are dragged.
+If a profile already runs `mcsr-monitors.sh` from `onStart`/`onDestroy`, remove
+those entries when enabling the built-in layout to avoid applying it twice.
+
+## Repositories JSON
+
+```json
+{ "jar": { "Ninjabrain-Bot": "Ninjabrain1/Ninjabrain-Bot" } }
+```
+
+Unknown top-level fields are preserved. Key lookup is case-insensitive exact
+first, then unique case-insensitive prefix.
+
+## Atomic writes and validation
+
+- Every write goes to `.<name>.tmp.<pid>.<counter>` in the same directory,
+  is flushed, then `rename`d over the target.
+- A profile is deserialized and validated before replacing the old file.
+- New files inherit normal umask; the state directory is `chmod 700` best-effort
+  as in the reference.
+- `config set <dotted.path> <json>` edits only the addressed value and keeps
+  every unknown field.
+
+## New keys
+
+The Rust project adds exactly one profile key: the optional `monitors` object
+described above. It is documented with defaults and is absent from existing
+profiles unless the GUI writes it. Daemon metadata lives in separate runtime
+files listed above and is not written into profile JSON.

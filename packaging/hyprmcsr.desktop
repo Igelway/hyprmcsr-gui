@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=hyprmcsr
+Comment=Minecraft speedrunning automation for Hyprland
+Exec=hyprmcsr-gui
+Icon=hyprmcsr
+Terminal=false
+Categories=Game;
+Keywords=Minecraft;speedrun;Hyprland;PrismLauncher;
+StartupWMClass=hyprmcsr

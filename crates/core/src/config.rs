@@ -1,0 +1,1181 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+use crate::paths::{validate_profile_name, Paths};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_sudo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_destroy_on_exit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitors: Option<Monitors>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_start: Vec<Command>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_destroy: Vec<Command>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_toggle_binds: Vec<Command>,
+    #[serde(default)]
+    pub binds: Binds,
+    #[serde(default)]
+    pub mode_switch: ModeSwitch,
+    #[serde(default)]
+    pub minecraft: Minecraft,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Profile {
+    pub fn require_sudo(&self) -> bool {
+        self.require_sudo.unwrap_or(false)
+    }
+
+    pub fn auto_destroy_on_exit(&self) -> bool {
+        self.auto_destroy_on_exit.unwrap_or(true)
+    }
+
+    pub fn observe_state_enabled(&self) -> bool {
+        self.minecraft
+            .observe_state
+            .as_ref()
+            .and_then(|o| o.enabled)
+            .or_else(|| self.minecraft.observe_log.as_ref().and_then(|o| o.enabled))
+            .unwrap_or(true)
+    }
+
+    pub fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.minecraft.observe_log.is_some() {
+            warnings
+                .push("minecraft.observeLog is deprecated; use minecraft.observeState".to_string());
+        }
+        if self.minecraft.prism_prefix.is_some() {
+            warnings.push(
+                "minecraft.prismPrefix is deprecated; use minecraft.prismLauncher.prismPrefix"
+                    .to_string(),
+            );
+        }
+        if self.minecraft.prism_wrapper_command.is_some() {
+            warnings.push(
+                "minecraft.prismWrapperCommand is deprecated; use minecraft.prismLauncher"
+                    .to_string(),
+            );
+        }
+        warnings
+    }
+
+    /// Profile created by the daemon/GUI wizard: no built-in mode sizes or
+    /// preset mode binds. The user adds modes and sizes explicitly in Advanced.
+    /// The CLI setup keeps using [`Profile::template`] for reference parity.
+    pub fn minimal() -> Self {
+        Self {
+            minecraft: Minecraft {
+                window_class_regex: Some("Minecraft".to_string()),
+                window_title_regex: Some("Minecraft".to_string()),
+                observe_state: Some(ObserveState {
+                    enabled: Some(true),
+                    extra: BTreeMap::new(),
+                }),
+                prism_launcher: Some(PrismLauncher {
+                    auto_replace_wrapper_command: Some(AutoReplaceWrapper {
+                        enabled: Some(false),
+                        inner_command: None,
+                        extra: BTreeMap::new(),
+                    }),
+                    ..PrismLauncher::default()
+                }),
+                ..Minecraft::default()
+            },
+            auto_destroy_on_exit: Some(true),
+            ..Profile::default()
+        }
+    }
+
+    pub fn template() -> Self {
+        let mut modes = BTreeMap::new();
+        modes.insert("normal".to_string(), ModeConfig::default());
+        modes.insert(
+            "tall".to_string(),
+            ModeConfig {
+                size: Some("350x750".to_string()),
+                ..ModeConfig::default()
+            },
+        );
+        modes.insert(
+            "boat-eye".to_string(),
+            ModeConfig {
+                size: Some("384x16384".to_string()),
+                sensitivity: Some(Sensitivity::Text("-0.9375".to_string())),
+                ..ModeConfig::default()
+            },
+        );
+        modes.insert(
+            "wide".to_string(),
+            ModeConfig {
+                size: Some("1920x420".to_string()),
+                ..ModeConfig::default()
+            },
+        );
+
+        let mut mode_keys = BTreeMap::new();
+        mode_keys.insert("tall".to_string(), ",H".to_string());
+        mode_keys.insert("boat-eye".to_string(), ",J".to_string());
+        mode_keys.insert("wide".to_string(), ",Z".to_string());
+
+        Self {
+            on_start: Vec::new(),
+            on_destroy: Vec::new(),
+            on_toggle_binds: Vec::new(),
+            binds: Binds {
+                toggle_binds: Some(",HOME".to_string()),
+                mode_switch: mode_keys,
+                custom: BTreeMap::new(),
+                extra: BTreeMap::new(),
+            },
+            mode_switch: ModeSwitch {
+                default: ModeConfig {
+                    size: Some("fullscreen".to_string()),
+                    sensitivity: Some(Sensitivity::Text("0.0".to_string())),
+                    ..ModeConfig::default()
+                },
+                modes,
+                extra: BTreeMap::new(),
+            },
+            minecraft: Minecraft {
+                window_class_regex: Some("Minecraft".to_string()),
+                window_title_regex: Some("Minecraft".to_string()),
+                observe_state: Some(ObserveState {
+                    enabled: Some(true),
+                    extra: BTreeMap::new(),
+                }),
+                prism_launcher: Some(PrismLauncher {
+                    auto_replace_wrapper_command: Some(AutoReplaceWrapper {
+                        enabled: Some(true),
+                        inner_command: None,
+                        extra: BTreeMap::new(),
+                    }),
+                    auto_launch: Some(true),
+                    ..PrismLauncher::default()
+                }),
+                ..Minecraft::default()
+            },
+            auto_destroy_on_exit: Some(true),
+            ..Profile::default()
+        }
+    }
+}
+
+/// Optional session monitor layout. Mirrors the user-facing behavior of the
+/// `mcsr-monitors.sh` helper: switch the primary monitor to a lower mode for
+/// the session and align the secondary monitor, then restore both on destroy.
+///
+/// All values are optional so existing profiles are untouched. Missing values
+/// fall back to [`Monitors::defaults`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Monitors {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_start_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_restore_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align_secondary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_secondary: Option<bool>,
+    /// Explicit visual layout for session start. When present (and non-empty),
+    /// it overrides the primary/secondary mode/position fields for that state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_layout: Option<MonitorLayout>,
+    /// Explicit visual layout restored on session destroy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_layout: Option<MonitorLayout>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorLayout {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, MonitorOutput>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl MonitorLayout {
+    pub fn is_empty(&self) -> bool {
+        self.outputs.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Monitors {
+    pub fn defaults() -> Self {
+        Self {
+            enabled: Some(false),
+            primary: Some("DP-1".to_string()),
+            primary_start_mode: Some("1920x1080@144".to_string()),
+            primary_restore_mode: Some("2560x1440@144".to_string()),
+            primary_position: Some("2560x0".to_string()),
+            scale: Some(1.0),
+            secondary: Some("HDMI-A-1".to_string()),
+            align_secondary: Some(true),
+            restore_secondary: Some(true),
+            start_layout: None,
+            restore_layout: None,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
+
+    pub fn primary(&self) -> &str {
+        self.primary
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("DP-1")
+    }
+
+    pub fn primary_start_mode(&self) -> &str {
+        self.primary_start_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("1920x1080@144")
+    }
+
+    pub fn primary_restore_mode(&self) -> &str {
+        self.primary_restore_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("2560x1440@144")
+    }
+
+    pub fn primary_position(&self) -> &str {
+        self.primary_position
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("2560x0")
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale.unwrap_or(1.0)
+    }
+
+    pub fn secondary(&self) -> &str {
+        self.secondary
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("HDMI-A-1")
+    }
+
+    pub fn align_secondary(&self) -> bool {
+        self.align_secondary.unwrap_or(true)
+    }
+
+    pub fn restore_secondary(&self) -> bool {
+        self.restore_secondary.unwrap_or(true)
+    }
+
+    /// Fills missing fields with defaults without discarding unknown fields.
+    pub fn with_defaults(&self) -> Self {
+        Self {
+            enabled: Some(self.enabled()),
+            primary: Some(self.primary().to_string()),
+            primary_start_mode: Some(self.primary_start_mode().to_string()),
+            primary_restore_mode: Some(self.primary_restore_mode().to_string()),
+            primary_position: Some(self.primary_position().to_string()),
+            scale: Some(self.scale()),
+            secondary: Some(self.secondary().to_string()),
+            align_secondary: Some(self.align_secondary()),
+            restore_secondary: Some(self.restore_secondary()),
+            start_layout: self.start_layout.clone(),
+            restore_layout: self.restore_layout.clone(),
+            extra: self.extra.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Binds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_binds: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mode_switch: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom: BTreeMap<String, BindCommands>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BindCommands {
+    One(String),
+    Many(Vec<String>),
+    Other(Value),
+}
+
+impl BindCommands {
+    pub fn commands(&self) -> Vec<&str> {
+        match self {
+            BindCommands::One(cmd) => vec![cmd.as_str()],
+            BindCommands::Many(cmds) => cmds.iter().map(String::as_str).collect(),
+            BindCommands::Other(_) => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeSwitch {
+    #[serde(default)]
+    pub default: ModeConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modes: BTreeMap<String, ModeConfig>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity: Option<Sensitivity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_enter: Vec<Command>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_exit: Vec<Command>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Sensitivity {
+    Text(String),
+    Number(serde_json::Number),
+}
+
+impl Sensitivity {
+    pub fn as_hypr_value(&self) -> String {
+        match self {
+            Sensitivity::Text(value) => value.clone(),
+            Sensitivity::Number(value) => value.to_string(),
+        }
+    }
+
+    pub fn parse_numeric(&self) -> Option<f64> {
+        self.as_hypr_value().trim().parse::<f64>().ok()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Minecraft {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_start: Vec<Command>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_class_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe_state: Option<ObserveState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe_log: Option<ObserveState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_launcher: Option<PrismLauncher>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_wrapper_command: Option<DeprecatedWrapperCommand>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserveState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PrismLauncher {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flatpak: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id_script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_launch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_replace_wrapper_command: Option<AutoReplaceWrapper>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl PrismLauncher {
+    pub fn flatpak(&self) -> bool {
+        self.flatpak.unwrap_or(false)
+    }
+
+    pub fn auto_launch(&self) -> bool {
+        self.auto_launch.unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoReplaceWrapper {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_command: Option<String>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DeprecatedWrapperCommand {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_replace: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_minecraft_instance_ids: Option<Vec<String>>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Command {
+    Simple(String),
+    Conditional(ConditionalCommand),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditionalCommand {
+    #[serde(default, rename = "if", skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    pub exec: String,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Command {
+    pub fn exec(&self) -> &str {
+        match self {
+            Command::Simple(cmd) => cmd,
+            Command::Conditional(cmd) => &cmd.exec,
+        }
+    }
+
+    pub fn condition(&self) -> Option<&str> {
+        match self {
+            Command::Simple(_) => None,
+            Command::Conditional(cmd) => cmd.condition.as_deref().filter(|c| !c.trim().is_empty()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Repositories {
+    #[serde(default)]
+    pub jar: BTreeMap<String, String>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+pub fn load_profile(paths: &Paths) -> Result<Profile> {
+    let path = &paths.profile_file;
+    let raw = fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let profile: Profile = serde_json::from_str(&raw).map_err(|source| Error::Json {
+        path: path.clone(),
+        source,
+    })?;
+    validate_profile(&profile)?;
+    Ok(profile)
+}
+
+pub fn load_profile_file(path: &Path) -> Result<Profile> {
+    let raw = fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let profile: Profile = serde_json::from_str(&raw).map_err(|source| Error::Json {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    validate_profile(&profile)?;
+    Ok(profile)
+}
+
+pub fn save_profile(paths: &Paths, profile: &Profile) -> Result<()> {
+    validate_profile(profile)?;
+    let mut bytes = serde_json::to_vec_pretty(profile)
+        .map_err(|source| Error::Config(format!("cannot serialize profile: {source}")))?;
+    bytes.push(b'\n');
+    atomic_write(&paths.profile_file, &bytes)
+}
+
+pub fn profile_exists(paths: &Paths) -> bool {
+    paths.profile_file.is_file()
+}
+
+pub fn load_repositories(paths: &Paths) -> Result<Repositories> {
+    let raw = fs::read_to_string(&paths.repositories_file).map_err(|source| Error::Read {
+        path: paths.repositories_file.clone(),
+        source,
+    })?;
+    serde_json::from_str(&raw).map_err(|source| Error::Json {
+        path: paths.repositories_file.clone(),
+        source,
+    })
+}
+
+pub fn save_repositories(paths: &Paths, repos: &Repositories) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(repos)
+        .map_err(|source| Error::Config(format!("cannot serialize repositories: {source}")))?;
+    bytes.push(b'\n');
+    atomic_write(&paths.repositories_file, &bytes)
+}
+
+pub fn load_raw(path: &Path) -> Result<Value> {
+    let raw = fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&raw).map_err(|source| Error::Json {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+pub fn get_value(paths: &Paths, name: Option<&str>, dotted: Option<&str>) -> Result<Value> {
+    let path = match name {
+        Some(name) => paths.profile_file_for(name)?,
+        None => paths.profile_file.clone(),
+    };
+    let root = load_raw(&path)?;
+    let Some(dotted) = dotted.filter(|p| !p.is_empty()) else {
+        return Ok(root);
+    };
+    let mut current = &root;
+    for segment in dotted.split('.') {
+        current = navigate(current, segment).ok_or_else(|| {
+            Error::Config(format!(
+                "path {dotted:?} does not exist in {}",
+                path.display()
+            ))
+        })?;
+    }
+    Ok(current.clone())
+}
+
+pub fn set_value(paths: &Paths, name: Option<&str>, dotted: &str, value: Value) -> Result<Value> {
+    let path = match name {
+        Some(name) => paths.profile_file_for(name)?,
+        None => paths.profile_file.clone(),
+    };
+    let mut root = load_raw(&path)?;
+    let segments: Vec<&str> = dotted.split('.').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return Err(Error::Config("empty config path".to_string()));
+    }
+    let mut current = &mut root;
+    for segment in &segments[..segments.len() - 1] {
+        current = navigate_mut(current, segment).ok_or_else(|| {
+            Error::Config(format!(
+                "path {dotted:?} does not exist in {}",
+                path.display()
+            ))
+        })?;
+    }
+    let last = segments[segments.len() - 1];
+    match current {
+        Value::Object(map) => {
+            map.insert(last.to_string(), value.clone());
+        }
+        other => {
+            return Err(Error::Config(format!(
+                "cannot set {last:?} on {}",
+                kind(other)
+            )))
+        }
+    }
+    let parsed: Profile = serde_json::from_value(root.clone()).map_err(|source| {
+        Error::Config(format!("edit would make the profile invalid: {source}"))
+    })?;
+    validate_profile(&parsed)?;
+    let mut bytes = serde_json::to_vec_pretty(&root)
+        .map_err(|source| Error::Config(format!("cannot serialize profile: {source}")))?;
+    bytes.push(b'\n');
+    atomic_write(&path, &bytes)?;
+    Ok(value)
+}
+
+fn navigate<'a>(value: &'a Value, segment: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(map) => map.get(segment),
+        Value::Array(items) => segment.parse::<usize>().ok().and_then(|i| items.get(i)),
+        _ => None,
+    }
+}
+
+fn navigate_mut<'a>(value: &'a mut Value, segment: &str) -> Option<&'a mut Value> {
+    match value {
+        Value::Object(map) => map.get_mut(segment),
+        Value::Array(items) => segment
+            .parse::<usize>()
+            .ok()
+            .and_then(move |i| items.get_mut(i)),
+        _ => None,
+    }
+}
+
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| Error::Write {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent"),
+    })?;
+    fs::create_dir_all(parent).map_err(|source| Error::Write {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config");
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{}", std::process::id(), seq));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if let Err(source) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(Error::Write {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
+    let mut warnings = profile.warnings();
+
+    if let Some(monitors) = &profile.monitors {
+        validate_monitors(monitors)?;
+    }
+
+    if let Some(pattern) = profile.minecraft.window_class_regex.as_deref() {
+        regex::Regex::new(pattern)
+            .map_err(|err| Error::Config(format!("invalid windowClassRegex: {err}")))?;
+    }
+    if let Some(pattern) = profile.minecraft.window_title_regex.as_deref() {
+        regex::Regex::new(pattern)
+            .map_err(|err| Error::Config(format!("invalid windowTitleRegex: {err}")))?;
+    }
+
+    if let Some(key) = profile.binds.toggle_binds.as_deref() {
+        validate_bind_spec(key)?;
+    }
+    for (mode, key) in &profile.binds.mode_switch {
+        if mode.trim().is_empty() {
+            return Err(Error::Config(
+                "empty mode name in binds.modeSwitch".to_string(),
+            ));
+        }
+        validate_bind_spec(key)?;
+    }
+    for (key, commands) in &profile.binds.custom {
+        validate_bind_spec(key)?;
+        if let BindCommands::Other(value) = commands {
+            warnings.push(format!(
+                "binds.custom[{key:?}] is neither a string nor a string array; it will be ignored ({})",
+                kind(value)
+            ));
+        }
+    }
+
+    if let Some(size) = profile.mode_switch.default.size.as_deref() {
+        validate_size(size)?;
+    }
+    if let Some(sensitivity) = &profile.mode_switch.default.sensitivity {
+        validate_sensitivity(sensitivity)?;
+    }
+    for (name, mode) in &profile.mode_switch.modes {
+        if name.trim().is_empty() {
+            return Err(Error::Config(
+                "empty mode name in modeSwitch.modes".to_string(),
+            ));
+        }
+        if let Some(size) = mode.size.as_deref() {
+            validate_size(size)?;
+        }
+        if let Some(sensitivity) = &mode.sensitivity {
+            validate_sensitivity(sensitivity)?;
+        }
+        for cmd in mode.on_enter.iter().chain(mode.on_exit.iter()) {
+            validate_command(cmd)?;
+        }
+    }
+    for cmd in profile
+        .on_start
+        .iter()
+        .chain(profile.on_destroy.iter())
+        .chain(profile.on_toggle_binds.iter())
+        .chain(profile.minecraft.on_start.iter())
+        .chain(profile.mode_switch.default.on_enter.iter())
+        .chain(profile.mode_switch.default.on_exit.iter())
+    {
+        validate_command(cmd)?;
+    }
+
+    Ok(warnings)
+}
+
+fn validate_command(cmd: &Command) -> Result<()> {
+    if cmd.exec().trim().is_empty() {
+        return Err(Error::Config("command has an empty exec field".to_string()));
+    }
+    Ok(())
+}
+
+pub fn validate_monitors(monitors: &Monitors) -> Result<()> {
+    validate_monitor_name("monitors.primary", monitors.primary())?;
+    validate_monitor_name("monitors.secondary", monitors.secondary())?;
+    validate_monitor_mode("monitors.primaryStartMode", monitors.primary_start_mode())?;
+    validate_monitor_mode(
+        "monitors.primaryRestoreMode",
+        monitors.primary_restore_mode(),
+    )?;
+    validate_monitor_position("monitors.primaryPosition", monitors.primary_position())?;
+    let scale = monitors.scale();
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(Error::Config(format!(
+            "invalid monitors.scale {scale:?}: expected a positive number"
+        )));
+    }
+    if monitors.enabled() && monitors.primary() == monitors.secondary() {
+        return Err(Error::Config(
+            "monitors.primary and monitors.secondary must be different outputs".to_string(),
+        ));
+    }
+    for (state, layout) in [
+        ("startLayout", monitors.start_layout.as_ref()),
+        ("restoreLayout", monitors.restore_layout.as_ref()),
+    ] {
+        let Some(layout) = layout else { continue };
+        for (name, output) in &layout.outputs {
+            let field = format!("monitors.{state}.outputs.{name}");
+            validate_monitor_name(&field, name)?;
+            if let Some(mode) = output
+                .mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                validate_monitor_mode(&format!("{field}.mode"), mode)?;
+            }
+            if let Some(position) = output
+                .position
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                validate_monitor_position(&format!("{field}.position"), position)?;
+            }
+            if let Some(scale) = output.scale {
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Err(Error::Config(format!(
+                        "invalid {field}.scale {scale:?}: expected a positive number"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_monitor_name(field: &str, value: &str) -> Result<()> {
+    let valid = !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !valid {
+        return Err(Error::Config(format!(
+            "invalid {field} {value:?}: expected a Hyprland output name like DP-1"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_monitor_mode(field: &str, value: &str) -> Result<()> {
+    let (size, rate) = match value.split_once('@') {
+        Some((size, rate)) => (size, Some(rate)),
+        None => (value, None),
+    };
+    let Some((width, height)) = size.split_once('x') else {
+        return Err(Error::Config(format!(
+            "invalid {field} {value:?}: expected \"WxH\" or \"WxH@Hz\""
+        )));
+    };
+    let positive = |text: &str| text.parse::<u32>().ok().filter(|value| *value > 0);
+    if positive(width).is_none() || positive(height).is_none() {
+        return Err(Error::Config(format!(
+            "invalid {field} {value:?}: width and height must be positive integers"
+        )));
+    }
+    if let Some(rate) = rate {
+        if rate
+            .parse::<f64>()
+            .ok()
+            .filter(|value| *value > 0.0)
+            .is_none()
+        {
+            return Err(Error::Config(format!(
+                "invalid {field} {value:?}: refresh rate must be a positive number"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_monitor_position(field: &str, value: &str) -> Result<()> {
+    let Some((x, y)) = value.split_once('x') else {
+        return Err(Error::Config(format!(
+            "invalid {field} {value:?}: expected \"XxY\""
+        )));
+    };
+    if x.parse::<i32>().is_err() || y.parse::<i32>().is_err() {
+        return Err(Error::Config(format!(
+            "invalid {field} {value:?}: X and Y must be integers"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_size(size: &str) -> Result<()> {
+    if size == "fullscreen" {
+        return Ok(());
+    }
+    let Some((w, h)) = size.split_once('x') else {
+        return Err(Error::Config(format!(
+            "invalid size {size:?}: expected \"WxH\" or \"fullscreen\""
+        )));
+    };
+    let width = w.parse::<u32>().ok();
+    let height = h.parse::<u32>().ok();
+    match (width, height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Ok(()),
+        _ => Err(Error::Config(format!(
+            "invalid size {size:?}: width and height must be positive integers"
+        ))),
+    }
+}
+
+fn validate_sensitivity(value: &Sensitivity) -> Result<()> {
+    // The reference treats an empty string as "do not change sensitivity".
+    if matches!(value, Sensitivity::Text(text) if text.trim().is_empty()) {
+        return Ok(());
+    }
+    if value.parse_numeric().is_none() {
+        return Err(Error::Config(format!(
+            "invalid sensitivity {:?}: expected a number",
+            value.as_hypr_value()
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_bind_spec(key: &str) -> Result<()> {
+    if key.trim().is_empty() {
+        return Err(Error::Config("empty bind key".to_string()));
+    }
+    if key.contains('\n') || key.contains('\r') {
+        return Err(Error::Config(format!(
+            "bind key {key:?} contains a newline"
+        )));
+    }
+    let commas = key.matches(',').count();
+    if commas > 1 {
+        return Err(Error::Config(format!(
+            "bind key {key:?} contains more than one comma"
+        )));
+    }
+    if commas == 1 {
+        let (_, key_part) = key.rsplit_once(',').unwrap_or((key, ""));
+        if key_part.trim().is_empty() {
+            return Err(Error::Config(format!(
+                "bind key {key:?} has an empty key part"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn profile_file_for_name(paths: &Paths, name: &str) -> Result<std::path::PathBuf> {
+    validate_profile_name(name)?;
+    Ok(paths.config_root.join(format!("{name}.profile.json")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn roundtrip(raw: &str) -> Value {
+        let profile: Profile = serde_json::from_str(raw).unwrap();
+        validate_profile(&profile).unwrap();
+        serde_json::to_value(profile).unwrap()
+    }
+
+    #[test]
+    fn preserves_unknown_fields_at_all_levels() {
+        let raw = r#"{
+          "downloadRoot": "/tmp/dl",
+          "futureTop": {"a": 1},
+          "binds": {"toggleBinds": ",HOME", "futureBinds": true, "custom": {",F1": ["a","b"]}},
+          "modeSwitch": {
+            "default": {"size": "fullscreen", "futureDefault": 1},
+            "modes": {"tall": {"size": "350x750", "futureMode": "x"}},
+            "futureModes": 1
+          },
+          "minecraft": {
+            "windowClassRegex": "Minecraft",
+            "futureMc": 2,
+            "prismLauncher": {"instanceId": "1.16.1", "futurePrism": true}
+          }
+        }"#;
+        let value = roundtrip(raw);
+        assert_eq!(value["futureTop"]["a"], 1);
+        assert_eq!(value["binds"]["futureBinds"], true);
+        assert_eq!(value["modeSwitch"]["futureModes"], 1);
+        assert_eq!(value["modeSwitch"]["default"]["futureDefault"], 1);
+        assert_eq!(value["modeSwitch"]["modes"]["tall"]["futureMode"], "x");
+        assert_eq!(value["minecraft"]["futureMc"], 2);
+        assert_eq!(value["minecraft"]["prismLauncher"]["futurePrism"], true);
+    }
+
+    #[test]
+    fn deprecated_fields_roundtrip() {
+        let raw = r#"{
+          "minecraft": {
+            "observeLog": {"enabled": false},
+            "prismPrefix": "~/Prism",
+            "prismWrapperCommand": {
+              "autoReplace": true,
+              "innerCommand": "obs-gamecapture",
+              "prismMinecraftInstanceIds": ["a", "b"]
+            }
+          }
+        }"#;
+        let value = roundtrip(raw);
+        assert_eq!(value["minecraft"]["observeLog"]["enabled"], false);
+        assert_eq!(value["minecraft"]["prismPrefix"], "~/Prism");
+        assert_eq!(
+            value["minecraft"]["prismWrapperCommand"]["autoReplace"],
+            true
+        );
+        assert_eq!(
+            value["minecraft"]["prismWrapperCommand"]["prismMinecraftInstanceIds"][1],
+            "b"
+        );
+    }
+
+    #[test]
+    fn sensitivity_keeps_json_type() {
+        let raw =
+            r#"{"modeSwitch":{"modes":{"a":{"sensitivity":"0.0"},"b":{"sensitivity":-0.9375}}}}"#;
+        let value = roundtrip(raw);
+        assert!(value["modeSwitch"]["modes"]["a"]["sensitivity"].is_string());
+        assert!(value["modeSwitch"]["modes"]["b"]["sensitivity"].is_number());
+    }
+
+    #[test]
+    fn command_forms() {
+        let raw = r#"{"onStart":["plain",{"if":"true","exec":"run","extra":1}]}"#;
+        let value = roundtrip(raw);
+        assert_eq!(value["onStart"][0], "plain");
+        assert_eq!(value["onStart"][1]["exec"], "run");
+        assert_eq!(value["onStart"][1]["extra"], 1);
+    }
+
+    #[test]
+    fn rejects_bad_sizes_and_sensitivity() {
+        let bad_size: Profile =
+            serde_json::from_str(r#"{"modeSwitch":{"default":{"size":"full"}}}"#).unwrap();
+        assert!(validate_profile(&bad_size).is_err());
+        let bad_sens: Profile =
+            serde_json::from_str(r#"{"modeSwitch":{"default":{"sensitivity":"fast"}}}"#).unwrap();
+        assert!(validate_profile(&bad_sens).is_err());
+        let bad_regex: Profile =
+            serde_json::from_str(r#"{"minecraft":{"windowClassRegex":"["}}"#).unwrap();
+        assert!(validate_profile(&bad_regex).is_err());
+    }
+
+    #[test]
+    fn bind_validation() {
+        assert!(validate_bind_spec(",HOME").is_ok());
+        assert!(validate_bind_spec("SUPER SHIFT, Q").is_ok());
+        assert!(validate_bind_spec("HOME").is_ok());
+        assert!(validate_bind_spec("").is_err());
+        assert!(validate_bind_spec(",,").is_err());
+        assert!(validate_bind_spec("A,\nB").is_err());
+    }
+
+    #[test]
+    fn atomic_write_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.json");
+        atomic_write(&path, b"one").unwrap();
+        atomic_write(&path, b"two").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "two");
+    }
+
+    #[test]
+    fn minimal_profile_has_no_mode_presets_or_sizes() {
+        let profile = Profile::minimal();
+        assert!(profile.mode_switch.modes.is_empty());
+        assert!(profile.mode_switch.default.size.is_none());
+        assert!(profile.binds.mode_switch.is_empty());
+        assert!(profile.binds.toggle_binds.is_none());
+        validate_profile(&profile).unwrap();
+    }
+
+    #[test]
+    fn monitors_config_preserves_unknown_fields_and_defaults() {
+        let raw = r#"{
+          "monitors": {
+            "enabled": true,
+            "primary": "DP-2",
+            "primaryStartMode": "1920x1080@144",
+            "primaryRestoreMode": "2560x1440@144",
+            "primaryPosition": "0x0",
+            "secondary": "HDMI-A-1",
+            "futureMonitorField": {"a": 1}
+          }
+        }"#;
+        let value = roundtrip(raw);
+        assert_eq!(value["monitors"]["primary"], "DP-2");
+        assert_eq!(value["monitors"]["futureMonitorField"]["a"], 1);
+        let profile: Profile = serde_json::from_str(raw).unwrap();
+        let monitors = profile.monitors.unwrap().with_defaults();
+        assert!(monitors.enabled());
+        assert_eq!(monitors.secondary(), "HDMI-A-1");
+        assert_eq!(monitors.primary_position(), "0x0");
+        assert_eq!(monitors.scale(), 1.0);
+    }
+
+    #[test]
+    fn monitors_reject_invalid_values() {
+        for raw in [
+            r#"{"monitors":{"enabled":true,"primary":"DP-1","primaryStartMode":"full"}}"#,
+            r#"{"monitors":{"enabled":true,"primary":"DP-1","primaryPosition":"0,0"}}"#,
+            r#"{"monitors":{"enabled":true,"primary":"DP-1","secondary":"DP-1"}}"#,
+            r#"{"monitors":{"enabled":true,"primary":"DP 1"}}"#,
+            r#"{"monitors":{"enabled":true,"primary":"DP-1","scale":0}}"#,
+            r#"{"monitors":{"enabled":true,"startLayout":{"outputs":{"DP-1":{"mode":"full"}}}}}"#,
+            r#"{"monitors":{"enabled":true,"startLayout":{"outputs":{"DP-1":{"position":"bad"}}}}}"#,
+            r#"{"monitors":{"enabled":true,"startLayout":{"outputs":{"DP 1":{"mode":"1920x1080"}}}}}"#,
+        ] {
+            let profile: Profile = serde_json::from_str(raw).unwrap();
+            assert!(
+                validate_profile(&profile).is_err(),
+                "expected error for {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn monitors_absent_is_untouched() {
+        let value = roundtrip(r#"{"onStart":["echo hi"]}"#);
+        assert!(value.get("monitors").is_none());
+    }
+
+    fn _assert_serde() {
+        let _: BTreeMap<String, Value> = BTreeMap::new();
+    }
+}

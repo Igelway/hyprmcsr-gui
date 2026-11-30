@@ -1,0 +1,138 @@
+use std::time::{Duration, Instant};
+
+use hyprmcsr_core::config::{self, Profile};
+use hyprmcsr_core::paths::{Env, Paths};
+use serde_json::json;
+
+fn fixture() -> (tempfile::TempDir, Paths) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cfg = root.join("cfg");
+    let home = root.join("home");
+    let run = root.join("run");
+    let cache = root.join("cache");
+    let data = root.join("data");
+    for path in [&cfg, &home, &run, &cache, &data] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let env = Env {
+        config_home: Some(cfg),
+        home: Some(home),
+        runtime_dir: Some(run),
+        cache_home: Some(cache),
+        data_home: Some(data),
+        uid: 1000,
+        profile: Some("test".into()),
+    };
+    let paths = Paths::discover(Some("test"), env).unwrap();
+    config::save_profile(&paths, &Profile::template()).unwrap();
+    (dir, paths)
+}
+
+#[test]
+fn daemon_serves_rpc_and_stops_cleanly() {
+    let (dir, paths) = fixture();
+    let socket = paths.socket_path();
+    let paths_for_thread = paths.clone();
+    let handle =
+        std::thread::spawn(move || hyprmcsr_daemon::spawn_blocking_server(paths_for_thread));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !hyprmcsr_daemon::is_running(&socket) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        hyprmcsr_daemon::is_running(&socket),
+        "daemon socket did not come up"
+    );
+
+    let version = hyprmcsr_daemon::call(&socket, "version", json!({}), Duration::from_secs(5))
+        .expect("version rpc");
+    assert!(version.get("version").and_then(|v| v.as_str()).is_some());
+
+    let status = hyprmcsr_daemon::call(&socket, "status", json!({}), Duration::from_secs(5))
+        .expect("status rpc");
+    assert_eq!(status["profile"], "test");
+    assert_eq!(status["session"]["status"], "stopped");
+
+    let profiles =
+        hyprmcsr_daemon::call(&socket, "profiles.list", json!({}), Duration::from_secs(5))
+            .expect("profiles rpc");
+    assert_eq!(profiles["profiles"][0]["name"], "test");
+
+    let daemon_status =
+        hyprmcsr_daemon::call(&socket, "daemon.status", json!({}), Duration::from_secs(5))
+            .expect("daemon.status rpc");
+    assert_eq!(daemon_status["profile"], "test");
+    assert_eq!(daemon_status["lease"], false);
+
+    // session.lease without a running session is a typed error.
+    let error = hyprmcsr_daemon::call(&socket, "session.lease", json!({}), Duration::from_secs(5))
+        .expect_err("lease must fail without a session");
+    assert!(error.to_string().contains("no running session"), "{error}");
+
+    hyprmcsr_daemon::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
+    handle
+        .join()
+        .expect("daemon thread")
+        .expect("daemon result");
+    assert!(!socket.exists(), "socket was not removed");
+    assert!(!paths.pid_path().exists(), "pid file was not removed");
+    assert!(dir.path().exists());
+}
+
+#[test]
+fn lease_close_destroys_session_when_auto_destroy_is_on() {
+    let (_dir, paths) = fixture();
+    let socket = paths.socket_path();
+    let paths_for_thread = paths.clone();
+    let handle =
+        std::thread::spawn(move || hyprmcsr_daemon::spawn_blocking_server(paths_for_thread));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !hyprmcsr_daemon::is_running(&socket) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(hyprmcsr_daemon::is_running(&socket));
+
+    hyprmcsr_daemon::call(
+        &socket,
+        "session.start",
+        json!({ "startTools": false }),
+        Duration::from_secs(10),
+    )
+    .expect("session start");
+    let status =
+        hyprmcsr_daemon::call(&socket, "session.status", json!({}), Duration::from_secs(5))
+            .expect("session status");
+    assert_eq!(status["session"]["status"], "running");
+
+    {
+        let _lease =
+            hyprmcsr_daemon::acquire_lease(&socket, Duration::from_secs(5)).expect("acquire lease");
+        let daemon_status =
+            hyprmcsr_daemon::call(&socket, "daemon.status", json!({}), Duration::from_secs(5))
+                .expect("daemon status");
+        assert_eq!(daemon_status["lease"], true);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stopped = false;
+    while Instant::now() < deadline {
+        let status =
+            hyprmcsr_daemon::call(&socket, "session.status", json!({}), Duration::from_secs(5))
+                .expect("session status");
+        if status["session"]["status"] == "stopped" {
+            stopped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(stopped, "lease cleanup did not stop the session");
+
+    hyprmcsr_daemon::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
+    handle
+        .join()
+        .expect("daemon thread")
+        .expect("daemon result");
+}

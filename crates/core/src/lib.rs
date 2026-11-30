@@ -1,0 +1,23 @@
+pub mod audio;
+pub mod binds;
+pub mod commands;
+pub mod config;
+pub mod deps;
+pub mod error;
+pub mod hyprland;
+pub mod jars;
+pub mod modes;
+pub mod monitors;
+pub mod observer;
+pub mod paths;
+pub mod prism;
+pub mod programs;
+pub mod session;
+pub mod state;
+pub mod state_machine;
+pub mod update;
+pub mod version;
+pub mod worlds;
+pub mod wrapper;
+
+pub use error::{Error, Result};

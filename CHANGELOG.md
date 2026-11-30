@@ -1,0 +1,66 @@
+# Changelog
+
+## [0.1.0] - 2026-11-30
+
+Initial Rust rewrite.
+
+### Added
+- Cargo workspace `crates/core`, `crates/daemon`, `crates/cli` and
+  `apps/gui` (Tauri v2 + Svelte/TypeScript).
+- Config compatibility: unknown fields preserved, deprecated `observeLog`,
+  `prismWrapperCommand`, `minecraft.prismPrefix` accepted, atomic validated
+  writes.
+- State engine with Hermes `state.json`/legacy `wpstateout.txt` selection,
+  inotify observation, raw-state dedupe, partial-JSON retry, wall entry,
+  world-change reset, loading/in-world transitions and cursor centering.
+- Hyprland legacy and Lua IPC command builders with golden tests.
+- Mode switching, binds, wall lock (`HYPRMCSR_WALL_LOCK_MS`), custom binds and
+  `onToggleBinds`.
+- Session lifecycle: binds, wrapper auto-config, autolaunch, `onStart`,
+  observer, monitor centers, destroy/onDestroy, sensitivity restore, persistent
+  instance files.
+- PrismLauncher native/Flatpak, `instanceIdScript`, idempotent `instance.cfg`
+  editing and Prism-running protection.
+- JAR downloads (case-insensitive/prefix lookup, HTTP and ZIP verification,
+  lock, atomic install, old-version cleanup), audio splitter and world cleanup.
+- Per-profile daemon with JSON-RPC over `<stateDir>/daemon.sock`, typed errors,
+  events, CLI auto-start and machine-readable commands.
+- Foreground `run` session lease: SIGKILL of the CLI destroys the session when
+  `autoDestroyOnExit` is true.
+- Daemon socket integration test and legacy `config.json` JAR migration.
+- Template mode `planar-abuse` renamed to `wide`; the dashboard now lists the
+  modes actually present in the profile instead of a hardcoded list. The daemon
+  reloads the profile on RPC so external edits (advanced JSON, renaming) show up
+  without a restart.
+- Bind edits made while a session is running now reinstall the Hyprland binds
+  immediately. `mode.apply` (CLI/automation) applies a mode exactly without the
+  toggle path.
+- GUI MVP restructured: dashboard, profile editor with simple fields and
+  Advanced JSON toggle, program list with optional PID tracking, binds with key
+  capture/conflict detection, tools/repositories tab, first-run wizard,
+  settings (audio, worlds, deps) and typed daemon errors. Mode switching and
+  mode editing are intentionally not in the GUI (hotkeys + Advanced JSON only).
+- GUI redesign for beginners (English UI): Dashboard, Profile, Hotkeys, Programs,
+  Monitors, Tools & Repos and Settings. Advanced mode is a persisted
+  switch with mode sizes/hooks, custom binds, raw commands, paths and the full
+  JSON editor; simple mode has switches, inline help and a profile wizard that
+  selects the new profile immediately. GUI-created profiles start without
+  preset modes/sizes. No mode switching controls anywhere.
+- Optional `monitors` profile key implementing the `mcsr-monitors.sh` behaviour
+  in Rust (typed errors, no shell-output parsing): primary start/restore mode,
+  secondary alignment, saved secondary Y, session start/destroy integration,
+  `monitors.*` RPC methods and a Monitors tab with apply/restore.
+- Visual monitor layout editor in the Monitors tab: scaled SVG view of the
+  start/restore layouts, drag to position monitors, edit mode/scale, capture the
+  current layout, save explicit `startLayout`/`restoreLayout` entries, reset to
+  automatic, and apply the start layout immediately.
+- Jingle v1.3.0 Resizing review; see `docs/JINGLE.md`. No sizes/presets or GUI
+  mode controls were shipped.
+- Packaging script for `.deb`/tar and optional AppImage, desktop entry, docs,
+  migration and parity report.
+
+### Known limitations
+- Real-Hyprland end-to-end validation still pending; IPC and state transitions
+  are covered by golden/integration tests.
+- GUI does not yet expose arbitrary config paths outside the provided screens;
+  use the advanced JSON editor for unknown fields.
