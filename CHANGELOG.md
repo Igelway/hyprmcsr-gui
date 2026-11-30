@@ -57,6 +57,9 @@ Initial Rust rewrite.
 - Programs tab simple mode now lists run-jar/repository programs as toggle rows
   (green when enabled) and writes/removes `$HYPRMCSR run-jar <name>`; raw
   programs, conditional commands and PID handling moved to Advanced mode.
+- Settings: world cleanup can be switched off in simple mode. The switch
+  adds/removes the `delete-old-worlds` onDestroy command; regex/keep editing and
+  immediate cleanup remain in Advanced mode.
 - Jingle v1.3.0 Resizing review; see `docs/JINGLE.md`. No sizes/presets or GUI
   mode controls were shipped.
 - Packaging script for `.deb`/tar and optional AppImage, desktop entry, docs,

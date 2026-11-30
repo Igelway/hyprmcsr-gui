@@ -180,6 +180,10 @@ mode is the default. There is no mode switching in the GUI at all.
      http(s) only).
 7. **Settings**
    - `audio.*`, `worlds.delete`, `deps.check`, version, daemon log tail.
+   - World cleanup has an on/off switch that adds/removes the
+     `$HYPRMCSR delete-old-worlds "<regex>" <keep>` command in `onDestroy`;
+     regex/keep editing and the immediate `worlds.delete` action are in
+     Advanced mode.
 
 Session start/destroy applies the `monitors` layout before `onStart` and
 restores it after `onDestroy` when `monitors.enabled` is true. Failures are

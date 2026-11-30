@@ -134,7 +134,10 @@
     if (tab === "hotkeys") await loadBinds();
     if (tab === "monitors") await loadMonitors();
     if (tab === "programs" || tab === "tools") await loadTools();
-    if (tab === "settings") await loadSettings();
+    if (tab === "settings") {
+      await loadProfileEditor();
+      await loadSettings();
+    }
   }
 
   function selectProfile(event: Event) {
@@ -153,7 +156,10 @@
       if (!profileConfig) loadProfileEditor();
     }
     if (next === "tools") loadTools();
-    if (next === "settings") loadSettings();
+    if (next === "settings") {
+      if (!profileConfig) loadProfileEditor();
+      loadSettings();
+    }
     if (next === "monitors") loadMonitors();
   }
 
@@ -1227,6 +1233,76 @@
   let worldKeep = 50;
   let logText = "";
   let versionInfo: any = null;
+
+  function findWorldCleanup(commands: any[]) {
+    for (const entry of commands) {
+      const command = commandText(entry);
+      if (!/delete-old-worlds/i.test(command)) continue;
+      if (!/(?:\$HYPRMCSR|hyprmcsr)/i.test(command)) continue;
+      const match = command.match(
+        /delete-old-worlds\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))\s+(\d+)/i,
+      );
+      if (!match) continue;
+      return {
+        command,
+        regex: match[1] ?? match[2] ?? match[3] ?? "",
+        keep: Number(match[4]),
+      };
+    }
+    return null;
+  }
+
+  function shellDoubleQuote(value: string): string {
+    return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  }
+
+  function worldCleanupCommand(): string {
+    const regex = worldRegex.trim() || ".*";
+    const keep = Math.max(0, Math.floor(Number(worldKeep) || 0));
+    return `$HYPRMCSR delete-old-worlds "${shellDoubleQuote(regex)}" ${keep}`;
+  }
+
+  function withoutWorldCleanup(commands: any[]): any[] {
+    return commands.filter((entry) => {
+      const command = commandText(entry);
+      if (!/delete-old-worlds/i.test(command)) return true;
+      if (!/(?:\$HYPRMCSR|hyprmcsr)/i.test(command)) return true;
+      return false;
+    });
+  }
+
+  async function setWorldCleanup(enabled: boolean) {
+    await guard(async () => {
+      updateConfig((config) => {
+        config.onDestroy = withoutWorldCleanup(config.onDestroy ?? []);
+        if (enabled) config.onDestroy.push(worldCleanupCommand());
+      });
+      await persistProfile();
+      notice = enabled
+        ? "World cleanup enabled for session end."
+        : "World cleanup disabled.";
+    });
+  }
+
+  async function saveWorldCleanupSettings() {
+    await guard(async () => {
+      updateConfig((config) => {
+        config.onDestroy = withoutWorldCleanup(config.onDestroy ?? []);
+        if (worldCleanupEnabled) config.onDestroy.push(worldCleanupCommand());
+      });
+      await persistProfile();
+      notice = worldCleanupEnabled
+        ? "World cleanup settings saved."
+        : "Cleanup settings saved (automatic cleanup is off).";
+    });
+  }
+
+  $: worldCleanup = findWorldCleanup(profileConfig?.onDestroy ?? []);
+  $: worldCleanupEnabled = worldCleanup !== null;
+  $: if (worldCleanup) {
+    worldRegex = worldCleanup.regex;
+    worldKeep = worldCleanup.keep;
+  }
 
   async function loadSettings() {
     await guard(async () => {
@@ -2336,7 +2412,7 @@
           <h2>Audio splitter</h2>
           <p>
             Status:
-            <strong>{audioState?.enabled ? "Aktiv" : "Inaktiv"}</strong>
+            <strong>{audioState?.enabled ? "Enabled" : "Disabled"}</strong>
             {#if audioState?.target}<span class="mono small"> → {audioState.target}</span>{/if}
           </p>
           <div class="row wrap">
@@ -2351,14 +2427,56 @@
 
         <div class="card">
           <h2>World cleanup</h2>
-          <div class="row wrap">
-            <input bind:value={worldRegex} placeholder="Regex" />
-            <input bind:value={worldKeep} type="number" min="0" />
-            <button class="danger" disabled={busy} on:click={deleteWorlds}>Delete old worlds</button>
+          <div class="switch-list">
+            <Switch
+              checked={worldCleanupEnabled}
+              label="Delete old worlds when the session ends"
+              hint="Adds or removes $HYPRMCSR delete-old-worlds in onDestroy."
+              on:change={(event) => setWorldCleanup(event.detail)}
+            />
           </div>
-          <p class="help">
-            Keeps the newest matching worlds. This action cannot be undone.
-          </p>
+          {#if profileConfig}
+            {#if worldCleanup}
+              <p class="help">
+                Current: <span class="mono">{worldCleanup.regex}</span> · keep
+                <strong>{worldCleanup.keep}</strong> newest worlds.
+              </p>
+            {:else}
+              <p class="help">
+                Automatic cleanup is off. No delete-old-worlds command runs at session end.
+              </p>
+            {/if}
+            {#if advanced}
+              <div class="form-grid">
+                <label class="field">
+                  <span>World name regex</span>
+                  <input bind:value={worldRegex} placeholder="^Random Speedrun " />
+                </label>
+                <label class="field">
+                  <span>Keep newest matching worlds</span>
+                  <input bind:value={worldKeep} type="number" min="0" />
+                </label>
+              </div>
+              <div class="row wrap">
+                <button disabled={busy} on:click={saveWorldCleanupSettings}>
+                  Save cleanup settings
+                </button>
+                <button class="danger" disabled={busy} on:click={deleteWorlds}>
+                  Delete old worlds now
+                </button>
+              </div>
+              <p class="help">
+                “Delete old worlds now” runs immediately and cannot be undone. The switch
+                above only controls automatic cleanup at session end.
+              </p>
+            {:else}
+              <p class="help">
+                Regex and keep count are editable in <strong>Advanced</strong>.
+              </p>
+            {/if}
+          {:else}
+            <p class="muted small">Loading profile…</p>
+          {/if}
         </div>
 
         <div class="card">
