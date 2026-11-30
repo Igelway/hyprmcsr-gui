@@ -899,6 +899,7 @@
     scale: number;
     connected: boolean;
     inLayout: boolean;
+    modes: string[];
   }
 
   let monitorData: any = null;
@@ -1156,6 +1157,9 @@
         scale,
         connected: monitor ? !monitor.disabled : Boolean(entry?.connected),
         inLayout: Boolean(entry),
+        modes: Array.from(
+          new Set([...(monitor?.availableModes ?? []), mode].filter(Boolean)),
+        ),
       };
     });
   }
@@ -2393,14 +2397,29 @@
               </div>
               <label class="field">
                 <span>Mode</span>
+                <select
+                  value={selectedBox.modes.includes(selectedBox.mode) ? selectedBox.mode : ""}
+                  on:change={(event) => {
+                    const value = (event.currentTarget as HTMLSelectElement).value;
+                    if (value) updateEditorOutput(selectedBox.name, { mode: value });
+                  }}
+                >
+                  <option value="">Custom / current</option>
+                  {#each selectedBox.modes as option}
+                    <option value={option}>{option}</option>
+                  {/each}
+                </select>
                 <input
                   value={selectedBox.mode}
-                  placeholder="1920x1080@144"
+                  placeholder="e.g. 1920x1080@144"
                   on:input={(event) =>
                     updateEditorOutput(selectedBox.name, {
                       mode: (event.currentTarget as HTMLInputElement).value,
                     })}
                 />
+                <span class="help">
+                  Choose a detected resolution/FPS or type any WxH@Hz.
+                </span>
               </label>
               <label class="field">
                 <span>Position X</span>
@@ -2504,45 +2523,61 @@
                       {String(repo)} ↗
                     </button>
                   </span>
-                  <span class="row wrap">
-                    <button class="tiny" on:click={() => editRepository(name, String(repo))}>Edit</button>
-                    <button class="tiny danger" disabled={busy} on:click={() => removeRepository(name)}>Delete</button>
-                  </span>
+                  {#if advanced}
+                    <span class="row wrap">
+                      <button class="tiny" on:click={() => editRepository(name, String(repo))}>Edit</button>
+                      <button class="tiny danger" disabled={busy} on:click={() => removeRepository(name)}>Delete</button>
+                    </span>
+                  {/if}
                 </li>
               {/each}
             </ul>
           {:else}
             <div class="empty">
               <strong>No repositories</strong>
-              <span class="muted">Add the first repository below.</span>
+              <span class="muted">
+                {advanced
+                  ? "Add the first repository below."
+                  : "Enable Advanced to add or edit repositories."}
+              </span>
             </div>
           {/if}
 
-          <div class="repo-form">
-            <h3>{repoEditOriginal ? "Edit repository" : "Add repository"}</h3>
-            <div class="form-grid">
-              <label class="field">
-                <span>Name</span>
-                <input bind:value={repoFormName} placeholder="e.g. Ninjabrain-Bot" />
-              </label>
-              <label class="field">
-                <span>GitHub repository</span>
-                <input bind:value={repoFormSlug} placeholder="owner/repo" />
-              </label>
+          {#if advanced}
+            <div class="repo-form">
+              <h3>{repoEditOriginal ? "Edit repository" : "Add repository"}</h3>
+              <div class="form-grid">
+                <label class="field">
+                  <span>Name</span>
+                  <input bind:value={repoFormName} placeholder="e.g. Ninjabrain-Bot" />
+                </label>
+                <label class="field">
+                  <span>GitHub repository</span>
+                  <input bind:value={repoFormSlug} placeholder="owner/repo" />
+                </label>
+              </div>
+              <div class="row wrap">
+                <button class="primary" disabled={busy} on:click={saveRepository}>
+                  {repoEditOriginal ? "Save changes" : "Add repository"}
+                </button>
+                {#if repoEditOriginal}
+                  <button disabled={busy} on:click={resetRepoForm}>Cancel</button>
+                {/if}
+              </div>
+              <p class="help">
+                Written atomically to <span class="mono">repositories.json</span>; unknown
+                top-level fields are preserved.
+              </p>
             </div>
-            <div class="row wrap">
-              <button class="primary" disabled={busy} on:click={saveRepository}>
-                {repoEditOriginal ? "Save changes" : "Add repository"}
-              </button>
-              {#if repoEditOriginal}
-                <button disabled={busy} on:click={resetRepoForm}>Cancel</button>
-              {/if}
-              <button disabled={busy} on:click={loadTools}>Reload</button>
-            </div>
+          {:else}
             <p class="help">
-              Written atomically to <span class="mono">repositories.json</span>; unknown
-              top-level fields are preserved.
+              Repository editing is available in <strong>Advanced</strong>. Simple mode
+              only lists the configured repositories.
             </p>
+          {/if}
+
+          <div class="row wrap">
+            <button disabled={busy} on:click={loadTools}>Reload</button>
           </div>
         </div>
 

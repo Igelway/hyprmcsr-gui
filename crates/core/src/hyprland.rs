@@ -87,6 +87,7 @@ pub struct Monitor {
     pub scale: f64,
     pub refresh_rate: f64,
     pub disabled: bool,
+    pub available_modes: Vec<String>,
 }
 
 impl Monitor {
@@ -136,6 +137,8 @@ struct RawMonitor {
     refresh_rate: f64,
     #[serde(default)]
     disabled: bool,
+    #[serde(default, rename = "availableModes")]
+    available_modes: Vec<String>,
 }
 
 fn one() -> f64 {
@@ -478,6 +481,28 @@ pub fn move_cursor_call(mode: IpcMode, x: f64, y: f64) -> Vec<String> {
     }
 }
 
+fn normalize_modes(modes: Vec<String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for mode in modes {
+        let mode = normalize_mode(&mode);
+        if !mode.is_empty() && !normalized.contains(&mode) {
+            normalized.push(mode);
+        }
+    }
+    normalized
+}
+
+fn normalize_mode(mode: &str) -> String {
+    let mode = mode.trim().trim_end_matches("Hz").trim();
+    let Some((size, rate)) = mode.split_once('@') else {
+        return mode.to_string();
+    };
+    match rate.trim().parse::<f64>() {
+        Ok(rate) => format!("{size}@{}", format_number(rate)),
+        Err(_) => mode.to_string(),
+    }
+}
+
 pub fn monitor_call(
     mode: IpcMode,
     output: &str,
@@ -550,6 +575,7 @@ pub fn parse_monitors(raw: &str) -> Result<Vec<Monitor>> {
             scale: monitor.scale,
             refresh_rate: monitor.refresh_rate,
             disabled: monitor.disabled,
+            available_modes: normalize_modes(monitor.available_modes),
         })
         .collect())
 }
@@ -701,13 +727,17 @@ mod tests {
         assert_eq!(clients[0].monitor.as_deref(), Some("0"));
 
         let monitors = parse_monitors(
-            r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":3840,"height":2160,"scale":2.0,"refreshRate":143.9,"disabled":false}]"#,
+            r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":3840,"height":2160,"scale":2.0,"refreshRate":143.9,"disabled":false,"availableModes":["1920x1080@60.00Hz","1920x1080@60.00Hz","2560x1440@144.00Hz"]}]"#,
         )
         .unwrap();
         assert_eq!(monitors[0].center(), (960.0, 540.0));
         assert_eq!(monitors[0].logical_size(), (1920.0, 1080.0));
         assert_eq!(monitors[0].refresh_rate, 143.9);
         assert!(!monitors[0].disabled);
+        assert_eq!(
+            monitors[0].available_modes,
+            vec!["1920x1080@60".to_string(), "2560x1440@144".to_string()]
+        );
     }
 
     #[test]

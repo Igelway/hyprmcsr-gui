@@ -61,7 +61,7 @@ inspection of other profiles.
 | `state.watch` | `{}` | `{subscribed: true}` → `event.state` |
 | `observer.start` / `observer.stop` | `{}` | `{observing}` |
 | `programs.preview` | `{name?, command, rememberPid?}` | `{name, onStart, onDestroy}` (Kanata PID pattern, no write) |
-| `monitors.get` | `{}` | `{config, defaults, enabled, monitors, layouts, saved, error}` |
+| `monitors.get` | `{}` | `{config, defaults, enabled, monitors, layouts, saved, error}` (each monitor includes `availableModes`) |
 | `monitors.set` | `{config}` | `{config}` (whole validated `monitors` object or `null`) |
 | `monitors.apply` | `{}` | `{enabled, applied, warnings}` (session-start layout) |
 | `monitors.restore` | `{}` | `{enabled, applied, warnings}` (restore layout) |
@@ -174,7 +174,9 @@ mode is the default. There is no mode switching in the GUI at all.
      saved secondary position. `layouts` contains the effective start/restore
      layouts used by the visual editor.
    - The layout editor draws the monitors to scale; drag them to set positions,
-     edit mode/scale, then save. Dragging snaps to a 10 px grid and to other
+     edit mode/scale, then save. The mode field offers the monitor's detected
+     `availableModes` (resolution + FPS) as a dropdown while still accepting a
+     free-form `WxH@Hz` value. Dragging snaps to a 10 px grid and to other
      monitors' edges; the snap switch (persisted in the GUI) disables it, and
      holding Shift while dragging moves freely. Edits become explicit
      `startLayout`/`restoreLayout` entries; “Reset to automatic” removes them.
@@ -183,7 +185,8 @@ mode is the default. There is no mode switching in the GUI at all.
    - `jars.list` → repository names/GitHub links and installed JARs. Links open
      in the system browser through the Tauri `open_url` command (`xdg-open`,
      http(s) only).
-   - Add, edit/rename and delete repositories through
+   - Simple mode only displays the repository list and GitHub links. In
+     Advanced mode, add, edit/rename and delete repositories through
      `repositories.add/update/remove`. Writes are validated and atomic; unknown
      top-level fields in `repositories.json` are preserved.
 7. **Settings**

@@ -1017,6 +1017,7 @@ fn dispatch(
                                 "refreshRate": monitor.refresh_rate,
                                 "disabled": monitor.disabled,
                                 "mode": hyprmcsr_core::monitors::monitor_mode(&monitor),
+                                "availableModes": monitor.available_modes,
                             })
                         })
                         .collect::<Vec<_>>(),

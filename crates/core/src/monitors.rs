@@ -759,6 +759,7 @@ mod tests {
             scale: 1.0,
             refresh_rate: 59.951,
             disabled: false,
+            available_modes: vec!["1920x1080@60".to_string()],
         };
         assert_eq!(monitor_mode(&monitor), "1920x1080@59.951");
     }
