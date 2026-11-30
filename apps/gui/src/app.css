@@ -207,3 +207,27 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .monitor-box.unsaved rect { stroke-dasharray: 6 6; }
 .editor-actions { margin-bottom: 0.6rem; }
 .editor-fields { margin-top: 0.4rem; }
+
+/* run-jar program list */
+.runjar-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.6rem 0; }
+.runjar-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.7rem 0.9rem;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.runjar-item:hover:not(:disabled) { border-color: var(--accent); }
+.runjar-item.enabled {
+  background: linear-gradient(180deg, rgba(110, 231, 168, 0.16), rgba(110, 231, 168, 0.07));
+  border-color: rgba(110, 231, 168, 0.5);
+}
+.runjar-main { display: flex; flex-direction: column; gap: 0.15rem; }
+.runjar-meta { color: var(--muted); }
+.runjar-state { flex: 0 0 auto; font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.runjar-item.enabled .runjar-state { color: var(--ok); }

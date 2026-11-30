@@ -54,6 +54,9 @@ Initial Rust rewrite.
   start/restore layouts, drag to position monitors, edit mode/scale, capture the
   current layout, save explicit `startLayout`/`restoreLayout` entries, reset to
   automatic, and apply the start layout immediately.
+- Programs tab simple mode now lists run-jar/repository programs as toggle rows
+  (green when enabled) and writes/removes `$HYPRMCSR run-jar <name>`; raw
+  programs, conditional commands and PID handling moved to Advanced mode.
 - Jingle v1.3.0 Resizing review; see `docs/JINGLE.md`. No sizes/presets or GUI
   mode controls were shipped.
 - Packaging script for `.deb`/tar and optional AppImage, desktop entry, docs,

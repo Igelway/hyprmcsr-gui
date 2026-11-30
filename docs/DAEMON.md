@@ -157,11 +157,14 @@ mode is the default. There is no mode switching in the GUI at all.
      conflict detection. Mode names must exist in `modeSwitch.modes`.
    - Custom command binds (e.g. OBS) are advanced-only.
 4. **Programs**
-   - onStart programs with optional PID tracking. “PID merken” generates
-     `... & echo $! > "$STATE_DIR/<name>.pid"` and the matching onDestroy kill
-     command (Kanata pattern), with a command preview. Removing a program also
-     removes its generated onDestroy entry. Raw/conditional commands are
-     advanced-only.
+   - Simple mode lists all run-jar programs (repository names from
+     `repositories.json` plus already-configured run-jar commands) as
+     click-to-toggle rows; enabled rows are green and write/remove
+     `$HYPRMCSR run-jar <name>` in `onStart`.
+   - Advanced mode shows every onStart entry plus the free-form program editor.
+     “Remember PID” generates `... & echo $! > "$STATE_DIR/<name>.pid"` and the
+     matching onDestroy kill command (Kanata pattern), with a command preview.
+     Removing a raw program also removes its generated onDestroy entry.
 5. **Monitors**
    - `monitors.get/set/apply/restore`: enable/disable, primary/secondary output
      selection, start/restore mode, apply/restore, current monitor list and the

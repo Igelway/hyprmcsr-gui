@@ -34,6 +34,7 @@
 
   let status: any = null;
   let state: any = null;
+  let repos: Record<string, string> = {};
 
   let profileConfig: any = null;
   let profileWarnings: string[] = [];
@@ -132,7 +133,7 @@
     }
     if (tab === "hotkeys") await loadBinds();
     if (tab === "monitors") await loadMonitors();
-    if (tab === "tools") await loadTools();
+    if (tab === "programs" || tab === "tools") await loadTools();
     if (tab === "settings") await loadSettings();
   }
 
@@ -146,6 +147,7 @@
     error = "";
     notice = "";
     if (next === "profile" || next === "programs") loadProfileEditor();
+    if (next === "programs") loadTools();
     if (next === "hotkeys") {
       loadBinds();
       if (!profileConfig) loadProfileEditor();
@@ -553,6 +555,81 @@
   $: hiddenCommandCount = (profileConfig?.onStart ?? []).filter(
     (entry: any) => typeof entry !== "string",
   ).length;
+
+  interface RunJarProgram {
+    name: string;
+    repository: string | null;
+    enabled: boolean;
+    command: string | null;
+  }
+
+  function runJarNameFromCommand(command: string): string | null {
+    if (!/\brun-jar\b/i.test(command)) return null;
+    if (!/(?:\$HYPRMCSR|hyprmcsr)/i.test(command)) return null;
+    const match = command.match(/\brun-jar\s+["']?([^\s"';&|]+)/i);
+    return match ? match[1] : null;
+  }
+
+  $: configuredRunJars = (() => {
+    const map = new Map<string, { name: string; command: string }>();
+    for (const entry of profileConfig?.onStart ?? []) {
+      if (typeof entry !== "string") continue;
+      const name = runJarNameFromCommand(entry);
+      if (name) map.set(name.toLowerCase(), { name, command: entry });
+    }
+    return map;
+  })();
+
+  $: runJarPrograms = (() => {
+    const byName = new Map<string, RunJarProgram>();
+    for (const [name, repository] of Object.entries(repos ?? {})) {
+      byName.set(name.toLowerCase(), {
+        name,
+        repository,
+        enabled: false,
+        command: null,
+      });
+    }
+    for (const [key, entry] of configuredRunJars) {
+      const existing = byName.get(key);
+      if (existing) {
+        existing.enabled = true;
+        existing.command = entry.command;
+      } else {
+        byName.set(key, {
+          name: entry.name,
+          repository: null,
+          enabled: true,
+          command: entry.command,
+        });
+      }
+    }
+    return Array.from(byName.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    );
+  })();
+
+  async function toggleRunJar(program: RunJarProgram) {
+    const enable = !program.enabled;
+    await guard(async () => {
+      updateConfig((config) => {
+        config.onStart = config.onStart ?? [];
+        const key = program.name.toLowerCase();
+        config.onStart = config.onStart.filter((entry: any) => {
+          if (typeof entry !== "string") return true;
+          const name = runJarNameFromCommand(entry);
+          return !name || name.toLowerCase() !== key;
+        });
+        if (enable) {
+          config.onStart.push(`$HYPRMCSR run-jar ${program.name}`);
+        }
+      });
+      await persistProfile();
+      notice = enable
+        ? `run-jar ${program.name} enabled.`
+        : `run-jar ${program.name} disabled.`;
+    });
+  }
 
   function slugify(value: string): string {
     return (
@@ -1126,7 +1203,6 @@
     : null;
 
   // Tools -----------------------------------------------------------------
-  let repos: Record<string, string> = {};
   let installedJars: string[] = [];
 
   async function loadTools() {
@@ -1617,84 +1693,143 @@
     {#if tab === "programs"}
       <section class="stack">
         <div class="card">
-          <h2>Start programs with the session</h2>
+          <h2>run-jar programs</h2>
           <p class="muted small">
-            These programs are added to <span class="mono">onStart</span>. With
-            “Remember PID”, the matching kill command runs on exit
-            (Kanata pattern).
+            Programs from <span class="mono">repositories.json</span> started with
+            <span class="mono">hyprmcsr run-jar</span>. Click a row to enable or disable it.
+            Enabled rows are green.
           </p>
-          {#if profileConfig}
-            {#if programRows.length}
-              <ul class="list">
-                {#each programRows as row}
-                  <li>
-                    <span class="program-text">
-                      <span class="mono small">{row.command}</span>
-                      {#if row.pid}<span class="badge">PID {row.pid}</span>{/if}
+          {#if runJarPrograms.length}
+            <div class="runjar-list">
+              {#each runJarPrograms as program}
+                <button
+                  class="runjar-item"
+                  class:enabled={program.enabled}
+                  disabled={busy}
+                  aria-pressed={program.enabled}
+                  on:click={() => toggleRunJar(program)}
+                >
+                  <span class="runjar-main">
+                    <strong>{program.name}</strong>
+                    <span class="runjar-meta">
+                      {#if program.repository}
+                        <span class="mono small">{program.repository}</span>
+                      {:else}
+                        <span class="muted small">configured run-jar command</span>
+                      {/if}
                     </span>
-                    <button class="tiny danger" disabled={busy} on:click={() => removeProgram(row)}>Remove</button>
-                  </li>
-                {/each}
-              </ul>
-            {:else}
-              <div class="empty">
-                <strong>No programs yet</strong>
-                <span class="muted">Add a program below, e.g. Kanata.</span>
-              </div>
-            {/if}
-            {#if hiddenCommandCount}
-              <p class="help">
-                {hiddenCommandCount} other entry/entries with conditions or raw commands
-                are only visible in Advanced mode.
-              </p>
-            {/if}
+                  </span>
+                  <span class="runjar-state">{program.enabled ? "Enabled" : "Disabled"}</span>
+                </button>
+              {/each}
+            </div>
           {:else if profiles.length === 0}
             <div class="empty">
               <strong>No profile yet</strong>
-              <span class="muted">Create a profile first to add programs.</span>
+              <span class="muted">Create a profile first to manage run-jar programs.</span>
             </div>
-          {:else}
+          {:else if !profileConfig}
             <p class="muted">Loading profile…</p>
-          {/if}
-        </div>
-
-        <div class="card">
-          <h2>Add program</h2>
-          <div class="form-grid">
-            <label class="field">
-              <span>PID file name</span>
-              <input bind:value={programName} placeholder="e.g. kanata" />
-              <span class="help">Becomes <span class="mono">{previewSlug}.pid</span>.</span>
-            </label>
-            <label class="field">
-              <span>Command</span>
-              <input bind:value={programCommand} placeholder="e.g. kanata --cfg ~/.config/kanata/kanata.kbd" />
-              <span class="help">Starts in the background; output goes to the session log.</span>
-            </label>
-          </div>
-          <div class="switch-list">
-            <Switch
-              bind:checked={programRememberPid}
-              label="Remember PID and kill on exit"
-              hint="Creates an onStart and matching onDestroy entry."
-            />
-          </div>
-          {#if previewStart}
-            <div class="preview">
-              <span class="muted small">Preview</span>
-              <pre class="mono small">onStart:   {previewStart}</pre>
-              {#if previewDestroy}<pre class="mono small">onDestroy: {previewDestroy}</pre>{/if}
+          {:else}
+            <div class="empty">
+              <strong>No run-jar programs</strong>
+              <span class="muted">
+                Add repositories under Tools &amp; Repos or configure run-jar commands in
+                Advanced.
+              </span>
             </div>
           {/if}
-          <div class="row wrap">
-            <button class="primary" disabled={busy} on:click={addProgram}>Add program</button>
-            <button disabled={busy} on:click={loadProfileEditor}>Reload</button>
-          </div>
           <p class="help">
-            Raw commands and conditional commands (e.g. only start OBS if it is not running)
-            belong in Advanced mode under “Raw commands”.
+            Toggling writes <span class="mono">$HYPRMCSR run-jar &lt;name&gt;</span> to
+            <span class="mono">onStart</span>. Other commands, conditional commands and PID
+            handling are hidden behind <strong>Advanced</strong>.
           </p>
         </div>
+
+        {#if advanced}
+          <div class="advanced-head">
+            <span class="badge accent">Advanced view</span>
+            <h2>Raw programs &amp; commands</h2>
+            <p class="muted small">
+              All onStart entries and the free-form program editor. PID handling and
+              conditional commands live here.
+            </p>
+          </div>
+
+          <div class="card">
+            <h2>All onStart entries</h2>
+            {#if profileConfig}
+              {#if programRows.length}
+                <ul class="list">
+                  {#each programRows as row}
+                    <li>
+                      <span class="program-text">
+                        <span class="mono small">{row.command}</span>
+                        {#if row.pid}<span class="badge">PID {row.pid}</span>{/if}
+                      </span>
+                      <button class="tiny danger" disabled={busy} on:click={() => removeProgram(row)}>Remove</button>
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <div class="empty">
+                  <strong>No programs yet</strong>
+                  <span class="muted">Add a raw program below, e.g. Kanata.</span>
+                </div>
+              {/if}
+              {#if hiddenCommandCount}
+                <p class="help">
+                  {hiddenCommandCount} other entry/entries with conditions or raw commands
+                  are only editable in the full profile JSON.
+                </p>
+              {/if}
+            {:else}
+              <p class="muted">Loading profile…</p>
+            {/if}
+          </div>
+
+          <div class="card">
+            <h2>Add raw program</h2>
+            <div class="form-grid">
+              <label class="field">
+                <span>PID file name</span>
+                <input bind:value={programName} placeholder="e.g. kanata" />
+                <span class="help">Becomes <span class="mono">{previewSlug}.pid</span>.</span>
+              </label>
+              <label class="field">
+                <span>Command</span>
+                <input bind:value={programCommand} placeholder="e.g. kanata --cfg ~/.config/kanata/kanata.kbd" />
+                <span class="help">Starts in the background; output goes to the session log.</span>
+              </label>
+            </div>
+            <div class="switch-list">
+              <Switch
+                bind:checked={programRememberPid}
+                label="Remember PID and kill on exit"
+                hint="Creates an onStart and matching onDestroy entry."
+              />
+            </div>
+            {#if previewStart}
+              <div class="preview">
+                <span class="muted small">Preview</span>
+                <pre class="mono small">onStart:   {previewStart}</pre>
+                {#if previewDestroy}<pre class="mono small">onDestroy: {previewDestroy}</pre>{/if}
+              </div>
+            {/if}
+            <div class="row wrap">
+              <button class="primary" disabled={busy} on:click={addProgram}>Add raw program</button>
+              <button disabled={busy} on:click={loadProfileEditor}>Reload</button>
+            </div>
+          </div>
+        {:else}
+          <div class="card muted-card">
+            <h2>Raw programs are hidden</h2>
+            <p>
+              Free-form commands, conditional commands, PID handling and other onStart
+              entries are available after enabling <strong>Advanced</strong>.
+            </p>
+          </div>
+        {/if}
       </section>
     {/if}
 
