@@ -174,9 +174,11 @@ mode is the default. There is no mode switching in the GUI at all.
      saved secondary position. `layouts` contains the effective start/restore
      layouts used by the visual editor.
    - The layout editor draws the monitors to scale; drag them to set positions,
-     edit mode/scale, then save. Edits become explicit `startLayout`/
-     `restoreLayout` entries; “Reset to automatic” removes them. Position/scale/
-     align switches and raw JSON remain available in Advanced mode.
+     edit mode/scale, then save. Dragging snaps to a 10 px grid and to other
+     monitors' edges; the snap switch (persisted in the GUI) disables it, and
+     holding Shift while dragging moves freely. Edits become explicit
+     `startLayout`/`restoreLayout` entries; “Reset to automatic” removes them.
+     Position/scale/align switches and raw JSON remain available in Advanced mode.
 6. **Tools & Repos**
    - `jars.list` → repository names/GitHub links and installed JARs. Links open
      in the system browser through the Tauri `open_url` command (`xdg-open`,

@@ -62,6 +62,8 @@ Initial Rust rewrite.
   immediate cleanup remain in Advanced mode.
 - Tools & Repos: add, edit/rename and delete repository entries through new
   validated, atomic `repositories.add/update/remove` RPC methods.
+- Monitor layout editor: snapping to a 10 px grid and to other monitors' edges,
+  with a persisted snap switch and temporary free movement while holding Shift.
 - Jingle v1.3.0 Resizing review; see `docs/JINGLE.md`. No sizes/presets or GUI
   mode controls were shipped.
 - Packaging script for `.deb`/tar and optional AppImage, desktop entry, docs,

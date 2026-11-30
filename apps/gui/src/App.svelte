@@ -912,12 +912,15 @@
   };
   let editorSelected: string | null = null;
   let editorDirty = false;
+  let snapEnabled = localStorage.getItem("hyprmcsr.snap") !== "0";
   let editorDragging: {
     name: string;
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
+    width: number;
+    height: number;
     scale: number;
   } | null = null;
   let editorDragBounds = { x: 0, y: 0, w: 1, h: 1 };
@@ -1070,8 +1073,58 @@
     return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? [w, h] : null;
   }
 
-  function snap(value: number): number {
-    return Math.round(value / 10) * 10;
+  function setSnapEnabled(value: boolean) {
+    snapEnabled = value;
+    localStorage.setItem("hyprmcsr.snap", value ? "1" : "0");
+  }
+
+  function snapDragPosition(
+    name: string,
+    rawX: number,
+    rawY: number,
+    width: number,
+    height: number,
+    useSnap: boolean,
+  ): { x: number; y: number } {
+    if (!useSnap) {
+      return { x: Math.round(rawX), y: Math.round(rawY) };
+    }
+    const grid = 10;
+    const threshold = Math.max(20, Math.min(width, height) * 0.02);
+    const others = editorBoxes.filter((box) => box.name !== name);
+    const xEdges = [0];
+    const yEdges = [0];
+    for (const box of others) {
+      xEdges.push(box.x, box.x + box.width);
+      yEdges.push(box.y, box.y + box.height);
+    }
+
+    let x = Math.round(rawX / grid) * grid;
+    let bestX = threshold;
+    for (const target of xEdges) {
+      for (const offset of [0, width]) {
+        const candidate = target - offset;
+        const distance = Math.abs(candidate - rawX);
+        if (distance < bestX) {
+          bestX = distance;
+          x = candidate;
+        }
+      }
+    }
+
+    let y = Math.round(rawY / grid) * grid;
+    let bestY = threshold;
+    for (const target of yEdges) {
+      for (const offset of [0, height]) {
+        const candidate = target - offset;
+        const distance = Math.abs(candidate - rawY);
+        if (distance < bestY) {
+          bestY = distance;
+          y = candidate;
+        }
+      }
+    }
+    return { x: Math.round(x), y: Math.round(y) };
   }
 
   function buildEditorBoxes(
@@ -1140,6 +1193,8 @@
       startClientY: event.clientY,
       origX: box.x,
       origY: box.y,
+      width: box.width,
+      height: box.height,
       scale: scale || 1,
     };
     target.setPointerCapture?.(event.pointerId);
@@ -1150,8 +1205,16 @@
     event.preventDefault();
     const dx = (event.clientX - editorDragging.startClientX) / editorDragging.scale;
     const dy = (event.clientY - editorDragging.startClientY) / editorDragging.scale;
+    const position = snapDragPosition(
+      editorDragging.name,
+      editorDragging.origX + dx,
+      editorDragging.origY + dy,
+      editorDragging.width,
+      editorDragging.height,
+      snapEnabled && !event.shiftKey,
+    );
     updateEditorOutput(editorDragging.name, {
-      position: `${snap(editorDragging.origX + dx)}x${snap(editorDragging.origY + dy)}`,
+      position: `${position.x}x${position.y}`,
     });
   }
 
@@ -2299,6 +2362,15 @@
               <span class="muted">Use “Use current positions” to start from the detected monitors.</span>
             </div>
           {/if}
+
+          <div class="switch-list">
+            <Switch
+              checked={snapEnabled}
+              label="Snap to grid and monitor edges"
+              hint="Hold Shift while dragging to move freely."
+              on:change={(event) => setSnapEnabled(event.detail)}
+            />
+          </div>
 
           <div class="row wrap editor-actions">
             <button disabled={busy} on:click={captureCurrentLayout}>Use current positions</button>
