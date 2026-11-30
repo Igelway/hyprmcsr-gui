@@ -82,6 +82,17 @@ export const api = {
   logTail: (profile: string, file: string, lines = 100) =>
     call(profile, "log.tail", { file, lines }),
   jarsList: (profile: string) => call(profile, "jars.list"),
+  repositoriesAdd: (profile: string, name: string, repository: string) =>
+    call(profile, "repositories.add", { name, repository }),
+  repositoriesUpdate: (
+    profile: string,
+    name: string,
+    newName: string,
+    repository: string,
+  ) =>
+    call(profile, "repositories.update", { name, newName, repository }),
+  repositoriesRemove: (profile: string, name: string) =>
+    call(profile, "repositories.remove", { name }),
   openUrl: async (url: string) => {
     try {
       await invoke("open_url", { url });

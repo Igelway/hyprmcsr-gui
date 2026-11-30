@@ -600,6 +600,48 @@ pub fn save_repositories(paths: &Paths, repos: &Repositories) -> Result<()> {
     atomic_write(&paths.repositories_file, &bytes)
 }
 
+pub fn validate_repository_name(name: &str) -> Result<()> {
+    if name.trim() != name || name.is_empty() {
+        return Err(Error::Config(
+            "repository name must be non-empty and have no surrounding whitespace".to_string(),
+        ));
+    }
+    let valid = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !valid {
+        return Err(Error::Config(format!(
+            "invalid repository name {name:?}: use letters, digits, '.', '_' and '-'"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_repository_slug(slug: &str) -> Result<()> {
+    if slug.trim() != slug {
+        return Err(Error::Config(
+            "repository must not have surrounding whitespace".to_string(),
+        ));
+    }
+    let Some((owner, repo)) = slug.split_once('/') else {
+        return Err(Error::Config(format!(
+            "invalid repository {slug:?}: expected owner/repo"
+        )));
+    };
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if !valid_part(owner) || !valid_part(repo) || repo.contains('/') {
+        return Err(Error::Config(format!(
+            "invalid repository {slug:?}: expected owner/repo using letters, digits, '.', '_' and '-'"
+        )));
+    }
+    Ok(())
+}
+
 pub fn load_raw(path: &Path) -> Result<Value> {
     let raw = fs::read_to_string(path).map_err(|source| Error::Read {
         path: path.to_path_buf(),
@@ -1094,6 +1136,22 @@ mod tests {
         let bad_regex: Profile =
             serde_json::from_str(r#"{"minecraft":{"windowClassRegex":"["}}"#).unwrap();
         assert!(validate_profile(&bad_regex).is_err());
+    }
+
+    #[test]
+    fn repository_validation() {
+        assert!(validate_repository_name("Ninjabrain-Bot").is_ok());
+        assert!(validate_repository_name("my.jar_1").is_ok());
+        assert!(validate_repository_name("").is_err());
+        assert!(validate_repository_name(" has-space").is_err());
+        assert!(validate_repository_name("bad/name").is_err());
+
+        assert!(validate_repository_slug("Ninjabrain1/Ninjabrain-Bot").is_ok());
+        assert!(validate_repository_slug("owner/repo.git").is_ok());
+        assert!(validate_repository_slug("owner").is_err());
+        assert!(validate_repository_slug("owner/repo/extra").is_err());
+        assert!(validate_repository_slug("owner /repo").is_err());
+        assert!(validate_repository_slug("/repo").is_err());
     }
 
     #[test]

@@ -231,3 +231,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .runjar-meta { color: var(--muted); }
 .runjar-state { flex: 0 0 auto; font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .runjar-item.enabled .runjar-state { color: var(--ok); }
+
+.repo-main { display: flex; flex-direction: column; gap: 0.1rem; }
+.repo-form { margin-top: 0.9rem; padding-top: 0.8rem; border-top: 1px solid var(--border); }
+.repo-form h3 { margin-top: 0; }

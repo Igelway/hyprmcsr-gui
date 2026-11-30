@@ -1082,6 +1082,57 @@ fn dispatch(
                 .map_err(RpcError::from)?;
             Ok(serde_json::to_value(plan).unwrap_or(Value::Null))
         }
+        "repositories.add" => {
+            let name = required_str(params, "name")?;
+            let repository = required_str(params, "repository")?;
+            config::validate_repository_name(&name).map_err(RpcError::from)?;
+            config::validate_repository_slug(&repository).map_err(RpcError::from)?;
+            let mut repos = jars::ensure_repositories(&shared.paths).map_err(RpcError::from)?;
+            if repository_key(&repos.jar, &name).is_some() {
+                return Err(RpcError::from(Error::Config(format!(
+                    "repository {name:?} already exists"
+                ))));
+            }
+            repos.jar.insert(name, repository);
+            config::save_repositories(&shared.paths, &repos).map_err(RpcError::from)?;
+            Ok(json!({ "repositories": repos.jar }))
+        }
+        "repositories.update" => {
+            let original = required_str(params, "name")?;
+            let new_name = optional_str(params, "newName").unwrap_or_else(|| original.clone());
+            let repository = required_str(params, "repository")?;
+            config::validate_repository_name(&new_name).map_err(RpcError::from)?;
+            config::validate_repository_slug(&repository).map_err(RpcError::from)?;
+            let mut repos = jars::ensure_repositories(&shared.paths).map_err(RpcError::from)?;
+            let Some(key) = repository_key(&repos.jar, &original) else {
+                return Err(RpcError::from(Error::Config(format!(
+                    "repository {original:?} does not exist"
+                ))));
+            };
+            if let Some(existing) = repository_key(&repos.jar, &new_name) {
+                if existing != key {
+                    return Err(RpcError::from(Error::Config(format!(
+                        "repository {new_name:?} already exists"
+                    ))));
+                }
+            }
+            repos.jar.remove(&key);
+            repos.jar.insert(new_name, repository);
+            config::save_repositories(&shared.paths, &repos).map_err(RpcError::from)?;
+            Ok(json!({ "repositories": repos.jar }))
+        }
+        "repositories.remove" => {
+            let name = required_str(params, "name")?;
+            let mut repos = jars::ensure_repositories(&shared.paths).map_err(RpcError::from)?;
+            let Some(key) = repository_key(&repos.jar, &name) else {
+                return Err(RpcError::from(Error::Config(format!(
+                    "repository {name:?} does not exist"
+                ))));
+            };
+            repos.jar.remove(&key);
+            config::save_repositories(&shared.paths, &repos).map_err(RpcError::from)?;
+            Ok(json!({ "repositories": repos.jar }))
+        }
         "jars.list" => {
             let profile = shared.profile();
             let repos = jars::ensure_repositories(&shared.paths).map_err(RpcError::from)?;
@@ -1251,6 +1302,16 @@ fn optional_str(params: &Value, key: &str) -> Option<String> {
 
 fn optional_bool(params: &Value, key: &str) -> Option<bool> {
     params.get(key).and_then(Value::as_bool)
+}
+
+fn repository_key(
+    repositories: &std::collections::BTreeMap<String, String>,
+    name: &str,
+) -> Option<String> {
+    repositories
+        .keys()
+        .find(|key| key.eq_ignore_ascii_case(name))
+        .cloned()
 }
 
 fn read_default_profile(shared: &Shared) -> Option<String> {

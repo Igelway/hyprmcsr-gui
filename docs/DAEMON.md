@@ -65,6 +65,9 @@ inspection of other profiles.
 | `monitors.set` | `{config}` | `{config}` (whole validated `monitors` object or `null`) |
 | `monitors.apply` | `{}` | `{enabled, applied, warnings}` (session-start layout) |
 | `monitors.restore` | `{}` | `{enabled, applied, warnings}` (restore layout) |
+| `repositories.add` | `{name, repository}` | `{repositories}` (validated, atomic write) |
+| `repositories.update` | `{name, newName?, repository}` | `{repositories}` (rename/update, validates) |
+| `repositories.remove` | `{name}` | `{repositories}` |
 | `jars.list` | `{}` | `{repositories, installed}` |
 | `jars.run` | `{name, args?}` | `{pid, jar}` |
 | `audio.status` / `audio.enable` / `audio.disable` | `{target?}` | `{enabled, target, sinks}` |
@@ -178,6 +181,9 @@ mode is the default. There is no mode switching in the GUI at all.
    - `jars.list` → repository names/GitHub links and installed JARs. Links open
      in the system browser through the Tauri `open_url` command (`xdg-open`,
      http(s) only).
+   - Add, edit/rename and delete repositories through
+     `repositories.add/update/remove`. Writes are validated and atomic; unknown
+     top-level fields in `repositories.json` are preserved.
 7. **Settings**
    - `audio.*`, `worlds.delete`, `deps.check`, version, daemon log tail.
    - World cleanup has an on/off switch that adds/removes the

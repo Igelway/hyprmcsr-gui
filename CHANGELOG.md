@@ -60,6 +60,8 @@ Initial Rust rewrite.
 - Settings: world cleanup can be switched off in simple mode. The switch
   adds/removes the `delete-old-worlds` onDestroy command; regex/keep editing and
   immediate cleanup remain in Advanced mode.
+- Tools & Repos: add, edit/rename and delete repository entries through new
+  validated, atomic `repositories.add/update/remove` RPC methods.
 - Jingle v1.3.0 Resizing review; see `docs/JINGLE.md`. No sizes/presets or GUI
   mode controls were shipped.
 - Packaging script for `.deb`/tar and optional AppImage, desktop entry, docs,

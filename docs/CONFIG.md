@@ -236,7 +236,9 @@ those entries when enabling the built-in layout to avoid applying it twice.
 ```
 
 Unknown top-level fields are preserved. Key lookup is case-insensitive exact
-first, then unique case-insensitive prefix.
+first, then unique case-insensitive prefix. The GUI's Tools & Repos tab adds,
+renames/edits and deletes `jar` entries through the daemon
+(`repositories.add/update/remove`); it never rewrites unknown top-level fields.
 
 ## Atomic writes and validation
 

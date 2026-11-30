@@ -1210,12 +1210,68 @@
 
   // Tools -----------------------------------------------------------------
   let installedJars: string[] = [];
+  let repoFormName = "";
+  let repoFormSlug = "";
+  let repoEditOriginal: string | null = null;
 
   async function loadTools() {
     await guard(async () => {
       const result = await api.jarsList(profile);
       repos = result.repositories ?? {};
       installedJars = result.installed ?? [];
+    });
+  }
+
+  function resetRepoForm() {
+    repoEditOriginal = null;
+    repoFormName = "";
+    repoFormSlug = "";
+  }
+
+  function editRepository(name: string, repository: string) {
+    repoEditOriginal = name;
+    repoFormName = name;
+    repoFormSlug = repository;
+  }
+
+  async function saveRepository() {
+    const name = repoFormName.trim();
+    const repository = repoFormSlug.trim();
+    if (!/^[A-Za-z0-9._-]+$/.test(name)) {
+      error =
+        "Invalid repository name. Use letters, numbers, dots, underscores and hyphens.";
+      return;
+    }
+    if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repository)) {
+      error = "Invalid GitHub repository. Expected owner/repo.";
+      return;
+    }
+    const original = repoEditOriginal;
+    await guard(async () => {
+      if (original) {
+        await api.repositoriesUpdate(profile, original, name, repository);
+      } else {
+        await api.repositoriesAdd(profile, name, repository);
+      }
+      const result = await api.jarsList(profile);
+      repos = result.repositories ?? {};
+      installedJars = result.installed ?? [];
+      resetRepoForm();
+      notice = original
+        ? `Repository “${name}” updated.`
+        : `Repository “${name}” added.`;
+    });
+  }
+
+  async function removeRepository(name: string) {
+    if (!confirm(`Delete repository “${name}”?`)) return;
+    await guard(async () => {
+      await api.repositoriesRemove(profile, name);
+      const result = await api.jarsList(profile);
+      repos = result.repositories ?? {};
+      installedJars = result.installed ?? [];
+      if (repoEditOriginal === name) resetRepoForm();
+      notice = `Repository “${name}” removed.`;
     });
   }
 
@@ -2370,21 +2426,51 @@
             <ul class="list">
               {#each Object.entries(repos) as [name, repo]}
                 <li>
-                  <span><strong>{name}</strong></span>
-                  <button class="link" on:click={() => openExternal(`https://github.com/${String(repo)}`)}>
-                    {String(repo)} ↗
-                  </button>
+                  <span class="repo-main">
+                    <strong>{name}</strong>
+                    <button class="link" on:click={() => openExternal(`https://github.com/${String(repo)}`)}>
+                      {String(repo)} ↗
+                    </button>
+                  </span>
+                  <span class="row wrap">
+                    <button class="tiny" on:click={() => editRepository(name, String(repo))}>Edit</button>
+                    <button class="tiny danger" disabled={busy} on:click={() => removeRepository(name)}>Delete</button>
+                  </span>
                 </li>
               {/each}
             </ul>
           {:else}
             <div class="empty">
               <strong>No repositories</strong>
-              <span class="muted">Add them in <span class="mono">repositories.json</span>.</span>
+              <span class="muted">Add the first repository below.</span>
             </div>
           {/if}
-          <div class="row wrap">
-            <button on:click={loadTools}>Reload</button>
+
+          <div class="repo-form">
+            <h3>{repoEditOriginal ? "Edit repository" : "Add repository"}</h3>
+            <div class="form-grid">
+              <label class="field">
+                <span>Name</span>
+                <input bind:value={repoFormName} placeholder="e.g. Ninjabrain-Bot" />
+              </label>
+              <label class="field">
+                <span>GitHub repository</span>
+                <input bind:value={repoFormSlug} placeholder="owner/repo" />
+              </label>
+            </div>
+            <div class="row wrap">
+              <button class="primary" disabled={busy} on:click={saveRepository}>
+                {repoEditOriginal ? "Save changes" : "Add repository"}
+              </button>
+              {#if repoEditOriginal}
+                <button disabled={busy} on:click={resetRepoForm}>Cancel</button>
+              {/if}
+              <button disabled={busy} on:click={loadTools}>Reload</button>
+            </div>
+            <p class="help">
+              Written atomically to <span class="mono">repositories.json</span>; unknown
+              top-level fields are preserved.
+            </p>
           </div>
         </div>
 
