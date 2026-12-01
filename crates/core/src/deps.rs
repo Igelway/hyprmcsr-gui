@@ -24,7 +24,10 @@ pub struct DependencyReport {
 }
 
 pub fn check(profile: &Profile) -> DependencyReport {
-    let mut required = vec![required_dep("hyprctl", "Hyprland IPC", "hyprland")];
+    // `hyprctl` is the only hard requirement. Launch backends, Java, the audio
+    // splitter and git are reported so the GUI can show them, but they never
+    // block a session.
+    let required = vec![required_dep("hyprctl", "Hyprland IPC", "hyprland")];
 
     // Only tools hyprmcsr itself invokes. Programs like kanata or OBS are
     // user-configured start commands, not dependencies of this project.
@@ -46,28 +49,27 @@ pub fn check(profile: &Profile) -> DependencyReport {
                 .map(|l| l.flatpak())
                 .unwrap_or(false);
             if flatpak {
-                required.push(required_dep("flatpak", "Flatpak PrismLauncher", "flatpak"));
+                optional.insert(
+                    0,
+                    optional_dep("flatpak", "Flatpak PrismLauncher", "flatpak"),
+                );
             } else {
-                required.push(required_dep(
-                    "prismlauncher",
-                    "PrismLauncher",
-                    "prismlauncher",
-                ));
+                optional.insert(
+                    0,
+                    optional_dep("prismlauncher", "PrismLauncher", "prismlauncher"),
+                );
             }
-            optional.insert(0, optional_dep("java", "run-jar", "openjdk (Java 21+)"));
+            optional.insert(1, optional_dep("java", "run-jar", "openjdk (Java 21+)"));
         }
         LauncherBackend::Mcsr => {
-            // PrismLauncher is not needed for an MCSR profile. Java is only
-            // required when the configured launcher is a `.jar`/`java …`.
-            if mcsr_uses_java(profile) {
-                required.push(required_dep(
-                    "java",
-                    "MCSR Launcher (java -jar)",
-                    "openjdk (Java 17+)",
-                ));
+            // PrismLauncher is not needed for an MCSR profile. Java is reported
+            // as optional; whether it is actually used depends on the launcher.
+            let (purpose, hint) = if mcsr_uses_java(profile) {
+                ("MCSR Launcher (java -jar)", "openjdk (Java 17+)")
             } else {
-                optional.insert(0, optional_dep("java", "run-jar", "openjdk (Java 21+)"));
-            }
+                ("run-jar", "openjdk (Java 21+)")
+            };
+            optional.insert(0, optional_dep("java", purpose, hint));
         }
     }
 
@@ -138,17 +140,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn report_reflects_flatpak() {
+    fn only_hyprctl_is_required() {
+        let report = check(&Profile::default());
+        let required: Vec<&str> = report.required.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(required, ["hyprctl"]);
+    }
+
+    #[test]
+    fn report_reflects_flatpak_as_optional() {
         let mut profile = Profile::default();
         let report = check(&profile);
-        assert!(report.required.iter().any(|d| d.name == "prismlauncher"));
+        assert!(report.optional.iter().any(|d| d.name == "prismlauncher"));
+        assert!(!report.required.iter().any(|d| d.name == "prismlauncher"));
         profile.minecraft.prism_launcher = Some(crate::config::PrismLauncher {
             flatpak: Some(true),
             ..Default::default()
         });
         let report = check(&profile);
-        assert!(report.required.iter().any(|d| d.name == "flatpak"));
-        assert!(!report.required.iter().any(|d| d.name == "prismlauncher"));
+        assert!(report.optional.iter().any(|d| d.name == "flatpak"));
+        assert!(!report.optional.iter().any(|d| d.name == "prismlauncher"));
+        assert!(!report.required.iter().any(|d| d.name == "flatpak"));
     }
 
     #[test]
@@ -163,14 +174,15 @@ mod tests {
         });
         let report = check(&profile);
         let required: Vec<&str> = report.required.iter().map(|d| d.name.as_str()).collect();
-        assert!(required.contains(&"java"));
-        assert!(!required.contains(&"prismlauncher"));
-        assert!(!required.contains(&"flatpak"));
-        assert!(!report.optional.iter().any(|dep| dep.name == "java"));
+        assert_eq!(required, ["hyprctl"]);
+        assert!(!report.required.iter().any(|d| d.name == "prismlauncher"));
+        assert!(!report.required.iter().any(|d| d.name == "flatpak"));
+        assert!(!report.required.iter().any(|d| d.name == "java"));
+        assert!(report.optional.iter().any(|dep| dep.name == "java"));
     }
 
     #[test]
-    fn mcsr_binary_launcher_needs_no_java() {
+    fn mcsr_binary_launcher_keeps_java_optional() {
         let mut profile = Profile::default();
         profile.minecraft.launcher = Some("mcsr".to_string());
         profile.minecraft.mcsr_launcher = Some(crate::config::McsrLauncher {
@@ -181,8 +193,8 @@ mod tests {
         });
         let report = check(&profile);
         let required: Vec<&str> = report.required.iter().map(|d| d.name.as_str()).collect();
-        assert!(!required.contains(&"java"));
-        assert!(!required.contains(&"prismlauncher"));
+        assert_eq!(required, ["hyprctl"]);
+        assert!(!report.required.iter().any(|d| d.name == "prismlauncher"));
         assert!(report.optional.iter().any(|dep| dep.name == "java"));
     }
 
@@ -200,6 +212,6 @@ mod tests {
             .iter()
             .map(|dep| dep.name.as_str())
             .collect();
-        assert_eq!(optional, ["java", "pactl", "git"]);
+        assert_eq!(optional, ["prismlauncher", "java", "pactl", "git"]);
     }
 }

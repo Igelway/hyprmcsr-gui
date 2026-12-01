@@ -408,9 +408,14 @@ fn dependency_check_sees_fake_tools() {
     let fixture = fixture(|_| {});
     let profile = config::load_profile(&fixture.paths).unwrap();
     let report = hyprmcsr_core::deps::check(&profile);
-    assert!(
-        report.ok,
-        "fake hyprctl/prismlauncher must satisfy required deps"
+    assert!(report.ok, "fake hyprctl must satisfy the required deps");
+    assert_eq!(
+        report
+            .required
+            .iter()
+            .map(|dep| dep.name.as_str())
+            .collect::<Vec<_>>(),
+        ["hyprctl"]
     );
     assert!(report
         .optional
