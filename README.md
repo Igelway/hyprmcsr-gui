@@ -26,10 +26,11 @@ See [docs/FEATURE_INVENTORY.md](docs/FEATURE_INVENTORY.md),
 ```
 crates/core       GUI-free library: config, paths, state engine, Hyprland IPC,
                   Prism integration, commands, observer, modes, binds, monitors,
-                  JARs, audio, world cleanup, wrapper, session lifecycle
-crates/daemon     per-profile JSON-RPC daemon over <stateDir>/daemon.sock
-crates/cli        hyprmcsr binary; drop-in-ish commands + machine-readable JSON
-apps/gui          native Iced desktop GUI (Rust): main window + settings window
+                  JARs, audio, world cleanup, wrapper, session lifecycle and the
+                  daemon socket client
+crates/hyprmcsr   hyprmcsr binary: CLI commands + the per-profile daemon server
+                  over <stateDir>/daemon.sock
+crates/gui        native Iced desktop GUI (Rust): main window + settings window
 ```
 
 - One daemon per profile; the daemon owns mode, binds, observer and session

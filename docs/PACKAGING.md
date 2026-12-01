@@ -8,9 +8,9 @@ Artifacts: `packaging/dist/`.
 
 The script:
 
-1. `cargo build --release` for `hyprmcsr`, `hyprmcsr-daemon` and the native
-   Iced GUI (`target/release/hyprmcsr-gui`).
-2. Stages `/usr/bin/{hyprmcsr,hyprmcsr-daemon,hyprmcsr-gui}`,
+1. `cargo build --release` for `hyprmcsr` (CLI and daemon server) and the
+   native Iced GUI (`target/release/hyprmcsr-gui`).
+2. Stages `/usr/bin/{hyprmcsr,hyprmcsr-gui}`,
    `/usr/share/applications/hyprmcsr.desktop`, the icon and docs.
 3. Produces a `.deb` with `dpkg-deb` (falls back to a `.tar.gz` when it is not
    installed).

@@ -17,7 +17,7 @@ ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 mkdir -p "$DIST"
 
 echo "==> building Rust workspace ($VERSION)"
-cargo build --release --manifest-path "$ROOT/Cargo.toml" -p hyprmcsr -p hyprmcsr-daemon -p hyprmcsr-gui
+cargo build --release --manifest-path "$ROOT/Cargo.toml" -p hyprmcsr -p hyprmcsr-gui
 
 GUI_BIN="$ROOT/target/release/hyprmcsr-gui"
 
@@ -28,12 +28,11 @@ mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" \
   "$PKG/usr/share/icons/hicolor/128x128/apps" "$PKG/usr/share/doc/hyprmcsr"
 
 install -m 0755 "$ROOT/target/release/hyprmcsr" "$PKG/usr/bin/hyprmcsr"
-install -m 0755 "$ROOT/target/release/hyprmcsr-daemon" "$PKG/usr/bin/hyprmcsr-daemon"
 if [ -n "$GUI_BIN" ] && [ -f "$GUI_BIN" ]; then
   install -m 0755 "$GUI_BIN" "$PKG/usr/bin/hyprmcsr-gui"
 fi
 install -m 0644 "$ROOT/packaging/hyprmcsr.desktop" "$PKG/usr/share/applications/hyprmcsr.desktop"
-install -m 0644 "$ROOT/apps/gui/icon.png" \
+install -m 0644 "$ROOT/crates/gui/icon.png" \
   "$PKG/usr/share/icons/hicolor/128x128/apps/hyprmcsr.png"
 install -m 0644 "$ROOT/README.md" "$PKG/usr/share/doc/hyprmcsr/README.md"
 install -m 0644 "$ROOT/docs/CONFIG.md" "$PKG/usr/share/doc/hyprmcsr/CONFIG.md"
@@ -68,10 +67,9 @@ if command -v appimagetool >/dev/null 2>&1 && [ -n "$GUI_BIN" ]; then
     "$APPDIR/usr/share/icons/hicolor/128x128/apps"
   install -m 0755 "$GUI_BIN" "$APPDIR/usr/bin/hyprmcsr-gui"
   install -m 0755 "$ROOT/target/release/hyprmcsr" "$APPDIR/usr/bin/hyprmcsr"
-  install -m 0755 "$ROOT/target/release/hyprmcsr-daemon" "$APPDIR/usr/bin/hyprmcsr-daemon"
   install -m 0644 "$ROOT/packaging/hyprmcsr.desktop" "$APPDIR/hyprmcsr.desktop"
   cp "$APPDIR/hyprmcsr.desktop" "$APPDIR/usr/share/applications/"
-  install -m 0644 "$ROOT/apps/gui/icon.png" "$APPDIR/hyprmcsr.png"
+  install -m 0644 "$ROOT/crates/gui/icon.png" "$APPDIR/hyprmcsr.png"
   cp "$APPDIR/hyprmcsr.png" "$APPDIR/usr/share/icons/hicolor/128x128/apps/hyprmcsr.png"
   cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh

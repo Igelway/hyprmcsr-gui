@@ -35,43 +35,45 @@ fn daemon_serves_rpc_and_stops_cleanly() {
     let socket = paths.socket_path();
     let paths_for_thread = paths.clone();
     let handle =
-        std::thread::spawn(move || hyprmcsr_daemon::spawn_blocking_server(paths_for_thread));
+        std::thread::spawn(move || hyprmcsr::server::spawn_blocking_server(paths_for_thread));
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && !hyprmcsr_daemon::is_running(&socket) {
+    while Instant::now() < deadline && !hyprmcsr_core::client::is_running(&socket) {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
-        hyprmcsr_daemon::is_running(&socket),
+        hyprmcsr_core::client::is_running(&socket),
         "daemon socket did not come up"
     );
 
-    let version = hyprmcsr_daemon::call(&socket, "version", json!({}), Duration::from_secs(5))
-        .expect("version rpc");
+    let version =
+        hyprmcsr_core::client::call(&socket, "version", json!({}), Duration::from_secs(5))
+            .expect("version rpc");
     assert!(version.get("version").and_then(|v| v.as_str()).is_some());
 
-    let status = hyprmcsr_daemon::call(&socket, "status", json!({}), Duration::from_secs(5))
+    let status = hyprmcsr_core::client::call(&socket, "status", json!({}), Duration::from_secs(5))
         .expect("status rpc");
     assert_eq!(status["profile"], "test");
     assert_eq!(status["session"]["status"], "stopped");
 
     let profiles =
-        hyprmcsr_daemon::call(&socket, "profiles.list", json!({}), Duration::from_secs(5))
+        hyprmcsr_core::client::call(&socket, "profiles.list", json!({}), Duration::from_secs(5))
             .expect("profiles rpc");
     assert_eq!(profiles["profiles"][0]["name"], "test");
 
     let daemon_status =
-        hyprmcsr_daemon::call(&socket, "daemon.status", json!({}), Duration::from_secs(5))
+        hyprmcsr_core::client::call(&socket, "daemon.status", json!({}), Duration::from_secs(5))
             .expect("daemon.status rpc");
     assert_eq!(daemon_status["profile"], "test");
     assert_eq!(daemon_status["lease"], false);
 
     // session.lease without a running session is a typed error.
-    let error = hyprmcsr_daemon::call(&socket, "session.lease", json!({}), Duration::from_secs(5))
-        .expect_err("lease must fail without a session");
+    let error =
+        hyprmcsr_core::client::call(&socket, "session.lease", json!({}), Duration::from_secs(5))
+            .expect_err("lease must fail without a session");
     assert!(error.to_string().contains("no running session"), "{error}");
 
-    hyprmcsr_daemon::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
+    hyprmcsr_core::client::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
     handle
         .join()
         .expect("daemon thread")
@@ -115,16 +117,16 @@ fn mcsr_instances_list_and_wrapper_configure() {
     let socket = paths.socket_path();
     let paths_for_thread = paths.clone();
     let handle =
-        std::thread::spawn(move || hyprmcsr_daemon::spawn_blocking_server(paths_for_thread));
+        std::thread::spawn(move || hyprmcsr::server::spawn_blocking_server(paths_for_thread));
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && !hyprmcsr_daemon::is_running(&socket) {
+    while Instant::now() < deadline && !hyprmcsr_core::client::is_running(&socket) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(hyprmcsr_daemon::is_running(&socket));
+    assert!(hyprmcsr_core::client::is_running(&socket));
 
     let instances =
-        hyprmcsr_daemon::call(&socket, "instances.list", json!({}), Duration::from_secs(5))
+        hyprmcsr_core::client::call(&socket, "instances.list", json!({}), Duration::from_secs(5))
             .expect("instances.list rpc");
     assert_eq!(instances["launcher"], "mcsr");
     assert_eq!(instances["instances"][0]["id"], "rsg");
@@ -134,7 +136,7 @@ fn mcsr_instances_list_and_wrapper_configure() {
         instance_dir.join("minecraft").display().to_string()
     );
 
-    let configured = hyprmcsr_daemon::call(
+    let configured = hyprmcsr_core::client::call(
         &socket,
         "wrapper.configure",
         json!({ "closeIfRunning": false }),
@@ -152,7 +154,7 @@ fn mcsr_instances_list_and_wrapper_configure() {
     assert_eq!(value["options"]["keep"], 3);
     assert_eq!(value["unknownTop"], true);
 
-    let again = hyprmcsr_daemon::call(
+    let again = hyprmcsr_core::client::call(
         &socket,
         "wrapper.configure",
         json!({ "closeIfRunning": false }),
@@ -161,7 +163,7 @@ fn mcsr_instances_list_and_wrapper_configure() {
     .expect("wrapper.configure rpc");
     assert_eq!(again["updated"], 0);
 
-    hyprmcsr_daemon::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
+    hyprmcsr_core::client::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
     handle
         .join()
         .expect("daemon thread")
@@ -174,15 +176,15 @@ fn lease_close_destroys_session_when_auto_destroy_is_on() {
     let socket = paths.socket_path();
     let paths_for_thread = paths.clone();
     let handle =
-        std::thread::spawn(move || hyprmcsr_daemon::spawn_blocking_server(paths_for_thread));
+        std::thread::spawn(move || hyprmcsr::server::spawn_blocking_server(paths_for_thread));
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && !hyprmcsr_daemon::is_running(&socket) {
+    while Instant::now() < deadline && !hyprmcsr_core::client::is_running(&socket) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(hyprmcsr_daemon::is_running(&socket));
+    assert!(hyprmcsr_core::client::is_running(&socket));
 
-    hyprmcsr_daemon::call(
+    hyprmcsr_core::client::call(
         &socket,
         "session.start",
         json!({ "startTools": false }),
@@ -190,25 +192,33 @@ fn lease_close_destroys_session_when_auto_destroy_is_on() {
     )
     .expect("session start");
     let status =
-        hyprmcsr_daemon::call(&socket, "session.status", json!({}), Duration::from_secs(5))
+        hyprmcsr_core::client::call(&socket, "session.status", json!({}), Duration::from_secs(5))
             .expect("session status");
     assert_eq!(status["session"]["status"], "running");
 
     {
-        let _lease =
-            hyprmcsr_daemon::acquire_lease(&socket, Duration::from_secs(5)).expect("acquire lease");
-        let daemon_status =
-            hyprmcsr_daemon::call(&socket, "daemon.status", json!({}), Duration::from_secs(5))
-                .expect("daemon status");
+        let _lease = hyprmcsr_core::client::acquire_lease(&socket, Duration::from_secs(5))
+            .expect("acquire lease");
+        let daemon_status = hyprmcsr_core::client::call(
+            &socket,
+            "daemon.status",
+            json!({}),
+            Duration::from_secs(5),
+        )
+        .expect("daemon status");
         assert_eq!(daemon_status["lease"], true);
     }
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut stopped = false;
     while Instant::now() < deadline {
-        let status =
-            hyprmcsr_daemon::call(&socket, "session.status", json!({}), Duration::from_secs(5))
-                .expect("session status");
+        let status = hyprmcsr_core::client::call(
+            &socket,
+            "session.status",
+            json!({}),
+            Duration::from_secs(5),
+        )
+        .expect("session status");
         if status["session"]["status"] == "stopped" {
             stopped = true;
             break;
@@ -217,7 +227,7 @@ fn lease_close_destroys_session_when_auto_destroy_is_on() {
     }
     assert!(stopped, "lease cleanup did not stop the session");
 
-    hyprmcsr_daemon::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
+    hyprmcsr_core::client::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
     handle
         .join()
         .expect("daemon thread")

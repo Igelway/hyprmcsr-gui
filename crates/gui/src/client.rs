@@ -17,12 +17,12 @@ pub fn call(profile: Option<&str>, method: &str, params: Value) -> RpcResult {
         env.profile = Some(profile.to_string());
     }
     let paths = Paths::discover(None, env).map_err(|err| err.to_string())?;
-    if !hyprmcsr_daemon::is_running(&paths.socket_path()) {
+    if !hyprmcsr_core::client::is_running(&paths.socket_path()) {
         let exe = find_cli_binary()?;
-        hyprmcsr_daemon::ensure_daemon_with(&exe, &paths, Duration::from_secs(12))
+        hyprmcsr_core::client::ensure_daemon_with(&exe, &paths, Duration::from_secs(12))
             .map_err(|err| err.to_string())?;
     }
-    hyprmcsr_daemon::call(
+    hyprmcsr_core::client::call(
         &paths.socket_path(),
         method,
         params,
@@ -42,11 +42,9 @@ pub fn find_cli_binary() -> Result<PathBuf, String> {
     }
     if let Ok(current) = std::env::current_exe() {
         if let Some(parent) = current.parent() {
-            for name in ["hyprmcsr", "hyprmcsr-daemon"] {
-                let candidate = parent.join(name);
-                if is_executable(&candidate) {
-                    return Ok(candidate);
-                }
+            let candidate = parent.join("hyprmcsr");
+            if is_executable(&candidate) {
+                return Ok(candidate);
             }
         }
     }

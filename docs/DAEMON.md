@@ -136,9 +136,9 @@ No `unwrap`/`expect` on request paths; every fallible path returns `Error`.
 
 ## GUI flows (Iced native)
 
-The GUI is a native Rust binary (`apps/gui`, Iced) and calls the daemon through
-the small client in `apps/gui/src/client.rs`; screens hold only view state and
-never parse shell output. It is split into two windows:
+The GUI is a native Rust binary (`crates/gui`, Iced) and calls the daemon
+through the socket client in `crates/core/src/client.rs`; screens hold only view
+state and never parse shell output. It is split into two windows:
 
 - **Main window** — compact, deliberately not scrollable: profile selector,
   live session state (wall/loading/in-world, mode, binds, observer), Start and

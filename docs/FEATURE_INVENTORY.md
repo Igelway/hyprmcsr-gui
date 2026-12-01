@@ -31,7 +31,7 @@ New machine-readable commands required by the GUI: `status --json`,
 
 | Reference file | Responsibility | Rust location |
 |---|---|---|
-| `bin/hyprmcsr` | argument parsing, dispatch, version | `crates/cli/src/main.rs` |
+| `bin/hyprmcsr` | argument parsing, dispatch, version | `crates/hyprmcsr/src/main.rs` |
 | `util/env_core.sh` | config root/profile validation/state-dir resolution | `core::paths` |
 | `util/env_prism.sh` | Prism prefix priority, instance config paths, MC root | `core::prism` |
 | `util/env_runtime.sh` | read `window_address`, `current_mode`, `binds_enabled` | `core::state` |

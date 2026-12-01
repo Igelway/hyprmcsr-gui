@@ -1,23 +1,19 @@
 [package]
-name = "hyprmcsr"
+name = "hyprmcsr-gui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description.workspace = true
+description = "hyprmcsr desktop GUI (Iced)"
 
 [[bin]]
-name = "hyprmcsr"
+name = "hyprmcsr-gui"
 path = "src/main.rs"
 
 [dependencies]
 hyprmcsr-core = { path = "../core" }
-hyprmcsr-daemon = { path = "../daemon" }
 serde.workspace = true
 serde_json.workspace = true
-clap.workspace = true
 tokio.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
-thiserror.workspace = true
-libc.workspace = true
+regex.workspace = true
+iced = { version = "0.13", features = ["tokio", "canvas"] }

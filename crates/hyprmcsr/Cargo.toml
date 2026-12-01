@@ -1,5 +1,5 @@
 [package]
-name = "hyprmcsr-daemon"
+name = "hyprmcsr"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,17 +7,18 @@ license.workspace = true
 description.workspace = true
 
 [lib]
-name = "hyprmcsr_daemon"
+name = "hyprmcsr"
 path = "src/lib.rs"
 
 [[bin]]
-name = "hyprmcsr-daemon"
+name = "hyprmcsr"
 path = "src/main.rs"
 
 [dependencies]
 hyprmcsr-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
+clap.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

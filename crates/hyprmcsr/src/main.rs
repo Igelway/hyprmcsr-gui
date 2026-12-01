@@ -9,6 +9,7 @@ use std::time::Duration;
 use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{json, Value};
 
+use hyprmcsr_core::client;
 use hyprmcsr_core::config::{self, Profile};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::observer::{spawn_observer, Engine};
@@ -179,6 +180,8 @@ enum ConfigCmd {
 enum DaemonCmd {
     Start,
     Stop,
+    /// Run the daemon server in the foreground
+    Run,
     Status {
         #[arg(long)]
         json: bool,
@@ -346,18 +349,7 @@ fn dispatch(command: Cmd) -> std::result::Result<i32, Box<dyn std::error::Error>
         Cmd::CustomBind { key } => cmd_custom_bind(&key),
         Cmd::InstanceWrapper { args } => cmd_instance_wrapper(&args),
         Cmd::WrapperMonitor => cmd_wrapper_monitor(),
-        Cmd::DaemonServe => {
-            let _ = tracing_subscriber::fmt()
-                .with_env_filter(
-                    tracing_subscriber::EnvFilter::try_from_default_env()
-                        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-                )
-                .with_target(false)
-                .try_init();
-            let paths = paths()?;
-            hyprmcsr_daemon::spawn_blocking_server(paths)?;
-            Ok(0)
-        }
+        Cmd::DaemonServe => serve_daemon(),
     }
 }
 
@@ -365,10 +357,23 @@ fn paths() -> Result<Paths> {
     Paths::discover(None, Env::from_process())
 }
 
+fn serve_daemon() -> std::result::Result<i32, Box<dyn std::error::Error>> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .try_init();
+    let paths = paths()?;
+    hyprmcsr::server::spawn_blocking_server(paths)?;
+    Ok(0)
+}
+
 fn rpc(method: &str, params: Value) -> std::result::Result<Value, Box<dyn std::error::Error>> {
     let paths = paths()?;
-    hyprmcsr_daemon::ensure_daemon(&paths, Duration::from_secs(10))?;
-    Ok(hyprmcsr_daemon::call(
+    client::ensure_daemon(&paths, Duration::from_secs(10))?;
+    Ok(client::call(
         &paths.socket_path(),
         method,
         params,
@@ -536,7 +541,7 @@ fn cmd_run() -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let profile = config::load_profile(&paths)?;
     let mut result = rpc("session.start", json!({ "startTools": true }))?;
     let _lease = if profile.auto_destroy_on_exit() {
-        match hyprmcsr_daemon::acquire_lease(&paths.socket_path(), Duration::from_secs(10)) {
+        match client::acquire_lease(&paths.socket_path(), Duration::from_secs(10)) {
             Ok(lease) => Some(lease),
             Err(err) => {
                 eprintln!("warning: could not acquire session lease: {err}");
@@ -637,7 +642,7 @@ fn print_session_start(result: &Value) {
 
 fn cmd_destroy() -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let paths = paths()?;
-    if hyprmcsr_daemon::is_running(&paths.socket_path()) {
+    if client::is_running(&paths.socket_path()) {
         let result = rpc("session.stop", json!({}))?;
         if let Some(warnings) = result.get("warnings").and_then(Value::as_array) {
             for warning in warnings {
@@ -930,21 +935,22 @@ fn cmd_daemon(cmd: DaemonCmd) -> std::result::Result<i32, Box<dyn std::error::Er
     let paths = paths()?;
     match cmd {
         DaemonCmd::Start => {
-            hyprmcsr_daemon::ensure_daemon(&paths, Duration::from_secs(10))?;
+            client::ensure_daemon(&paths, Duration::from_secs(10))?;
             println!("daemon started at {}", paths.socket_path().display());
             Ok(0)
         }
+        DaemonCmd::Run => serve_daemon(),
         DaemonCmd::Stop => {
-            if !hyprmcsr_daemon::is_running(&paths.socket_path()) {
+            if !client::is_running(&paths.socket_path()) {
                 println!("daemon is not running");
                 return Ok(0);
             }
-            hyprmcsr_daemon::stop(&paths.socket_path(), Duration::from_secs(10))?;
+            client::stop(&paths.socket_path(), Duration::from_secs(10))?;
             println!("daemon stopped");
             Ok(0)
         }
         DaemonCmd::Status { json } => {
-            if !hyprmcsr_daemon::is_running(&paths.socket_path()) {
+            if !client::is_running(&paths.socket_path()) {
                 let value = json!({ "running": false, "socket": paths.socket_path().display().to_string() });
                 if json {
                     print_json(&value);
@@ -1114,7 +1120,7 @@ fn cmd_state(cmd: StateCmd) -> std::result::Result<i32, Box<dyn std::error::Erro
 
 fn watch_state(json: bool) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let paths = paths()?;
-    hyprmcsr_daemon::ensure_daemon(&paths, Duration::from_secs(10))?;
+    client::ensure_daemon(&paths, Duration::from_secs(10))?;
     if let Ok(initial) = rpc("state.get", json!({})) {
         if json {
             print_json(&initial["liveState"]);

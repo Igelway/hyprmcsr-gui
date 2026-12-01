@@ -11,7 +11,7 @@ check:
 
 # Release build of the CLI/daemon and the GUI.
 build:
-    cargo build --release -p hyprmcsr -p hyprmcsr-daemon -p hyprmcsr-gui
+    cargo build --release -p hyprmcsr -p hyprmcsr-gui
 
 # Build the .deb (and an AppImage when appimagetool is available).
 package:

@@ -15,8 +15,7 @@ binary.
    ```bash
    cargo build --release
    install -m755 target/release/hyprmcsr ~/.local/bin/hyprmcsr
-   install -m755 target/release/hyprmcsr-daemon ~/.local/bin/hyprmcsr-daemon
-   ```
+```
    Keep `~/.local/bin` in `PATH`. The GUI backend looks for `hyprmcsr` in
    `PATH` (or `HYPRMCSR_BIN`).
 3. **Start the same profile.**

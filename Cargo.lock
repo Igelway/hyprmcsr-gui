@@ -1659,11 +1659,12 @@ name = "hyprmcsr"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "fs2",
  "hyprmcsr-core",
- "hyprmcsr-daemon",
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1688,27 +1689,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "hyprmcsr-daemon"
-version = "0.1.0"
-dependencies = [
- "fs2",
- "hyprmcsr-core",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "hyprmcsr-gui"
 version = "0.1.0"
 dependencies = [
  "hyprmcsr-core",
- "hyprmcsr-daemon",
  "iced",
  "regex",
  "serde",
