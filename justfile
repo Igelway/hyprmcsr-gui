@@ -1,0 +1,44 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+default:
+    @just --list
+
+# Format, lint and test the workspace.
+check:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+
+# Release build of the CLI/daemon and the GUI.
+build:
+    cargo build --release -p hyprmcsr -p hyprmcsr-daemon -p hyprmcsr-gui
+
+# Build the .deb (and an AppImage when appimagetool is available).
+package:
+    ./packaging/package.sh
+
+# Regenerate CHANGELOG.md from the git tags with git-cliff.
+changelog:
+    git-cliff --output CHANGELOG.md
+
+# Tag and push a release. The git tag is the only version source.
+release version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="{{version}}"
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "error: expected a version like 1.2.3, got '$version'" >&2
+        exit 1
+    fi
+    if [ -n "$(git status --porcelain)" ]; then
+        echo "error: worktree is not clean; commit or stash first" >&2
+        git status --short >&2
+        exit 1
+    fi
+    if git rev-parse --verify "v$version" >/dev/null 2>&1; then
+        echo "error: tag v$version already exists" >&2
+        exit 1
+    fi
+    just check
+    git tag -a "v$version" -m "hyprmcsr v$version"
+    git push origin "v$version"

@@ -9,10 +9,13 @@
   injection into the instance options (preserving unknown fields, idempotent,
   with restore data), and a launcher picker plus MCSR fields in the GUI Profile
   tab. PrismLauncher remains the default and is unchanged.
-- `scripts/release.sh`: optional version bump (`Cargo.toml`,
-  `CHANGELOG.md`), fmt/clippy/tests, packaging, and opt-in commit/tag/push.
+- `justfile` recipes (`check`, `build`, `package`, `changelog`, `release`) and a
+  tag-triggered GitHub Actions release workflow that publishes the packages
+  with `git-cliff` release notes.
 
 ### Changed
+- Releases are tag-driven (`just release X.Y.Z`); `scripts/release.sh` was
+  removed in favour of the justfile and the `v*` release workflow.
 - The version is now derived from the git tag at build time
   (`git describe --tags --dirty`, falling back to `CARGO_PKG_VERSION`). The
   `VERSION` file is gone; packaging reads the latest tag, and self-update

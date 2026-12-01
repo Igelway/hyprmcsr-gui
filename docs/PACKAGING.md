@@ -24,18 +24,24 @@ packaged alone.
 
 ## Automated release
 
-`scripts/release.sh` wraps the checklist below. It can bump
-`VERSION`/`Cargo.toml`/`CHANGELOG.md`, run fmt/clippy/tests, build the package
-and optionally commit, tag and push. Nothing is committed, tagged or pushed
-without the matching flag.
+Releases are tag-driven: the git tag is the version source. The `justfile`
+holds the short recipes:
 
 ```bash
-./scripts/release.sh --dry-run
-./scripts/release.sh --bump patch --commit --tag
-./scripts/release.sh --version 0.2.0 --commit --tag --push
+just check            # fmt --check, clippy -D warnings, cargo test
+just build            # release build of CLI, daemon and GUI
+just package          # ./packaging/package.sh (.deb and AppImage)
+just release 0.2.0    # clean tree + checks + annotated tag v0.2.0 + push
 ```
 
-Use `--skip-checks` or `--skip-package` to rerun only part of the flow.
+`just release` refuses a dirty worktree and an existing tag, runs `just check`,
+then creates the annotated tag and pushes it. Pushing the tag starts
+`.github/workflows/release.yml`, which builds the packages and attaches them to
+a GitHub release. Release notes are generated with `git-cliff` from the
+Conventional Commits between tags (`cliff.toml`).
+
+`just changelog` regenerates `CHANGELOG.md` from the tags with `git-cliff`
+(requires `git-cliff` to be installed). `scripts/release.sh` has been removed.
 
 ## Release checklist (manual)
 
@@ -51,7 +57,7 @@ Use `--skip-checks` or `--skip-package` to rerun only part of the flow.
 - [ ] Verify that profile switching/editing is disabled while a session runs.
 - [ ] Verify the floating-window option keeps the windows out of the tiling
       layout.
-- [ ] Update `CHANGELOG.md` and `VERSION` (or use `scripts/release.sh`).
+- [ ] Run `just changelog` (or rely on the generated release notes).
 
 ## Notes
 

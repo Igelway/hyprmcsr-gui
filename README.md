@@ -82,14 +82,18 @@ daemon stop`); a long-lived old daemon does not gain new RPC methods.
 
 ## Releasing
 
-`./packaging/package.sh` builds the release binaries and writes the package to
-`packaging/dist/`. `scripts/release.sh` wraps the full release flow (optional
-version bump, checks, packaging and optional commit/tag/push):
+Releases are tag-driven; the git tag is the version source. The `justfile`
+wraps the flow:
 
 ```bash
-./scripts/release.sh --dry-run
-./scripts/release.sh --bump patch --commit --tag
+just check            # fmt --check, clippy -D warnings, cargo test
+just package          # ./packaging/package.sh (.deb and AppImage)
+just release 0.2.0    # clean tree + checks + annotated tag v0.2.0 + push
 ```
+
+Pushing a `v*` tag runs the GitHub Actions release workflow, which builds the
+packages and attaches them to a GitHub release with `git-cliff` release notes.
+See `docs/PACKAGING.md`.
 
 ## Quick start
 
