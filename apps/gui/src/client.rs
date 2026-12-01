@@ -153,11 +153,15 @@ fn gui_settings_path() -> Option<PathBuf> {
 /// Applies the floating/tiling state to the hyprmcsr windows of this process.
 /// Works with both the legacy `hyprctl dispatch` and the Lua IPC provider,
 /// because the command builders come from `hyprmcsr-core`. Call it off the UI
-/// thread: it waits briefly for the window to appear in `hyprctl clients`.
-pub fn float_current(enabled: bool) {
+/// thread: it waits until `expected` of our windows (main plus settings when
+/// open) are visible in `hyprctl clients`, so a freshly opened window is not
+/// left tiled after the already-known window is found first.
+pub fn float_current(enabled: bool, expected: usize) {
     let hypr = hyprmcsr_core::hyprland::Hyprland::process();
     let pid = std::process::id() as i64;
-    for _ in 0..20 {
+    let expected = expected.max(1);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..60 {
         let Ok(clients) = hypr.clients() else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
@@ -166,18 +170,18 @@ pub fn float_current(enabled: bool) {
             .into_iter()
             .filter(|client| client.pid == Some(pid))
             .collect();
-        if ours.is_empty() {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
-        }
         for client in ours {
+            seen.insert(client.address.clone());
             let _ = if enabled {
                 hypr.set_floating(&client.address)
             } else {
                 hypr.set_tiled(&client.address)
             };
         }
-        return;
+        if seen.len() >= expected {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

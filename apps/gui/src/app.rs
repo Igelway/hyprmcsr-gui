@@ -651,6 +651,10 @@ impl App {
         self.status.as_ref().map(Status::running).unwrap_or(false)
     }
 
+    fn open_window_count(&self) -> usize {
+        usize::from(self.main_id.is_some()) + usize::from(self.settings_id.is_some())
+    }
+
     fn requires_unlocked(message: &Message) -> bool {
         matches!(
             message,
@@ -1239,7 +1243,8 @@ impl App {
             Message::WindowOpened(id) => {
                 let ours = Some(id) == self.main_id || Some(id) == self.settings_id;
                 if ours && self.gui.float_window {
-                    std::thread::spawn(|| client::float_current(true));
+                    let expected = self.open_window_count();
+                    std::thread::spawn(move || client::float_current(true, expected));
                 }
                 Task::none()
             }
@@ -1580,7 +1585,8 @@ impl App {
             Message::SetFloatWindow(value) => {
                 self.gui.float_window = value;
                 self.gui.save();
-                std::thread::spawn(move || client::float_current(value));
+                let expected = self.open_window_count();
+                std::thread::spawn(move || client::float_current(value, expected));
                 self.notice = if value {
                     "Hyprland: hyprmcsr windows are switched to floating.".to_string()
                 } else {

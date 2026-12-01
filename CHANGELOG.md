@@ -24,6 +24,19 @@
   tiled. Stored in `$XDG_CONFIG_HOME/hyprmcsr/gui.json`.
 - Updated packaging to build and ship the Iced binary; the GUI no longer needs
   WebKitGTK/GTK dependencies.
+- The dependency report only requires the selected launcher: PrismLauncher (or
+  Flatpak) for Prism profiles, Java for MCSR `.jar` launchers. The other
+  launcher no longer makes the check fail.
+
+### Fixed
+- Hyprland Lua IPC: floating/tiling used the invalid `float` actions
+  `"set"`/`"unset"`, which Hyprland treats as a toggle. Repeated calls (for
+  example when the Settings window opens) flipped the main window between
+  floating and tiled. The Lua dispatchers now use `"on"`/`"off"` (idempotent),
+  which also stops the wrapper monitor from un-floating an already floating
+  game window.
+- Opening the Settings window now waits for all open hyprmcsr windows before
+  applying the floating state instead of returning after the first window.
 
 ## [0.1.0] - 2026-11-30
 

@@ -130,7 +130,9 @@ New machine-readable commands required by the GUI: `status --json`,
 - [x] audio splitter template (game + discord loopbacks), own sink target,
       disable removes file
 - [x] world cleanup sorts oldest-first, keeps newest N matching worlds
-- [x] dependency check reflects profile (flatpak vs native, observation)
+- [x] dependency check reflects the selected backend: PrismLauncher/Flatpak
+      for Prism, Java for MCSR `.jar` launchers (the other launcher is not
+      required); flatpak vs native and observation still reflected
 - [x] version from `VERSION` plus git commit; JSON form
 
 ## Not carried over

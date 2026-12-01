@@ -449,7 +449,7 @@ pub fn floating_call(mode: IpcMode, address: &str) -> Vec<String> {
             "-q".into(),
             "eval".into(),
             format!(
-                "hl.dispatch(hl.dsp.window.float({{ action = \"set\", window = \"address:{address}\" }}))"
+                "hl.dispatch(hl.dsp.window.float({{ action = \"on\", window = \"address:{address}\" }}))"
             ),
         ],
     }
@@ -463,11 +463,13 @@ pub fn tiled_call(mode: IpcMode, address: &str) -> Vec<String> {
             "settiled".into(),
             format!("address:{address}"),
         ],
+        // `float` accepts toggle/enable(on)/disable(off); "unset" is invalid
+        // and would fall back to a toggle on current Hyprland Lua builds.
         IpcMode::Lua => vec![
             "-q".into(),
             "eval".into(),
             format!(
-                "hl.dispatch(hl.dsp.window.float({{ action = \"unset\", window = \"address:{address}\" }}))"
+                "hl.dispatch(hl.dsp.window.float({{ action = \"off\", window = \"address:{address}\" }}))"
             ),
         ],
     }
@@ -730,7 +732,7 @@ mod tests {
             vec![
                 "-q",
                 "eval",
-                "hl.dispatch(hl.dsp.window.float({ action = \"set\", window = \"address:0x1\" }))"
+                "hl.dispatch(hl.dsp.window.float({ action = \"on\", window = \"address:0x1\" }))"
             ]
         );
         assert_eq!(
@@ -742,7 +744,7 @@ mod tests {
             vec![
                 "-q",
                 "eval",
-                "hl.dispatch(hl.dsp.window.float({ action = \"unset\", window = \"address:0x1\" }))"
+                "hl.dispatch(hl.dsp.window.float({ action = \"off\", window = \"address:0x1\" }))"
             ]
         );
         assert_eq!(
