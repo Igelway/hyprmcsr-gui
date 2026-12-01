@@ -1449,7 +1449,10 @@ impl App {
             }
             Message::SwitchTab(tab) => {
                 self.tab = tab;
-                Task::none()
+                match tab {
+                    SettingsTab::Monitors => self.monitors_task(),
+                    _ => Task::none(),
+                }
             }
             Message::SetFloatWindow(value) => {
                 self.gui.float_window = value;

@@ -318,6 +318,22 @@ pub fn settings(app: &App) -> Element<'_, Message> {
     if let Some((prompt, action)) = &app.confirm {
         stack = stack.push(confirm_bar(prompt, action));
     }
+    if !app.error.is_empty() {
+        stack = stack.push(
+            container(text(app.error.clone()).size(12))
+                .padding(10)
+                .width(Fill)
+                .style(style::banner_error),
+        );
+    }
+    if !app.notice.is_empty() {
+        stack = stack.push(
+            container(text(app.notice.clone()).size(12))
+                .padding(10)
+                .width(Fill)
+                .style(style::banner_notice),
+        );
+    }
     stack = stack.push(scrollable(body).height(Fill).width(Fill));
 
     container(stack)
