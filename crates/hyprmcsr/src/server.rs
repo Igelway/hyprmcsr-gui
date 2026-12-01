@@ -17,6 +17,7 @@ use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::observer::{spawn_observer, Engine, ObserverHandle};
 use hyprmcsr_core::paths::{self, Paths};
 use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::state::StateStore;
 use hyprmcsr_core::{
     audio, binds, deps, instances, jars, log, modes, monitors, profiles, programs, repositories,
     session, settings, status, version, worlds, wrapper, Error, Result,
@@ -71,6 +72,26 @@ impl Shared {
             started_ms: session
                 .started_ms
                 .map(|value| value.min(u64::MAX as u128) as u64),
+        }
+    }
+}
+
+/// Immutable engine values a long-running operation needs. Capturing them takes
+/// the engine lock only for the clone, so downloads and recursive deletes run
+/// without blocking the observer or other requests.
+struct EngineSnapshot {
+    paths: Paths,
+    profile: Profile,
+    store: StateStore,
+}
+
+impl EngineSnapshot {
+    fn capture(engine: &Mutex<Engine>) -> Self {
+        let engine = lock(engine);
+        Self {
+            paths: engine.paths.clone(),
+            profile: engine.profile().clone(),
+            store: engine.store.clone(),
         }
     }
 }
@@ -832,9 +853,14 @@ fn dispatch(
         }
         Request::JarsRun { name, args } => {
             let args = args.unwrap_or_default();
-            let engine = lock(&shared.engine);
-            let report =
-                jars::run_detached(&engine.paths, engine.profile(), &engine.store, &name, &args)?;
+            let snapshot = EngineSnapshot::capture(&shared.engine);
+            let report = jars::run_detached(
+                &snapshot.paths,
+                &snapshot.profile,
+                &snapshot.store,
+                &name,
+                &args,
+            )?;
             Ok(serde_json::to_value(report)?)
         }
         Request::AudioStatus {} => Ok(serde_json::to_value(audio::status(&shared.paths.env)?)?),
@@ -855,11 +881,11 @@ fn dispatch(
             keep,
             minecraft_root,
         } => {
-            let engine = lock(&shared.engine);
+            let snapshot = EngineSnapshot::capture(&shared.engine);
             let deleted = worlds::delete(
-                &engine.paths,
-                engine.profile(),
-                &engine.store,
+                &snapshot.paths,
+                &snapshot.profile,
+                &snapshot.store,
                 &pattern,
                 keep as usize,
                 minecraft_root.as_deref(),
@@ -911,10 +937,94 @@ pub fn spawn_blocking_server(paths: Paths) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn hash_is_stable() {
         assert_eq!(simple_hash("abc"), simple_hash("abc"));
         assert_ne!(simple_hash("abc"), simple_hash("abd"));
+    }
+
+    fn test_engine(dir: &Path) -> Arc<Mutex<Engine>> {
+        let env = paths::Env {
+            config_home: Some(dir.join("cfg")),
+            home: Some(dir.join("home")),
+            runtime_dir: Some(dir.join("run")),
+            cache_home: Some(dir.join("cache")),
+            data_home: Some(dir.join("data")),
+            uid: 1000,
+            profile: Some("test".into()),
+        };
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let paths = Paths::discover(Some("test"), env).unwrap();
+        Arc::new(Mutex::new(Engine::new(
+            paths,
+            Profile::template(),
+            Hyprland::process(),
+        )))
+    }
+
+    fn touch(dir: &Path, name: &str, age_secs: u64) {
+        let path = dir.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        let time = SystemTime::now() - Duration::from_secs(age_secs);
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    /// The delete must run on the captured snapshot while another thread holds
+    /// the engine lock: that is what keeps the observer and keybind RPCs live.
+    #[test]
+    fn worlds_delete_runs_without_the_engine_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine(dir.path());
+        let mc = dir.path().join("mc");
+        let saves = mc.join("saves");
+        touch(&saves, "world old", 300);
+        touch(&saves, "world new", 100);
+        lock(&engine)
+            .store
+            .set_minecraft_root(mc.to_str().unwrap())
+            .unwrap();
+
+        let snapshot = EngineSnapshot::capture(&engine);
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = {
+            let engine = Arc::clone(&engine);
+            std::thread::spawn(move || {
+                let _guard = lock(&engine);
+                locked_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+        };
+        locked_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("engine lock was not released before the delete");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let deleter = std::thread::spawn(move || {
+            let result = worlds::delete(
+                &snapshot.paths,
+                &snapshot.profile,
+                &snapshot.store,
+                "^world ",
+                1,
+                None,
+            );
+            let _ = done_tx.send(());
+            result
+        });
+        let finished = done_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let deleted = deleter.join().unwrap().unwrap();
+
+        assert!(finished, "worlds::delete waited for the engine lock");
+        assert_eq!(deleted, vec!["world old"]);
+        assert!(saves.join("world new").is_dir());
     }
 }

@@ -1,7 +1,9 @@
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -403,6 +405,124 @@ fn live_state_and_state_watch_expose_legacy_fields() {
     assert_eq!(params["legacy"], "wall", "{params}");
     assert_eq!(params["wallLockActive"], true, "{params}");
     assert!(params["modifiedMs"].is_number(), "{params}");
+
+    stop_daemon(&socket, handle);
+}
+
+struct SlowJarServer {
+    base: String,
+    download_started: Receiver<()>,
+}
+
+/// Minimal HTTP server that answers the GitHub release lookup immediately and
+/// then delays the asset response. The test uses the delay to keep `jars.run`
+/// inside its download while another RPC has to get through.
+impl SlowJarServer {
+    fn start(delay: Duration) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test HTTP server");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asset = format!("{base}/slow.jar");
+        let (download_started, started) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let asset = asset.clone();
+                let started = download_started.clone();
+                std::thread::spawn(move || handle_http(stream, &asset, delay, &started));
+            }
+        });
+        Self {
+            base,
+            download_started: started,
+        }
+    }
+}
+
+fn handle_http(mut stream: TcpStream, asset: &str, delay: Duration, started: &Sender<()>) {
+    let mut reader = BufReader::new(stream.try_clone().expect("clone test request"));
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() {
+        return;
+    }
+    loop {
+        let mut header = String::new();
+        match reader.read_line(&mut header) {
+            Ok(0) => break,
+            Ok(_) if header == "\r\n" || header == "\n" => break,
+            Ok(_) => {}
+            Err(_) => return,
+        }
+    }
+    let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+    if path.starts_with("/repos/") {
+        let body =
+            format!(r#"{{"assets":[{{"name":"slow.jar","browser_download_url":"{asset}"}}]}}"#);
+        respond(&mut stream, 200, body.as_bytes());
+    } else if path == "/slow.jar" {
+        let _ = started.send(());
+        std::thread::sleep(delay);
+        // Invalid ZIP: the run must end as a typed JAR error, never spawn java.
+        respond(&mut stream, 200, b"not a zip");
+    } else {
+        respond(&mut stream, 404, b"not found");
+    }
+}
+
+fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+#[test]
+fn jars_run_keeps_daemon_responsive_during_a_slow_download() {
+    let (_dir, paths) = fixture();
+    let mut repositories = config::Repositories::default();
+    repositories.jar.insert("Slow".into(), "owner/slow".into());
+    config::save_repositories(&paths, &repositories).unwrap();
+
+    let server = SlowJarServer::start(Duration::from_secs(5));
+    let _api = EnvGuard::set("HYPRMCSR_GITHUB_API", &server.base);
+    let _no_proxy = EnvGuard::set("NO_PROXY", "127.0.0.1,localhost");
+    let (socket, handle) = start_daemon(&paths);
+
+    let jar_socket = socket.clone();
+    let jar_call = std::thread::spawn(move || {
+        hyprmcsr_core::client::call(
+            &jar_socket,
+            &Request::JarsRun {
+                name: "slow".into(),
+                args: None,
+            },
+            Duration::from_secs(20),
+        )
+    });
+
+    server
+        .download_started
+        .recv_timeout(Duration::from_secs(5))
+        .expect("jars.run never reached the slow download");
+
+    // With the old code this held the engine lock and would wait out the delay.
+    let started = Instant::now();
+    let status = hyprmcsr_core::client::request::<DaemonStatus>(
+        &socket,
+        &Request::DaemonStatus {},
+        Duration::from_secs(3),
+    )
+    .expect("daemon.status while a download is running");
+    assert_eq!(status.profile, "test");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "daemon.status was blocked by the download"
+    );
+
+    let result = jar_call.join().unwrap();
+    assert!(result.is_err(), "invalid download must fail: {result:?}");
 
     stop_daemon(&socket, handle);
 }

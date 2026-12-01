@@ -15,6 +15,18 @@ use crate::paths::{expand_tilde, Paths};
 use crate::protocol::{JarsInfo, JarsRunReport};
 use crate::state::StateStore;
 
+const DEFAULT_GITHUB_API: &str = "https://api.github.com";
+
+/// Overridable only so tests can point the release lookup at a local HTTP
+/// server; the daemon uses GitHub unless the environment says otherwise.
+fn github_api() -> String {
+    std::env::var("HYPRMCSR_GITHUB_API")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_GITHUB_API.to_string())
+}
+
 const EXAMPLE_REPOSITORIES: &str = r#"{
   "jar": {
     "modcheck": "tildejustin/modcheck",
@@ -188,10 +200,7 @@ fn ensure_jar_locked(dir: &Path, target: &JarTarget) -> Result<PathBuf> {
         .build()
         .map_err(|err| Error::Jar(format!("cannot create HTTP client: {err}")))?;
 
-    let api = format!(
-        "https://api.github.com/repos/{}/releases/latest",
-        target.repo
-    );
+    let api = format!("{}/repos/{}/releases/latest", github_api(), target.repo);
     let release = client.get(&api).send().and_then(|r| r.error_for_status());
     let release: GitHubRelease = match release {
         Ok(response) => match response.json() {
