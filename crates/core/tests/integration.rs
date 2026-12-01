@@ -344,6 +344,65 @@ fn generates_legacy_and_lua_binds() {
 }
 
 #[test]
+fn mcsr_instances_list_and_wrapper_configure() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    let base = fixture._dir.path().join("mcsr");
+    let instance_dir = base.join("launcher/instances/rsg");
+    fs::create_dir_all(instance_dir.join("minecraft")).unwrap();
+    fs::write(
+        instance_dir.join("instance.json"),
+        r#"{
+          "id": "rsg",
+          "displayName": "Ranked RSG",
+          "minecraftVersion": "1.16.1",
+          "unknownTop": true,
+          "options": {"wrapperCommand": "old", "useLauncherWorkarounds": true, "keep": 3}
+        }"#,
+    )
+    .unwrap();
+
+    let mut profile = config::load_profile(&fixture.paths).unwrap();
+    profile.minecraft.launcher = Some("mcsr".to_string());
+    profile.minecraft.mcsr_launcher = Some(McsrLauncher {
+        base_dir: Some(base.display().to_string()),
+        launcher: Some(format!("hyprmcsr-test-launcher-{}.jar", std::process::id())),
+        instance_id: Some("rsg".to_string()),
+        auto_launch: Some(false),
+        manage_wrapper: Some(true),
+        wrapper_inner_command: None,
+        ..Default::default()
+    });
+    config::save_profile(&fixture.paths, &profile).unwrap();
+
+    let instances = hyprmcsr_core::instances::list(&fixture.paths, &profile);
+    assert_eq!(instances.launcher, "mcsr");
+    assert_eq!(instances.instances[0].id, "rsg");
+    assert_eq!(instances.instances[0].name, "Ranked RSG");
+    assert_eq!(
+        instances.instances[0].minecraft_root,
+        instance_dir.join("minecraft").display().to_string()
+    );
+
+    let mut engine = Engine::new(fixture.paths.clone(), profile.clone(), Hyprland::process());
+    let configured =
+        hyprmcsr_core::wrapper::configure(&mut engine, false).expect("wrapper configure");
+    assert_eq!(configured.updated, serde_json::json!(1));
+
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(instance_dir.join("instance.json")).unwrap())
+            .unwrap();
+    let wrapper = value["options"]["wrapperCommand"].as_str().unwrap();
+    assert!(wrapper.contains("-h test instance-wrapper"), "{wrapper}");
+    assert_eq!(value["options"]["useLauncherWorkarounds"], false);
+    assert_eq!(value["options"]["keep"], 3);
+    assert_eq!(value["unknownTop"], true);
+
+    let again = hyprmcsr_core::wrapper::configure(&mut engine, false).expect("wrapper configure");
+    assert_eq!(again.updated, serde_json::json!(0));
+}
+
+#[test]
 fn dependency_check_sees_fake_tools() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = fixture(|_| {});
