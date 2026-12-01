@@ -1,4 +1,5 @@
 use std::process::Command;
+use std::sync::Mutex;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -149,85 +150,111 @@ fn one() -> f64 {
 }
 
 pub struct Hyprland {
-    pub mode: IpcMode,
+    /// Last successfully detected IPC mode. `None` until a `systeminfo` call
+    /// succeeded, so a not-yet-ready IPC never pins the wrong protocol.
+    mode: Mutex<Option<IpcMode>>,
     runner: Box<dyn HyprctlRunner>,
 }
 
 impl Hyprland {
     pub fn with_runner(mode: IpcMode, runner: Box<dyn HyprctlRunner>) -> Self {
-        Self { mode, runner }
+        Self {
+            mode: Mutex::new(Some(mode)),
+            runner,
+        }
     }
 
     pub fn process() -> Self {
-        let runner = ProcessRunner::default();
-        let mode = runner
-            .run(&["systeminfo".to_string()])
-            .ok()
-            .map(|text| ipc_mode_from_systeminfo(&text))
-            .unwrap_or(IpcMode::Legacy);
+        Self::detecting(Box::new(ProcessRunner::default()))
+    }
+
+    /// Detects the IPC mode via `systeminfo`. If that fails, detection is
+    /// retried on the next mode-dependent call instead of assuming legacy.
+    pub fn detecting(runner: Box<dyn HyprctlRunner>) -> Self {
+        let mode = Self::try_detect(runner.as_ref());
         Self {
-            mode,
-            runner: Box::new(runner),
+            mode: Mutex::new(mode),
+            runner,
         }
     }
 
     pub fn detect_with(runner: &dyn HyprctlRunner) -> IpcMode {
-        match runner.run(&["systeminfo".to_string()]) {
-            Ok(text) => ipc_mode_from_systeminfo(&text),
-            Err(_) => IpcMode::Legacy,
-        }
+        Self::try_detect(runner).unwrap_or(IpcMode::Legacy)
     }
 
+    fn try_detect(runner: &dyn HyprctlRunner) -> Option<IpcMode> {
+        runner
+            .run(&["systeminfo".to_string()])
+            .ok()
+            .map(|text| ipc_mode_from_systeminfo(&text))
+    }
+
+    fn cached_mode(&self) -> std::sync::MutexGuard<'_, Option<IpcMode>> {
+        self.mode.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Current IPC mode. Re-detects while no detection has succeeded yet;
+    /// falls back to legacy (without caching it) if IPC is still unavailable.
     pub fn mode(&self) -> IpcMode {
-        self.mode
+        let mut cached = self.cached_mode();
+        if cached.is_none() {
+            *cached = Self::try_detect(self.runner.as_ref());
+        }
+        cached.unwrap_or(IpcMode::Legacy)
     }
 
     pub fn set_mode(&mut self, mode: IpcMode) {
-        self.mode = mode;
+        *self.cached_mode() = Some(mode);
     }
 
-    pub fn refresh_mode(&mut self) {
-        self.mode = Self::detect_with(self.runner.as_ref());
+    /// Re-detects the IPC mode. Keeps the previous mode if detection fails.
+    pub fn refresh_mode(&self) -> IpcMode {
+        let detected = Self::try_detect(self.runner.as_ref());
+        let mut cached = self.cached_mode();
+        if detected.is_some() {
+            *cached = detected;
+        }
+        cached.unwrap_or(IpcMode::Legacy)
     }
 
     pub fn bind(&self, key: &str, command: &str, flags: &str) -> Result<()> {
-        self.run_call(bind_call(self.mode, key, command, flags)?)
+        self.run_mode_call(|ipc| bind_call(ipc, key, command, flags))
     }
 
     pub fn unbind(&self, key: &str) -> Result<()> {
-        self.run_call(unbind_call(self.mode, key))
+        self.run_mode_call(|ipc| Ok(unbind_call(ipc, key)))
     }
 
     pub fn set_sensitivity(&self, value: &str) -> Result<()> {
-        self.run_call(sensitivity_call(self.mode, value))
+        self.run_mode_call(|ipc| Ok(sensitivity_call(ipc, value)))
     }
 
     pub fn focus_window(&self, address: &str) -> Result<()> {
-        self.run_call(focus_call(self.mode, address))
+        self.run_mode_call(|ipc| Ok(focus_call(ipc, address)))
     }
 
     pub fn resize_window(&self, address: &str, width: u32, height: u32) -> Result<()> {
-        self.run_call(resize_call(self.mode, address, width, height))
+        self.run_mode_call(|ipc| Ok(resize_call(ipc, address, width, height)))
     }
 
     pub fn center_window(&self, address: &str) -> Result<()> {
-        self.run_call(center_call(self.mode, address))
+        self.run_mode_call(|ipc| Ok(center_call(ipc, address)))
     }
 
     pub fn set_floating(&self, address: &str) -> Result<()> {
-        self.run_call(floating_call(self.mode, address))
+        self.run_mode_call(|ipc| Ok(floating_call(ipc, address)))
     }
 
     pub fn set_tiled(&self, address: &str) -> Result<()> {
-        self.run_call(tiled_call(self.mode, address))
+        self.run_mode_call(|ipc| Ok(tiled_call(ipc, address)))
     }
 
     pub fn set_window_prop(&self, address: &str, prop: &str, value: &str) -> Result<()> {
-        self.run_call(setprop_call(self.mode, address, prop, value))
+        self.run_mode_call(|ipc| Ok(setprop_call(ipc, address, prop, value)))
     }
 
     pub fn move_cursor(&self, x: f64, y: f64) -> Result<()> {
-        self.run_call(move_cursor_call(self.mode, x, y))
+        self.run_mode_call(|ipc| Ok(move_cursor_call(ipc, x, y)))
     }
 
     /// Applies a monitor layout entry (`output`, mode, position, scale).
@@ -238,7 +265,7 @@ impl Hyprland {
         position: &str,
         scale: f64,
     ) -> Result<()> {
-        self.run_call(monitor_call(self.mode, output, mode, position, scale))
+        self.run_mode_call(|ipc| Ok(monitor_call(ipc, output, mode, position, scale)))
     }
 
     pub fn get_sensitivity(&self) -> Result<Option<String>> {
@@ -298,8 +325,20 @@ impl Hyprland {
             .map(|monitor| monitor.center()))
     }
 
-    fn run_call(&self, call: Vec<String>) -> Result<()> {
-        self.runner.run(&call).map(|_| ())
+    /// Runs a mode-dependent call. If it fails, the IPC mode is re-detected
+    /// (compositor restart, provider switch) and the call is retried once
+    /// when the mode changed.
+    fn run_mode_call(&self, build: impl Fn(IpcMode) -> Result<Vec<String>>) -> Result<()> {
+        let mode = self.mode();
+        let err = match self.runner.run(&build(mode)?) {
+            Ok(_) => return Ok(()),
+            Err(err) => err,
+        };
+        let refreshed = self.refresh_mode();
+        if refreshed == mode {
+            return Err(err);
+        }
+        self.runner.run(&build(refreshed)?).map(|_| ())
     }
 }
 
@@ -611,6 +650,91 @@ pub fn parse_monitors(raw: &str) -> Result<Vec<Monitor>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    /// Fake hyprctl: `systeminfo` fails while `ipc_down` is set and otherwise
+    /// reports `provider`; legacy `keyword` calls fail on the lua provider.
+    #[derive(Clone, Default)]
+    struct ScriptedHypr {
+        state: Arc<Mutex<ScriptedState>>,
+    }
+
+    #[derive(Default)]
+    struct ScriptedState {
+        ipc_down: bool,
+        provider: &'static str,
+        calls: Vec<String>,
+    }
+
+    impl ScriptedHypr {
+        fn new(ipc_down: bool, provider: &'static str) -> Self {
+            let fake = Self::default();
+            fake.set(ipc_down, provider);
+            fake
+        }
+
+        fn set(&self, ipc_down: bool, provider: &'static str) {
+            let mut state = self.state.lock().unwrap();
+            state.ipc_down = ipc_down;
+            state.provider = provider;
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.state.lock().unwrap().calls.clone()
+        }
+    }
+
+    impl HyprctlRunner for ScriptedHypr {
+        fn run(&self, args: &[String]) -> Result<String> {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(args.join(" "));
+            if state.ipc_down {
+                return Err(Error::Hyprctl("ipc not ready".into()));
+            }
+            match args.iter().find(|a| *a != "-q").map(String::as_str) {
+                Some("systeminfo") => Ok(format!("configProvider: {}\n", state.provider)),
+                Some("keyword") if state.provider == "lua" => {
+                    Err(Error::Hyprctl("keyword unsupported".into()))
+                }
+                _ => Ok(String::new()),
+            }
+        }
+    }
+
+    #[test]
+    fn failed_startup_detection_is_not_pinned() {
+        let fake = ScriptedHypr::new(true, "lua");
+        let hypr = Hyprland::detecting(Box::new(fake.clone()));
+        assert_eq!(hypr.mode(), IpcMode::Legacy);
+
+        fake.set(false, "lua");
+        assert_eq!(hypr.mode(), IpcMode::Lua);
+        hypr.bind(",HOME", "hyprmcsr toggle-binds", "").unwrap();
+        assert!(fake.calls().iter().any(|c| c.contains("hl.bind(")));
+        assert!(!fake.calls().iter().any(|c| c.contains("keyword bind")));
+    }
+
+    #[test]
+    fn provider_switch_is_redetected_on_failed_call() {
+        let fake = ScriptedHypr::new(false, "hyprlang");
+        let hypr = Hyprland::detecting(Box::new(fake.clone()));
+        assert_eq!(hypr.mode(), IpcMode::Legacy);
+
+        fake.set(false, "lua");
+        hypr.unbind(",HOME").unwrap();
+        assert_eq!(hypr.mode(), IpcMode::Lua);
+        assert!(fake.calls().iter().any(|c| c.contains("hl.unbind(")));
+    }
+
+    #[test]
+    fn refresh_keeps_mode_when_ipc_is_down() {
+        let fake = ScriptedHypr::new(false, "lua");
+        let hypr = Hyprland::detecting(Box::new(fake.clone()));
+        fake.set(true, "lua");
+        assert_eq!(hypr.refresh_mode(), IpcMode::Lua);
+        assert!(hypr.unbind(",HOME").is_err());
+        assert_eq!(hypr.mode(), IpcMode::Lua);
+    }
 
     #[test]
     fn detects_lua_provider() {
