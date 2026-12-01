@@ -6,8 +6,10 @@ use crate::commands::{run_commands, ChildEnv, RunMode};
 use crate::config::{validate_size, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::Hyprland;
+use crate::paths::Env;
 use crate::state::StateStore;
 use crate::state_machine::{binds_allowed_reason, read_live, wall_lock_from_env};
+use crate::viewer;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeOutcome {
@@ -166,6 +168,11 @@ fn switch_impl(
         let commands = hooks(profile, &previous, false);
         let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
         log_failures("onExit", &results);
+        if viewer::resolved(profile, &previous).is_some() {
+            if let Err(err) = viewer::stop(store) {
+                warn!(%err, "could not stop viewer");
+            }
+        }
     }
 
     store.set_current_mode(&next)?;
@@ -189,6 +196,9 @@ fn switch_impl(
     let commands = hooks(profile, &next, true);
     let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
     log_failures("onEnter", &results);
+    if let Some(config) = viewer::resolved(profile, &next) {
+        viewer::start(config, store, &hook_env, &Env::from_process());
+    }
 
     info!(previous, next, width, height, exact, "mode applied");
     Ok(ModeOutcome {

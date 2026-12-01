@@ -39,6 +39,7 @@ single source of truth scoped to the profile whose state files it owns.
 | `last_monitor` | last monitor id | session |
 | `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
 | `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
+| `viewer.pid`, `viewer.log` | running `hyprmcsr-viewer` of the active mode | session |
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
 
@@ -108,7 +109,8 @@ current contract.
       "size": "fullscreen",            // "WxH" | "fullscreen"
       "sensitivity": "0.0",            // string OR number, optional
       "onEnter": [ Command, ... ],
-      "onExit":  [ Command, ... ]
+      "onExit":  [ Command, ... ],
+      "viewer": { ... }                // optional, see "Mode viewer"
     },
     "modes": {
       "normal": {},
@@ -166,6 +168,29 @@ ignored (reference behavior).
 
 Sensitivity accepts string or number and is re-emitted in the same JSON shape.
 It is only passed to Hyprland when configured (not empty and not `null`).
+
+### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
+
+Any mode (or `modeSwitch.default`) may declare a `viewer`. It is started when the
+mode is entered and stopped when it is left or the session is destroyed. Nothing
+is tied to a mode name: Boat Eye is just a mode with `zoom: [32, 2]`.
+
+```jsonc
+"viewer": {
+  "monitor": "DP-2",                   // output name or index; omitted = normal window
+  "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
+  "overlay": "~/mcsr/measuring_overlay.png", // PNG over the whole viewer, optional
+  "fps": 288                           // frame cap, default 288
+}
+```
+
+The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) is an
+obs-vkcapture server: the game must run under `obs-gamecapture`
+(`minecraft.prismLauncher.autoReplaceWrapperCommand.innerCommand`). It shows a
+centred crop of `outputSize / zoom` with nearest-neighbour scaling. It binds the
+abstract socket `@/com/obsproject/vkcapture`, so it cannot run while OBS' own
+vkcapture source is active. Startup failures are logged to
+`$STATE_DIR/viewer.log` and never fail the mode switch.
 
 ### Deprecated-field semantics
 
