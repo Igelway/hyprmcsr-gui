@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `scripts/release.sh`: optional version bump (`VERSION`, `Cargo.toml`,
+  `CHANGELOG.md`), fmt/clippy/tests, packaging, and opt-in commit/tag/push.
+
+### Changed
+- Replaced the Tauri v2 + Svelte/TypeScript GUI with a native Rust GUI built on
+  Iced. No WebKitGTK/GTK or Node.js toolchain is needed to build or run it.
+- The GUI is now split into a compact, non-scrolling main window (profile,
+  live session state, start/stop) and a separate tabbed Settings window.
+- Profile switching and profile editing are locked while a session is running,
+  both in the GUI and in the daemon RPC (`config.*`, `binds.*`, `monitors.set`,
+  `profiles.*`).
+- Added a Hyprland option to keep the hyprmcsr windows floating instead of
+  tiled. Stored in `$XDG_CONFIG_HOME/hyprmcsr/gui.json`.
+- Updated packaging to build and ship the Iced binary; the GUI no longer needs
+  WebKitGTK/GTK dependencies.
+
 ## [0.1.0] - 2026-11-30
 
 Initial Rust rewrite.

@@ -15,9 +15,9 @@
 The daemon is long-lived. After upgrading `hyprmcsr`, stop the old daemon for
 each profile (`hyprmcsr -h <profile> daemon stop`) so a daemon with the current
 RPC methods is started; otherwise new calls fail with `-32601 unknown method`.
-In `tauri dev` the GUI prefers the workspace-built CLI
-(`target/debug|release/hyprmcsr`) over an older `PATH` install; `HYPRMCSR_BIN`
-still overrides both.
+When the GUI runs from a Cargo target directory it prefers the workspace-built
+CLI (`target/debug|release/hyprmcsr`) over an older `PATH` install;
+`HYPRMCSR_BIN` still overrides both.
 
 ## Methods
 
@@ -134,69 +134,73 @@ found, `-32602` invalid params, `-32603` internal. Domain codes:
 
 No `unwrap`/`expect` on request paths; every fallible path returns `Error`.
 
-## GUI flows (Tauri v2 + Svelte/TS)
+## GUI flows (Iced native)
 
-All screens call the daemon through the typed client in
-`apps/gui/src/lib/daemon.ts`. No text parsing. The visible UI language is
-English. **Advanced** is a persisted switch (slider), not a checkbox; simple
-mode is the default. There is no mode switching in the GUI at all.
+The GUI is a native Rust binary (`apps/gui`, Iced) and calls the daemon through
+the small client in `apps/gui/src/client.rs`; screens hold only view state and
+never parse shell output. It is split into two windows:
 
-1. **Dashboard**
-   - `status` + `state.get`; session start/stop, live wall/loading/in-world,
-     mode, binds, observer, window.
-   - No mode buttons or mode switching controls; changing modes is hotkey-only.
-2. **Profile**
-   - Profile selection and management, plus a creation wizard: name, Prism
-     instance, Flatpak, observe state, auto-launch, wrapper. The new profile is
-     selected immediately.
-   - Simple fields are switches and inline help. No JSON in simple mode.
-   - Advanced: `requireSudo`, `autoDestroyOnExit`, `stateDir`, `downloadRoot`,
-     `prismPrefix`, `innerCommand`, `modeSwitch` JSON (sizes/sensitivity/hooks),
-     raw `onStart`/`onDestroy`/`onToggleBinds`, deprecated-field warnings and the
-     full profile JSON with Apply/Validate/Save/Reload (`config.replace`,
-     `config.validateValue`).
-3. **Modes**
-   - Add, edit/rename and delete the profile's modes (`modeSwitch.modes`) with
-     name, size, optional sensitivity and a Hyprland hotkey. Mode binds are
-     written through `binds.set` and conflicts are detected before saving.
-   - There are still no mode-switch buttons: the GUI only edits modes and their
-     hotkeys. Advanced mode adds custom command binds (e.g. OBS).
-4. **Programs**
-   - Simple mode lists all run-jar programs (repository names from
-     `repositories.json` plus already-configured run-jar commands) as
-     click-to-toggle rows; enabled rows are green and write/remove
-     `$HYPRMCSR run-jar <name>` in `onStart`.
-   - Advanced mode shows every onStart entry plus the free-form program editor.
-     “Remember PID” generates `... & echo $! > "$STATE_DIR/<name>.pid"` and the
-     matching onDestroy kill command (Kanata pattern), with a command preview.
-     Removing a raw program also removes its generated onDestroy entry.
-5. **Monitors**
-   - `monitors.get/set/apply/restore`: enable/disable, primary/secondary output
-     selection, start/restore mode, apply/restore, current monitor list and the
-     saved secondary position. `layouts` contains the effective start/restore
-     layouts used by the visual editor.
-   - The layout editor draws the monitors to scale; drag them to set positions,
-     edit mode/scale, then save. The mode field offers the monitor's detected
-     `availableModes` (resolution + FPS) as a dropdown while still accepting a
-     free-form `WxH@Hz` value. Dragging snaps to a 10 px grid and to other
-     monitors' edges; the snap switch (persisted in the GUI) disables it, and
-     holding Shift while dragging moves freely. Edits become explicit
-     `startLayout`/`restoreLayout` entries; “Reset to automatic” removes them.
-     Position/scale/align switches and raw JSON remain available in Advanced mode.
-6. **Tools & Repos**
-   - `jars.list` → repository names/GitHub links and installed JARs. Links open
-     in the system browser through the Tauri `open_url` command (`xdg-open`,
-     http(s) only).
-   - Simple mode only displays the repository list and GitHub links. In
-     Advanced mode, add, edit/rename and delete repositories through
-     `repositories.add/update/remove`. Writes are validated and atomic; unknown
-     top-level fields in `repositories.json` are preserved.
-7. **Settings**
-   - `audio.*`, `worlds.delete`, `deps.check`, version, daemon log tail.
-   - World cleanup has an on/off switch that adds/removes the
-     `$HYPRMCSR delete-old-worlds "<regex>" <keep>` command in `onDestroy`;
-     regex/keep editing and the immediate `worlds.delete` action are in
-     Advanced mode.
+- **Main window** — compact, deliberately not scrollable: profile selector,
+  live session state (wall/loading/in-world, mode, binds, observer), Start and
+  Stop, and a button that opens Settings.
+- **Settings window** — a separate OS window with tabs: Profile, Modes,
+  Programs, Monitors, Tools & Repos, Advanced and System. The whole window
+  scrolls; the main window does not.
+
+The **Advanced** tab is always available and holds the full profile JSON; there
+is no separate simple/advanced switch. There are no mode-switch buttons:
+switching is hotkey-only.
+
+While a session is running, profile switching and all profile editing are
+locked in the GUI. The daemon enforces the same rule: `config.set`,
+`config.replace`, `binds.set`, `binds.remove`, `monitors.set` and the
+`profiles.*` mutations return an error until the session is stopped.
+
+1. **Main window**
+   - `status` + `state.get` every two seconds; Start/Stop map to
+     `session.start`/`session.stop`.
+   - Shows state, world, screen, mode, binds and observer, plus error/notice
+     banners. Profile editing stays locked while `session.status == "running"`.
+2. **Profile tab**
+   - Profile list with select, create (name field), duplicate, set default and
+     delete. Delete asks for confirmation.
+   - Essential PrismLauncher fields: instance picker and switches for Flatpak,
+     observe state, auto-launch and wrapper. Save writes `config.replace`;
+     reload re-reads `profiles.get`.
+3. **Modes tab**
+   - List/add/edit/delete the profile's modes with name, size, optional
+     sensitivity and a Hyprland hotkey. Mode entries and binds are written
+     through `config.replace` (`modeSwitch.modes`, `binds.modeSwitch`).
+   - The binds-toggle hotkey uses `binds.set` / `binds.remove`.
+4. **Programs tab**
+   - run-jar rows come from `jars.list` plus configured `run-jar` commands;
+     toggling writes/removes `$HYPRMCSR run-jar <name>` in `onStart`.
+   - The raw program editor calls `programs.preview` and appends its `onStart`
+     and optional `onDestroy` entries. Removing a raw entry also removes its
+     generated PID onDestroy command.
+5. **Monitors tab**
+   - `monitors.get/set/apply/restore`: enable/disable, detected monitor list,
+     apply/restore now, and a JSON editor for the full monitors configuration.
+     The previous drag-and-drop canvas is not part of this GUI; use the JSON
+     editor for `startLayout`/`restoreLayout`.
+6. **Tools & Repos tab**
+   - `jars.list` shows repository names/GitHub links and installed JARs. Open
+     launches `xdg-open` (http(s) only) from the GUI.
+   - Add, edit/rename and delete repositories through
+     `repositories.add/update/remove`; writes stay validated and atomic.
+7. **Advanced tab**
+   - Deprecated-field warnings plus the full profile JSON editor with
+     Validate (`config.validateValue`), Save (`config.replace`) and Reload.
+8. **System tab**
+   - Audio splitter (`audio.*`), world cleanup (adds/removes
+     `$HYPRMCSR delete-old-worlds "<regex>" <keep>` in `onDestroy`, plus an
+     immediate confirmed `worlds.delete`), dependency check, version and daemon
+     log tail.
+   - Hyprland option **floating windows**: stored in
+     `$XDG_CONFIG_HOME/hyprmcsr/gui.json`. When a window opens (and when the
+     option is toggled) the GUI finds its windows by pid and calls the core
+     `Hyprland::set_floating`/`set_tiled` helpers, so it works with both the
+     legacy and Lua IPC providers.
 
 Session start/destroy applies the `monitors` layout before `onStart` and
 restores it after `onDestroy` when `monitors.enabled` is true. Failures are

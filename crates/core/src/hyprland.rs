@@ -215,6 +215,10 @@ impl Hyprland {
         self.run_call(floating_call(self.mode, address))
     }
 
+    pub fn set_tiled(&self, address: &str) -> Result<()> {
+        self.run_call(tiled_call(self.mode, address))
+    }
+
     pub fn set_window_prop(&self, address: &str, prop: &str, value: &str) -> Result<()> {
         self.run_call(setprop_call(self.mode, address, prop, value))
     }
@@ -443,6 +447,24 @@ pub fn floating_call(mode: IpcMode, address: &str) -> Vec<String> {
             "eval".into(),
             format!(
                 "hl.dispatch(hl.dsp.window.float({{ action = \"set\", window = \"address:{address}\" }}))"
+            ),
+        ],
+    }
+}
+
+pub fn tiled_call(mode: IpcMode, address: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "settiled".into(),
+            format!("address:{address}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.float({{ action = \"unset\", window = \"address:{address}\" }}))"
             ),
         ],
     }
@@ -698,6 +720,26 @@ mod tests {
         assert_eq!(
             floating_call(IpcMode::Legacy, "0x1"),
             vec!["-q", "dispatch", "setfloating", "address:0x1"]
+        );
+        assert_eq!(
+            floating_call(IpcMode::Lua, "0x1"),
+            vec![
+                "-q",
+                "eval",
+                "hl.dispatch(hl.dsp.window.float({ action = \"set\", window = \"address:0x1\" }))"
+            ]
+        );
+        assert_eq!(
+            tiled_call(IpcMode::Legacy, "0x1"),
+            vec!["-q", "dispatch", "settiled", "address:0x1"]
+        );
+        assert_eq!(
+            tiled_call(IpcMode::Lua, "0x1"),
+            vec![
+                "-q",
+                "eval",
+                "hl.dispatch(hl.dsp.window.float({ action = \"unset\", window = \"address:0x1\" }))"
+            ]
         );
         assert_eq!(
             setprop_call(IpcMode::Legacy, "0x1", "no_anim", "true"),

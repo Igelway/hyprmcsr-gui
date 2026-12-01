@@ -553,6 +553,7 @@ fn dispatch(
             )
         }
         "profiles.create" => {
+            ensure_session_idle(shared, "create a profile")?;
             let name = required_str(params, "name")?;
             paths::validate_profile_name(&name).map_err(RpcError::from)?;
             let target = shared
@@ -581,6 +582,7 @@ fn dispatch(
             Ok(json!({ "name": name, "path": target.display().to_string() }))
         }
         "profiles.duplicate" => {
+            ensure_session_idle(shared, "duplicate a profile")?;
             let from = required_str(params, "from")?;
             let to = required_str(params, "to")?;
             paths::validate_profile_name(&to).map_err(RpcError::from)?;
@@ -605,6 +607,7 @@ fn dispatch(
             Ok(json!({ "name": to, "path": target.display().to_string() }))
         }
         "profiles.delete" => {
+            ensure_session_idle(shared, "delete a profile")?;
             let name = required_str(params, "name")?;
             if name == shared.paths.profile {
                 return Err(RpcError::from(Error::Config(
@@ -620,6 +623,7 @@ fn dispatch(
             Ok(json!({ "deleted": true }))
         }
         "profiles.default" => {
+            ensure_session_idle(shared, "change the default profile")?;
             let name = required_str(params, "name")?;
             paths::validate_profile_name(&name).map_err(RpcError::from)?;
             let file = shared.paths.config_root.join(".default-profile");
@@ -679,6 +683,7 @@ fn dispatch(
             Ok(json!({ "value": value }))
         }
         "config.set" => {
+            ensure_session_idle(shared, "edit the profile")?;
             let path = required_str(params, "path")?;
             let value = params
                 .get("value")
@@ -706,6 +711,7 @@ fn dispatch(
             Ok(json!({ "value": value }))
         }
         "config.replace" => {
+            ensure_session_idle(shared, "edit the profile")?;
             let name = optional_str(params, "name");
             let value = params
                 .get("value")
@@ -846,6 +852,7 @@ fn dispatch(
             }))
         }
         "binds.set" => {
+            ensure_session_idle(shared, "edit binds")?;
             let kind = required_str(params, "kind")?;
             let key = required_str(params, "key")?;
             let mut profile = shared.profile();
@@ -884,6 +891,7 @@ fn dispatch(
             )
         }
         "binds.remove" => {
+            ensure_session_idle(shared, "edit binds")?;
             let kind = required_str(params, "kind")?;
             let key = optional_str(params, "key").unwrap_or_default();
             let mut profile = shared.profile();
@@ -1043,6 +1051,7 @@ fn dispatch(
             }))
         }
         "monitors.set" => {
+            ensure_session_idle(shared, "edit monitors")?;
             let value = params.get("config").cloned().unwrap_or(Value::Null);
             let monitors: Option<config::Monitors> =
                 if value.is_null() {
@@ -1326,6 +1335,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn ensure_session_idle(shared: &Shared, action: &str) -> std::result::Result<(), RpcError> {
+    if lock(&shared.session).status == "running" {
+        return Err(RpcError::from(Error::Config(format!(
+            "cannot {action} while a session is running; stop the session first"
+        ))));
+    }
+    Ok(())
 }
 
 fn now_millis() -> u128 {

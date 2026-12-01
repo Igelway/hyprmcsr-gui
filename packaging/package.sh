@@ -10,20 +10,9 @@ ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 mkdir -p "$DIST"
 
 echo "==> building Rust workspace ($VERSION)"
-cargo build --release --manifest-path "$ROOT/Cargo.toml" -p hyprmcsr -p hyprmcsr-daemon
+cargo build --release --manifest-path "$ROOT/Cargo.toml" -p hyprmcsr -p hyprmcsr-daemon -p hyprmcsr-gui
 
-GUI_BIN=""
-if command -v npm >/dev/null 2>&1 && [ -d "$ROOT/apps/gui" ]; then
-  echo "==> building GUI (Tauri)"
-  (
-    cd "$ROOT/apps/gui"
-    npm install --no-audit --no-fund
-    # Use the Tauri CLI so the release binary embeds the built frontend.
-    # A plain `cargo build --release` keeps the dev URL (localhost:1420).
-    npx tauri build --no-bundle
-  )
-  GUI_BIN="$ROOT/apps/gui/src-tauri/target/release/hyprmcsr-gui"
-fi
+GUI_BIN="$ROOT/target/release/hyprmcsr-gui"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -37,7 +26,7 @@ if [ -n "$GUI_BIN" ] && [ -f "$GUI_BIN" ]; then
   install -m 0755 "$GUI_BIN" "$PKG/usr/bin/hyprmcsr-gui"
 fi
 install -m 0644 "$ROOT/packaging/hyprmcsr.desktop" "$PKG/usr/share/applications/hyprmcsr.desktop"
-install -m 0644 "$ROOT/apps/gui/src-tauri/icons/icon.png" \
+install -m 0644 "$ROOT/apps/gui/icon.png" \
   "$PKG/usr/share/icons/hicolor/128x128/apps/hyprmcsr.png"
 install -m 0644 "$ROOT/README.md" "$PKG/usr/share/doc/hyprmcsr/README.md"
 install -m 0644 "$ROOT/docs/CONFIG.md" "$PKG/usr/share/doc/hyprmcsr/CONFIG.md"
@@ -50,12 +39,12 @@ Section: utils
 Priority: optional
 Architecture: $ARCH
 Maintainer: hyprmcsr contributors
-Depends: hyprland, libwebkit2gtk-4.1-0, libgtk-3-0
+Depends: hyprland, libvulkan1, libxkbcommon0, libwayland-client0, libx11-6, libxcb1
 Recommends: prismlauncher, pipewire-pulse | pulseaudio-utils, java-runtime
 Description: Minecraft speedrunning automation for Hyprland
  Profiles, window modes, Hyprland binds, Hermes state observation,
  SeedQueue wall handling, PrismLauncher integration and session automation
- for Minecraft 1.16.1 speedrunning. Includes a CLI and a Tauri desktop GUI.
+ for Minecraft 1.16.1 speedrunning. Includes a CLI and a native Iced desktop GUI.
 EOF
 
 if command -v dpkg-deb >/dev/null 2>&1; then
@@ -75,7 +64,7 @@ if command -v appimagetool >/dev/null 2>&1 && [ -n "$GUI_BIN" ]; then
   install -m 0755 "$ROOT/target/release/hyprmcsr-daemon" "$APPDIR/usr/bin/hyprmcsr-daemon"
   install -m 0644 "$ROOT/packaging/hyprmcsr.desktop" "$APPDIR/hyprmcsr.desktop"
   cp "$APPDIR/hyprmcsr.desktop" "$APPDIR/usr/share/applications/"
-  install -m 0644 "$ROOT/apps/gui/src-tauri/icons/icon.png" "$APPDIR/hyprmcsr.png"
+  install -m 0644 "$ROOT/apps/gui/icon.png" "$APPDIR/hyprmcsr.png"
   cp "$APPDIR/hyprmcsr.png" "$APPDIR/usr/share/icons/hicolor/128x128/apps/hyprmcsr.png"
   cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh

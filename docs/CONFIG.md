@@ -225,7 +225,7 @@ alignment.
 
 The same layout can be applied and restored manually from the GUI's
 **Monitors** tab or with the `monitors.apply` / `monitors.restore` RPC methods.
-The GUI layout editor writes these explicit layouts when monitors are dragged.
+The GUI Monitors tab exposes these explicit layouts through its JSON editor.
 If a profile already runs `mcsr-monitors.sh` from `onStart`/`onDestroy`, remove
 those entries when enabling the built-in layout to avoid applying it twice.
 

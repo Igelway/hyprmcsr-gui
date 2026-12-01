@@ -14,8 +14,8 @@ timing and the PrismLauncher wrapper contract are compatible.
 |---|---|
 | M1 core config + state engine + Hyprland IPC + CLI + tests | done |
 | M2 session/destroy, Prism wrapper, window discovery, audio move, sensitivity restore | done |
-| M3 GUI (Tauri v2 + Svelte/TS) | beginner redesign: Dashboard, Profile, Modes, Programs, Monitors, Tools & Repos, Settings; Advanced slider; profile wizard; mode editing but switching only via hotkeys |
-| M4 wizard surface, dependency check, JAR downloads, audio splitter, world cleanup | core done, GUI screens present |
+| M3 GUI (native Iced) | compact main window (profile, session state, start/stop) plus a separate tabbed settings window; profile editing locked while a session runs; Hyprland float option |
+| M4 profile setup surface, dependency check, JAR downloads, audio splitter, world cleanup | core done, GUI tabs present |
 | M5 packaging scripts, docs, migration, parity | done (packaging script; not run in CI) |
 
 See [docs/FEATURE_INVENTORY.md](docs/FEATURE_INVENTORY.md),
@@ -29,7 +29,7 @@ crates/core       GUI-free library: config, paths, state engine, Hyprland IPC,
                   JARs, audio, world cleanup, wrapper, session lifecycle
 crates/daemon     per-profile JSON-RPC daemon over <stateDir>/daemon.sock
 crates/cli        hyprmcsr binary; drop-in-ish commands + machine-readable JSON
-apps/gui          Tauri v2 backend + Svelte/TypeScript frontend
+apps/gui          native Iced desktop GUI (Rust): main window + settings window
 ```
 
 - One daemon per profile; the daemon owns mode, binds, observer and session
@@ -51,34 +51,50 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-GUI:
+GUI (native Iced):
 
 ```bash
-cd apps/gui
-npm install
-npm run build          # frontend
-npx tauri build        # desktop bundle (needs WebKitGTK/GTK; see packaging)
+cargo build -p hyprmcsr-gui
+cargo build --release          # CLI, daemon and GUI together
 ```
 
-The GUI has Dashboard, Profile, Modes, Programs, Monitors, Tools & Repos and
-Settings. Simple mode is the default; the persisted **Advanced** switch reveals
-hooks, custom binds, raw commands, paths and the full JSON editor. Modes are
-added/edited (including their hotkeys) in the Modes tab, but switching is
-deliberately hotkey-only. The Monitors tab wraps the optional Rust `monitors`
-layout (the former `mcsr-monitors.sh` behaviour).
+The GUI is split into a compact, deliberately non-scrolling main window and a
+separate **Settings** window. The main window only shows the profile, the live
+session state and Start/Stop. The Settings window has Profile, Modes, Programs,
+Monitors, Tools & Repos, Advanced and System tabs. The Advanced tab is always
+available and holds the full profile JSON plus expert fields. Modes are edited
+(including their hotkeys) but switching is deliberately hotkey-only.
 
-The GUI backend needs the `hyprmcsr` CLI in `PATH` (or `HYPRMCSR_BIN`) so it can
-auto-start the daemon.
+While a session is running, profile switching and all profile editing are
+locked in both the GUI and the daemon. Stop the session to edit.
+
+The System tab has a **floating windows** option: when enabled, hyprmcsr asks
+Hyprland (through its IPC, supporting both the legacy and Lua providers) to set
+its windows floating instead of tiled. The choice is stored in
+`$XDG_CONFIG_HOME/hyprmcsr/gui.json` and re-applied when a window opens.
+
+The GUI finds the `hyprmcsr` CLI in `PATH` (or `HYPRMCSR_BIN`) so it can
+auto-start the daemon. During development it prefers the workspace-built
+`target/debug|release/hyprmcsr` over an older installed binary.
 
 After upgrading, restart any running per-profile daemon (`hyprmcsr -h <profile>
-daemon stop`); a long-lived old daemon does not gain new RPC methods. In
-`tauri dev` the GUI prefers the workspace-built `target/debug|release/hyprmcsr`
-over a possibly older install in `PATH`.
+daemon stop`); a long-lived old daemon does not gain new RPC methods.
+
+## Releasing
+
+`./packaging/package.sh` builds the release binaries and writes the package to
+`packaging/dist/`. `scripts/release.sh` wraps the full release flow (optional
+version bump, checks, packaging and optional commit/tag/push):
+
+```bash
+./scripts/release.sh --dry-run
+./scripts/release.sh --bump patch --commit --tag
+```
 
 ## Quick start
 
 ```bash
-# create/configure a profile (interactive; the GUI wizard is richer)
+# create/configure a profile (interactive; the GUI profile form is richer)
 hyprmcsr -h default setup
 
 # start a session in the foreground; Ctrl+C destroys it

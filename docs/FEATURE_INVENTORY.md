@@ -9,7 +9,7 @@ intentional deviation is marked **deviation** and repeated in
 
 | Reference command (`bin/hyprmcsr`) | Rust module / API | Milestone |
 |---|---|---|
-| `setup [--base-profile]` | `cli::setup`, `core::config`, GUI wizard | M2/M4 |
+| `setup [--base-profile]` | `cli::setup`, `core::config`, GUI profile form | M2/M4 |
 | `check-dependencies` | `core::deps::check` | M4 |
 | `run` | `core::session::start` (+ Ctrl+C → stop) | M2 |
 | `destroy` | `core::session::destroy` | M2 |
@@ -42,7 +42,7 @@ New machine-readable commands required by the GUI: `status --json`,
 | `util/center_cursor.sh` | monitor-center cache + `movecursor` | `core::session::center_cursor` |
 | `util/custom_bind_wrapper.sh` | custom bind lookup + guard | `core::binds::run_custom` |
 | `util/instance_cfg_util.sh` | idempotent `instance.cfg` [General] edit | `core::prism::instance_cfg` |
-| `scripts/setup.sh` | interactive profile creation | `cli::setup`, GUI wizard |
+| `scripts/setup.sh` | interactive profile creation | `cli::setup`, GUI profile form |
 | `scripts/check_dependencies.sh` | required/optional tools | `core::deps` |
 | `scripts/run.sh` | session start orchestration | `core::session::start` |
 | `scripts/destroy.sh` | session teardown | `core::session::destroy` |
@@ -59,7 +59,7 @@ New machine-readable commands required by the GUI: `status --json`,
 ## Behavior parity checklist
 
 ### Session (`run.sh`)
-- [x] profile must exist; CLI prompts/opens wizard instead of shell `setup`
+- [x] profile must exist; CLI prompts/opens the setup flow instead of shell `setup`
 - [x] clear stale `window_address`/`prism_instance_id`/`minecraft_root` when the
       stored window no longer exists in `hyprctl clients`
 - [x] write `stateDir/profile`

@@ -53,7 +53,7 @@ and what is still open.
    shell version re-prompts interactively with `sudo -v`; the daemon cannot own
    a TTY prompt.
 6. **`setup` prompting.** The CLI asks a reduced set of questions (Flatpak,
-   instance, observe, autolaunch, wrapper, inner command). The GUI wizard is
+   instance, observe, autolaunch, wrapper, inner command). The GUI Profile tab is
    the full first-run flow.
 7. **`profiles.default` metadata.** The GUI's default-profile choice is stored
    in `$CONFIG_ROOT/.default-profile`. This is app metadata, not a profile JSON
@@ -72,9 +72,11 @@ and what is still open.
 
 ## Open items before claiming full product parity
 
-- M3 GUI is an MVP: profile editor (with Advanced toggle), binds with key
-  capture/conflicts, tools/repos, dashboard, settings and wizard are present.
-  Modes are intentionally hotkey-only and edited via Advanced JSON.
+- M3 GUI is a native Iced app: a compact non-scrolling main window plus a
+  separate Settings window. Tabs cover Profile, Modes, Programs, Monitors,
+  Tools & Repos, Advanced and System. Modes are hotkey-only; the JSON editor
+  remains available for expert fields. Profile editing is locked while a
+  session runs.
 - Packaging script is written but not exercised in this environment; AppImage
   requires `appimagetool`.
 - `autoDestroyOnExit` is exact for `hyprmcsr run`: SIGINT/SIGTERM stop the
