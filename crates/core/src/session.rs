@@ -364,8 +364,7 @@ pub fn write_observer_pid(store: &StateStore, pid: u32) -> Result<()> {
 }
 
 pub fn binary_path() -> String {
-    std::env::current_exe()
-        .ok()
+    crate::exe::current_exe()
         .and_then(|path| path.to_str().map(ToOwned::to_owned))
         .unwrap_or_else(|| "hyprmcsr".to_string())
 }

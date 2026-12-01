@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod deps;
 pub mod error;
+pub mod exe;
 pub mod hyprland;
 pub mod instances;
 pub mod jars;

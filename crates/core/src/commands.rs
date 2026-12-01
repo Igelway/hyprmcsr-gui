@@ -36,8 +36,7 @@ impl ChildEnv {
 
     pub fn from_state(paths: &Paths, snapshot: &StateSnapshot) -> Self {
         let mut env = ChildEnv::new();
-        let exe = std::env::current_exe()
-            .ok()
+        let exe = crate::exe::current_exe()
             .and_then(|p| p.to_str().map(ToOwned::to_owned))
             .unwrap_or_else(|| "hyprmcsr".to_string());
         let script_dir = PathBuf::from(&exe)

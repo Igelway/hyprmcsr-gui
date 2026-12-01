@@ -202,8 +202,8 @@ pub fn is_running(socket: &Path) -> bool {
 /// Starts a daemon as a detached child of the current binary when the socket
 /// is not answering. Polls until the socket accepts connections.
 pub fn ensure_daemon(paths: &Paths, timeout: Duration) -> std::result::Result<(), ClientError> {
-    let exe = std::env::current_exe()
-        .map_err(|err| ClientError::Start(format!("cannot locate executable: {err}")))?;
+    let exe = crate::exe::current_exe()
+        .ok_or_else(|| ClientError::Start("cannot locate executable".to_string()))?;
     ensure_daemon_with(&exe, paths, timeout)
 }
 
