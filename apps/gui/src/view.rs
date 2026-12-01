@@ -810,14 +810,22 @@ fn monitors_tab(app: &App) -> Element<'_, Message> {
     let monitors = data_ref
         .map(|data| data.monitors.clone())
         .unwrap_or_default();
+    let connected_count = monitors.iter().filter(|monitor| !monitor.disabled).count();
+    let single = connected_count == 1;
+    let active_name = monitors
+        .iter()
+        .find(|monitor| !monitor.disabled && monitor.focused)
+        .or_else(|| monitors.iter().find(|monitor| !monitor.disabled))
+        .map(|monitor| monitor.name.clone())
+        .unwrap_or_default();
 
     let header = card(
         row![
             column![
                 text("Monitors").size(18),
                 t_muted(
-                    "Optional session layout: switch the primary monitor into an MCSR mode, \
-                     align your secondary display, and restore both when the session ends."
+                    "Optional session monitor setup: Minecraft opens on the focused monitor, \
+                     so the session applies its MCSR mode there and restores it on exit."
                 )
                 .size(12),
             ]
@@ -838,28 +846,35 @@ fn monitors_tab(app: &App) -> Element<'_, Message> {
     }
     for monitor in &monitors {
         let connected = !monitor.disabled;
-        detected = detected.push(
-            row![
-                status_dot(if connected {
-                    style::ok()
-                } else {
-                    style::muted()
-                }),
-                text(monitor.name.clone()).size(13),
-                t_muted(monitor.mode.clone()).size(12),
-                horizontal_space(),
-                t_muted(format!(
-                    "{}×{} · scale {} · {} Hz",
-                    monitor.width.round() as i64,
-                    monitor.height.round() as i64,
-                    monitor.scale,
-                    monitor.refresh_rate
-                ))
-                .size(11),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        let mut line = row![
+            status_dot(if connected {
+                style::ok()
+            } else {
+                style::muted()
+            }),
+            text(monitor.name.clone()).size(13),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if monitor.focused {
+            line = line.push(t_accent("active").size(11));
+        }
+        if !connected {
+            line = line.push(t_muted("disconnected").size(11));
+        }
+        line = line.push(t_muted(monitor.mode.clone()).size(12));
+        line = line.push(horizontal_space());
+        line = line.push(
+            t_muted(format!(
+                "{}×{} · scale {} · {} Hz",
+                monitor.width.round() as i64,
+                monitor.height.round() as i64,
+                monitor.scale,
+                monitor.refresh_rate
+            ))
+            .size(11),
         );
+        detected = detected.push(line);
     }
     let detected_card = card(column![text("Detected monitors").size(16), detected].spacing(10));
 
@@ -886,17 +901,42 @@ fn monitors_tab(app: &App) -> Element<'_, Message> {
                 .collect()
         });
 
-    let layout_card = card(
-        column![
-            text("Session layout").size(16),
-            t_muted(
-                "The primary monitor switches to the start mode while the session runs; \
-                 the restore mode is applied when it stops."
-            )
-            .size(12),
+    let session_hint = if single {
+        format!(
+            "Only one monitor detected ({}). The session uses this monitor automatically; \
+             no secondary layout is needed.",
+            if active_name.is_empty() {
+                primary.clone()
+            } else {
+                active_name.clone()
+            }
+        )
+    } else {
+        "Minecraft opens on the focused monitor. The session monitor receives the start/restore modes."
+            .to_string()
+    };
+
+    let mut session_fields = column![].spacing(10);
+    if single {
+        let name = if active_name.is_empty() {
+            primary.clone()
+        } else {
+            active_name.clone()
+        };
+        session_fields = session_fields.push(
+            row![
+                t_muted("Session monitor"),
+                text(name).size(14),
+                t_ok("only monitor").size(11),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    } else {
+        session_fields = session_fields.push(
             row![
                 monitor_field(
-                    "Primary monitor",
+                    "Session monitor (primary)",
                     pick_list(
                         primary_options,
                         (!primary.is_empty()).then(|| primary.clone()),
@@ -907,7 +947,7 @@ fn monitors_tab(app: &App) -> Element<'_, Message> {
                     ),
                 ),
                 monitor_field(
-                    "Secondary monitor",
+                    "Second monitor (optional)",
                     pick_list(
                         secondary_options,
                         (!secondary.is_empty()).then(|| secondary.clone()),
@@ -920,38 +960,48 @@ fn monitors_tab(app: &App) -> Element<'_, Message> {
             ]
             .spacing(12)
             .width(Fill),
-            row![
-                monitor_field(
-                    "Start mode (primary)",
-                    text_input("1920x1080@144", &primary_start_mode).on_input(|value| {
-                        Message::MonitorSetText {
-                            field: "primaryStartMode".to_string(),
-                            value,
-                        }
-                    }),
-                ),
-                monitor_field(
-                    "Detected modes",
-                    pick_list(detected_modes, Option::<String>::None, |value| {
-                        Message::MonitorSetText {
-                            field: "primaryStartMode".to_string(),
-                            value,
-                        }
-                    },)
-                    .placeholder("Choose a detected mode"),
-                ),
-            ]
-            .spacing(12)
-            .width(Fill),
+        );
+    }
+    session_fields = session_fields.push(
+        row![
             monitor_field(
-                "Restore mode (primary)",
-                text_input("2560x1440@144", &primary_restore_mode).on_input(|value| {
+                "Start mode",
+                text_input("1920x1080@144", &primary_start_mode).on_input(|value| {
                     Message::MonitorSetText {
-                        field: "primaryRestoreMode".to_string(),
+                        field: "primaryStartMode".to_string(),
                         value,
                     }
                 }),
             ),
+            monitor_field(
+                "Detected modes",
+                pick_list(detected_modes, Option::<String>::None, |value| {
+                    Message::MonitorSetText {
+                        field: "primaryStartMode".to_string(),
+                        value,
+                    }
+                },)
+                .placeholder("Choose a detected mode"),
+            ),
+        ]
+        .spacing(12)
+        .width(Fill),
+    );
+    session_fields = session_fields.push(monitor_field(
+        "Restore mode",
+        text_input("2560x1440@144", &primary_restore_mode).on_input(|value| {
+            Message::MonitorSetText {
+                field: "primaryRestoreMode".to_string(),
+                value,
+            }
+        }),
+    ));
+
+    let layout_card = card(
+        column![
+            text("Session monitor").size(16),
+            t_muted(session_hint).size(12),
+            session_fields,
         ]
         .spacing(10),
     );
@@ -975,50 +1025,59 @@ fn monitors_tab(app: &App) -> Element<'_, Message> {
     .align_y(Alignment::Center),]
     .spacing(10);
     if app.monitor_editor.advanced {
-        advanced_card = advanced_card.push(
-            column![
-                row![
-                    monitor_field(
-                        "Primary position",
-                        text_input("2560x0", &primary_position).on_input(|value| {
-                            Message::MonitorSetText {
-                                field: "primaryPosition".to_string(),
-                                value,
-                            }
+        let mut advanced_fields = column![row![
+            monitor_field(
+                "Position",
+                text_input("2560x0", &primary_position).on_input(|value| {
+                    Message::MonitorSetText {
+                        field: "primaryPosition".to_string(),
+                        value,
+                    }
+                }),
+            ),
+            monitor_field(
+                "Scale",
+                text_input("1.0", &form_scale).on_input(Message::MonitorScaleText),
+            ),
+        ]
+        .spacing(12)
+        .width(Fill),]
+        .spacing(10);
+        if !single {
+            advanced_fields = advanced_fields
+                .push(
+                    toggler(align_secondary)
+                        .label("Align the second monitor with the session monitor")
+                        .on_toggle(|value| Message::MonitorSetBool {
+                            field: "alignSecondary".to_string(),
+                            value,
                         }),
-                    ),
-                    monitor_field(
-                        "Primary scale",
-                        text_input("1.0", &form_scale).on_input(Message::MonitorScaleText),
-                    ),
-                ]
-                .spacing(12)
-                .width(Fill),
-                toggler(align_secondary)
-                    .label("Align the secondary monitor with the primary")
-                    .on_toggle(|value| Message::MonitorSetBool {
-                        field: "alignSecondary".to_string(),
-                        value,
-                    }),
-                toggler(restore_secondary)
-                    .label("Restore the secondary monitor position on exit")
-                    .on_toggle(|value| Message::MonitorSetBool {
-                        field: "restoreSecondary".to_string(),
-                        value,
-                    }),
-                horizontal_rule(1),
-                t_muted("Raw configuration (JSON)").size(12),
+                )
+                .push(
+                    toggler(restore_secondary)
+                        .label("Restore the second monitor position on exit")
+                        .on_toggle(|value| Message::MonitorSetBool {
+                            field: "restoreSecondary".to_string(),
+                            value,
+                        }),
+                );
+        }
+        advanced_fields = advanced_fields
+            .push(horizontal_rule(1))
+            .push(t_muted("Raw configuration (JSON)").size(12))
+            .push(
                 text_editor(&app.monitor_json)
                     .on_action(Message::MonitorJsonAction)
                     .height(Length::Fixed(180.0))
                     .padding(8),
+            )
+            .push(
                 row![button(text("Apply JSON"))
                     .on_press(Message::MonitorJsonApply)
                     .style(style::secondary_button)]
                 .spacing(8),
-            ]
-            .spacing(10),
-        );
+            );
+        advanced_card = advanced_card.push(advanced_fields);
     }
     let advanced_card = card(advanced_card);
 
@@ -1182,8 +1241,10 @@ fn monitors_tab(app: &App) -> Element<'_, Message> {
     stack = stack.push(detected_card);
     stack = stack.push(layout_card);
     stack = stack.push(advanced_card);
-    stack = stack.push(editor_card);
-    stack = stack.push(selected_panel);
+    if !single {
+        stack = stack.push(editor_card);
+        stack = stack.push(selected_panel);
+    }
     stack = stack.push(actions);
     stack.into()
 }

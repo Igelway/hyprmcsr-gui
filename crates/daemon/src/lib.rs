@@ -1024,6 +1024,7 @@ fn dispatch(
                                 "scale": monitor.scale,
                                 "refreshRate": monitor.refresh_rate,
                                 "disabled": monitor.disabled,
+                                "focused": monitor.focused,
                                 "mode": hyprmcsr_core::monitors::monitor_mode(&monitor),
                                 "availableModes": monitor.available_modes,
                             })

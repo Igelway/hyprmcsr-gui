@@ -189,6 +189,8 @@ pub struct MonitorInfo {
     #[serde(default)]
     pub disabled: bool,
     #[serde(default)]
+    pub focused: bool,
+    #[serde(default)]
     pub mode: String,
     #[serde(default)]
     pub available_modes: Vec<String>,
@@ -327,6 +329,7 @@ mod tests {
                 "scale": 1.0,
                 "refreshRate": 144.006,
                 "disabled": false,
+                "focused": true,
                 "mode": "2560x1440@144.006",
                 "availableModes": ["2560x1440@144.01"]
             }],
@@ -351,6 +354,7 @@ mod tests {
         assert_eq!(data.monitors[0].width, 2560.0);
         assert_eq!(data.monitors[0].height, 1440.0);
         assert_eq!(data.monitors[0].refresh_rate, 144.006);
+        assert!(data.monitors[0].focused);
         assert_eq!(
             data.layouts
                 .as_ref()

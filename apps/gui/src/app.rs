@@ -1308,6 +1308,7 @@ impl App {
             },
             Message::MonitorsLoaded(result) => match decode::<MonitorData>(result) {
                 Ok(data) => {
+                    let saved = data.config.is_some();
                     let mut config = data.defaults.clone();
                     if let (Some(base), Some(overrides)) = (
                         config.as_object_mut(),
@@ -1317,6 +1318,87 @@ impl App {
                             base.insert(key.clone(), value.clone());
                         }
                     }
+
+                    // Minecraft opens on the focused monitor, so make the
+                    // session monitor follow it instead of a stale default.
+                    let connected: Vec<&data::MonitorInfo> =
+                        data.monitors.iter().filter(|m| !m.disabled).collect();
+                    let active = data
+                        .monitors
+                        .iter()
+                        .find(|m| !m.disabled && m.focused)
+                        .or_else(|| connected.first().copied());
+                    let configured_primary = config
+                        .get("primary")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let primary_connected = connected.iter().any(|m| m.name == configured_primary);
+                    let single = connected.len() == 1;
+                    let mut hint = String::new();
+                    if let Some(active) = active {
+                        if !saved || !primary_connected {
+                            data::set_path(&mut config, "primary", json!(active.name));
+                            data::set_path(
+                                &mut config,
+                                "primaryPosition",
+                                json!(format!(
+                                    "{}x{}",
+                                    active.x.round() as i64,
+                                    active.y.round() as i64
+                                )),
+                            );
+                            data::set_path(&mut config, "scale", json!(active.scale));
+                            if !saved {
+                                data::set_path(
+                                    &mut config,
+                                    "primaryStartMode",
+                                    json!(active.mode.clone()),
+                                );
+                                data::set_path(
+                                    &mut config,
+                                    "primaryRestoreMode",
+                                    json!(active.mode.clone()),
+                                );
+                            }
+                            hint = if saved {
+                                format!(
+                                    "Configured monitor was not connected; using the active monitor {}.",
+                                    active.name
+                                )
+                            } else {
+                                format!("Using the active monitor {}.", active.name)
+                            };
+                        } else if single {
+                            hint = format!("Only one monitor detected: {}.", active.name);
+                        }
+
+                        if !saved {
+                            match connected.iter().find(|m| m.name != active.name) {
+                                Some(other) => {
+                                    data::set_path(&mut config, "secondary", json!(other.name))
+                                }
+                                None => {
+                                    data::set_path(&mut config, "secondary", json!("none"));
+                                    data::set_path(&mut config, "alignSecondary", json!(false));
+                                    data::set_path(&mut config, "restoreSecondary", json!(false));
+                                }
+                            }
+                        }
+
+                        if single {
+                            let secondary = config
+                                .get("secondary")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if secondary == active.name {
+                                data::set_path(&mut config, "secondary", json!("none"));
+                            }
+                            data::set_path(&mut config, "alignSecondary", json!(false));
+                            data::set_path(&mut config, "restoreSecondary", json!(false));
+                        }
+                    }
+
                     self.monitor_config = config;
                     self.sync_monitor_json();
                     self.monitor_editor.form_scale = format!(
@@ -1334,6 +1416,9 @@ impl App {
                         .clone()
                         .filter(|error| !error.is_empty())
                         .unwrap_or_default();
+                    if self.monitor_editor.message.is_empty() && !hint.is_empty() {
+                        self.monitor_editor.message = hint;
+                    }
                     self.monitor_data = Some(data);
                     let selection_valid = self
                         .monitor_editor

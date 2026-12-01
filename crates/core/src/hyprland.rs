@@ -87,6 +87,7 @@ pub struct Monitor {
     pub scale: f64,
     pub refresh_rate: f64,
     pub disabled: bool,
+    pub focused: bool,
     pub available_modes: Vec<String>,
 }
 
@@ -137,6 +138,8 @@ struct RawMonitor {
     refresh_rate: f64,
     #[serde(default)]
     disabled: bool,
+    #[serde(default)]
+    focused: bool,
     #[serde(default, rename = "availableModes")]
     available_modes: Vec<String>,
 }
@@ -597,6 +600,7 @@ pub fn parse_monitors(raw: &str) -> Result<Vec<Monitor>> {
             scale: monitor.scale,
             refresh_rate: monitor.refresh_rate,
             disabled: monitor.disabled,
+            focused: monitor.focused,
             available_modes: normalize_modes(monitor.available_modes),
         })
         .collect())
