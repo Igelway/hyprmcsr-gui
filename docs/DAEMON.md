@@ -41,7 +41,7 @@ inspection of other profiles.
 | `profiles.duplicate` | `{from, to}` | `{name, path}` |
 | `profiles.delete` | `{name}` | `{deleted: true}` |
 | `profiles.default` | `{name}` | `{default: name}` (app-local metadata) |
-| `config.validate` | `{name?}` | `{valid, warnings, errors}` |
+| `config.validate` | `{name?}` | `{valid, warnings, errors}` (an unknown/invalid `name` is reported as `{valid: false}`, not an RPC error) |
 | `config.validateValue` | `{value}` | `{valid, warnings, errors}` (validates an editor value without writing) |
 | `config.get` | `{name?, path?}` | `{value}` (`path` is dotted/JSON pointer) |
 | `config.set` | `{name?, path, value}` | `{value, refresh?}` |
@@ -83,7 +83,7 @@ inspection of other profiles.
 
 | Event | Payload |
 |---|---|
-| `event.state` | `{source, world, screen, pause, wallLockActive, rawHash}` |
+| `event.state` | `{source, world, screen, pause, legacy, wallLockActive, actions, rawHash, modifiedMs}` |
 | `event.mode` | `{previous, mode, forced}` |
 | `event.binds` | `{enabled, reason}` |
 | `event.session` | `{state: "stopped"|"starting"|"running"|"stopping"}` |
@@ -118,11 +118,15 @@ JSON-RPC 2.0 error object plus typed `data`:
 ```
 
 Standard codes: `-32700` parse, `-32600` invalid request, `-32601` method not
-found, `-32602` invalid params, `-32603` internal. Domain codes:
+found, `-32602` invalid params, `-32603` internal. Standard errors carry a
+short `data.kind` (`parse_error`, `invalid_request`, `method_not_found`,
+`invalid_params`, `internal_error`). Parameter validation errors such as an
+unknown `binds.set` kind, a missing bind value or an invalid `monitors.set`
+config use `-32602` with `data.kind: "invalid_params"`. Domain codes:
 
 | code | kind | meaning |
 |---|---|---|
-| -32001 | `InvalidProfileName`, `Invalid` | path-unsafe profile or invalid input |
+| -32001 | `InvalidProfileName` | path-unsafe profile name |
 | -32002 | `Config`, `ProfileNotFound`, `MissingHome` | read/parse/validation failure or missing profile/home |
 | -32003 | `WindowNotFound` | no valid Hyprland client |
 | -32004 | `Hyprctl` | IPC failure |

@@ -79,20 +79,36 @@ impl Shared {
 struct RpcError {
     code: i32,
     message: String,
-    kind: Option<String>,
+    kind: String,
 }
 
 impl RpcError {
-    fn new(code: i32, message: impl Into<String>) -> Self {
+    fn new(code: i32, kind: &str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
-            kind: None,
+            kind: kind.to_string(),
         }
     }
 
+    fn parse_error(message: impl Into<String>) -> Self {
+        Self::new(-32700, "parse_error", message)
+    }
+
+    fn invalid_request(message: impl Into<String>) -> Self {
+        Self::new(-32600, "invalid_request", message)
+    }
+
+    fn method_not_found(message: impl Into<String>) -> Self {
+        Self::new(-32601, "method_not_found", message)
+    }
+
+    fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(-32602, "invalid_params", message)
+    }
+
     fn internal(message: impl Into<String>) -> Self {
-        Self::new(-32603, message)
+        Self::new(-32603, "internal_error", message)
     }
 }
 
@@ -101,7 +117,7 @@ impl From<Error> for RpcError {
         Self {
             code: error.rpc_code(),
             message: error.to_string(),
-            kind: Some(error.kind().to_string()),
+            kind: error.kind().to_string(),
         }
     }
 }
@@ -110,6 +126,63 @@ impl From<serde_json::Error> for RpcError {
     fn from(error: serde_json::Error) -> Self {
         Self::internal(error.to_string())
     }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct WireRequest {
+    method: String,
+    #[serde(default)]
+    params: Option<Value>,
+}
+
+impl WireRequest {
+    /// Types the raw envelope. `params` is optional in JSON-RPC 2.0, so a
+    /// missing or `null` value is treated like `{}`; only known methods are
+    /// typed, and an unknown tag is reported as `-32601` instead of surfacing
+    /// serde's variant list.
+    fn into_request(self) -> std::result::Result<Request, RpcError> {
+        let method = self.method;
+        // Probe the tag without params. For an unknown tag serde selects the
+        // `Unknown` marker; for a known tag the missing required params make it
+        // fail instead, which is the `-32602` path below.
+        if matches!(
+            serde_json::from_value::<Request>(json!({ "method": method.clone() })),
+            Ok(Request::Unknown)
+        ) {
+            return Err(RpcError::method_not_found(format!(
+                "method not found: {method}"
+            )));
+        }
+        let params = self
+            .params
+            .filter(|value| !value.is_null())
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        let candidate = json!({ "method": method.clone(), "params": params });
+        match serde_json::from_value::<Request>(candidate) {
+            Ok(request) => Ok(request),
+            Err(err) => Err(RpcError::invalid_params(format!(
+                "invalid params for {method}: {err}"
+            ))),
+        }
+    }
+}
+
+fn error_response(id: Value, error: RpcError) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": error.code,
+            "message": error.message,
+            "data": { "kind": error.kind }
+        }
+    })
+}
+
+fn parse_request(value: Value) -> std::result::Result<Request, RpcError> {
+    let wire: WireRequest = serde_json::from_value(value)
+        .map_err(|err| RpcError::invalid_request(format!("invalid request: {err}")))?;
+    wire.into_request()
 }
 
 pub async fn serve(paths: Paths) -> Result<()> {
@@ -239,6 +312,7 @@ fn start_observer_thread(shared: &Shared) -> ObserverHandle {
             "screen": event.screen,
             "pause": event.pause,
             "legacy": event.legacy,
+            "wallLockActive": event.wall_lock_active,
             "actions": event.actions,
             "rawHash": raw_hash,
             "modifiedMs": event.modified_ms,
@@ -305,22 +379,14 @@ async fn handle_connection(
         }
         let parsed: std::result::Result<Value, _> = serde_json::from_str(raw);
         let response = match parsed {
-            Err(err) => json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": { "code": -32700, "message": format!("parse error: {err}") }
-            }),
+            Err(err) => error_response(
+                Value::Null,
+                RpcError::parse_error(format!("parse error: {err}")),
+            ),
             Ok(value) => {
                 let id = value.get("id").cloned().unwrap_or(Value::Null);
-                match serde_json::from_value::<Request>(value) {
-                    Err(err) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": {
-                            "code": -32602,
-                            "message": format!("invalid request: {err}")
-                        }
-                    }),
+                match parse_request(value) {
+                    Err(err) => error_response(id, err),
                     Ok(request) => {
                         let shared_for_task = shared.clone();
                         let result = tokio::task::spawn_blocking(move || {
@@ -332,15 +398,7 @@ async fn handle_connection(
                         });
                         match result {
                             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                            Err(err) => json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "error": {
-                                    "code": err.code,
-                                    "message": err.message,
-                                    "data": { "kind": err.kind }
-                                }
-                            }),
+                            Err(err) => error_response(id, err),
                         }
                     }
                 }
@@ -434,6 +492,7 @@ fn dispatch(
     }
     let session_running = lock(&shared.session).status == "running";
     match request {
+        Request::Unknown => Err(RpcError::method_not_found("method not found")),
         Request::Version {} => Ok(serde_json::to_value(version::information())?),
         Request::DaemonStatus {} => Ok(json!({
             "pid": std::process::id(),

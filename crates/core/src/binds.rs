@@ -138,6 +138,12 @@ pub fn set(
             let value = value.ok_or_else(|| Error::Invalid("missing value".to_string()))?;
             let commands: BindCommands = serde_json::from_value(value)
                 .map_err(|err| Error::Invalid(format!("invalid custom bind value: {err}")))?;
+            if matches!(commands, BindCommands::Other(_)) {
+                return Err(Error::Invalid(
+                    "invalid custom bind value: expected a command string or an array of strings"
+                        .to_string(),
+                ));
+            }
             profile.binds.custom.insert(key.to_string(), commands);
         }
         other => return Err(Error::Invalid(format!("unknown bind kind {other:?}"))),

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::audio::AudioStatus;
@@ -9,6 +9,21 @@ use crate::deps::DependencyReport;
 use crate::monitors::Layouts;
 use crate::programs::ProgramPlan;
 pub use crate::version::VersionInfo;
+
+/// Optional request parameters are best-effort: a value of the wrong type is
+/// treated as absent, matching the old daemon. Required parameters still fail
+/// the typed deserialization and become `invalid params`.
+fn lenient_option<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(value).ok())
+}
 
 /// One JSON-RPC request from a client to the per-profile daemon.
 ///
@@ -32,7 +47,7 @@ pub enum Request {
     #[serde(rename = "profiles.create")]
     ProfilesCreate {
         name: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         base: Option<String>,
     },
     #[serde(rename = "profiles.duplicate")]
@@ -43,29 +58,29 @@ pub enum Request {
     ProfilesDefault { name: String },
     #[serde(rename = "config.validate")]
     ConfigValidate {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         name: Option<String>,
     },
     #[serde(rename = "config.validateValue")]
     ConfigValidateValue { value: Value },
     #[serde(rename = "config.get")]
     ConfigGet {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         name: Option<String>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         path: Option<String>,
     },
     #[serde(rename = "config.set")]
     ConfigSet {
         path: String,
         value: Value,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         name: Option<String>,
     },
     #[serde(rename = "config.replace")]
     ConfigReplace {
         value: Value,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         name: Option<String>,
     },
     #[serde(rename = "instances.list")]
@@ -74,9 +89,9 @@ pub enum Request {
     DepsCheck {},
     #[serde(rename = "session.start")]
     SessionStart {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         start_tools: Option<bool>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         close_prism: Option<bool>,
     },
     #[serde(rename = "session.stop")]
@@ -91,18 +106,18 @@ pub enum Request {
     BindsSet {
         kind: String,
         key: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         value: Option<Value>,
     },
     #[serde(rename = "binds.remove")]
     BindsRemove {
         kind: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         key: Option<String>,
     },
     #[serde(rename = "binds.toggle")]
     BindsToggle {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         enabled: Option<bool>,
     },
     #[serde(rename = "binds.custom")]
@@ -112,7 +127,7 @@ pub enum Request {
     #[serde(rename = "mode.set")]
     ModeSet {
         mode: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         force: Option<bool>,
     },
     #[serde(rename = "mode.apply")]
@@ -131,7 +146,7 @@ pub enum Request {
     MonitorsGet {},
     #[serde(rename = "monitors.set")]
     MonitorsSet {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         config: Option<Value>,
     },
     #[serde(rename = "monitors.apply")]
@@ -141,9 +156,9 @@ pub enum Request {
     #[serde(rename = "programs.preview")]
     ProgramsPreview {
         command: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         name: Option<String>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         remember_pid: Option<bool>,
     },
     #[serde(rename = "repositories.add")]
@@ -152,7 +167,7 @@ pub enum Request {
     RepositoriesUpdate {
         name: String,
         repository: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         new_name: Option<String>,
     },
     #[serde(rename = "repositories.remove")]
@@ -162,36 +177,40 @@ pub enum Request {
     #[serde(rename = "jars.run")]
     JarsRun {
         name: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         args: Option<Vec<String>>,
     },
     #[serde(rename = "audio.status")]
     AudioStatus {},
     #[serde(rename = "audio.enable")]
     AudioEnable {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         target: Option<String>,
     },
     #[serde(rename = "audio.disable")]
     AudioDisable {},
     #[serde(rename = "wrapper.configure")]
     WrapperConfigure {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         close_if_running: Option<bool>,
     },
     #[serde(rename = "worlds.delete")]
     WorldsDelete {
         regex: String,
         keep: u32,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         minecraft_root: Option<String>,
     },
     #[serde(rename = "log.tail")]
     LogTail {
         file: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_option")]
         lines: Option<u32>,
     },
+    /// Wire-only marker for an unknown `method` tag. It is never dispatched:
+    /// the transport turns it into JSON-RPC `-32601` before calling `dispatch`.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -238,6 +257,12 @@ pub struct LiveState {
     pub screen: Option<String>,
     #[serde(default)]
     pub pause: Option<bool>,
+    #[serde(default)]
+    pub legacy: Option<String>,
+    #[serde(default)]
+    pub wall_lock_active: bool,
+    #[serde(default)]
+    pub modified_ms: Option<u64>,
 }
 
 impl LiveState {
@@ -700,3 +725,44 @@ pub type VersionReport = VersionInfo;
 pub type DependencyCheckReport = DependencyReport;
 pub type AudioStatusReport = AudioStatus;
 pub type ProgramsPreviewReport = ProgramPlan;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_params_of_wrong_type_are_ignored() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "method": "binds.toggle",
+            "params": { "enabled": "yes" }
+        }))
+        .expect("request with lenient optional param");
+        match request {
+            Request::BindsToggle { enabled } => assert_eq!(enabled, None),
+            other => panic!("unexpected request: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_method_tag_selects_the_marker() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "method": "does.not.exist"
+        }))
+        .expect("unknown tag is captured");
+        assert!(matches!(request, Request::Unknown));
+    }
+
+    #[test]
+    fn live_state_serialises_legacy_fields() {
+        let value = serde_json::to_value(LiveState {
+            legacy: Some("wall\n".to_string()),
+            wall_lock_active: true,
+            modified_ms: Some(42),
+            ..LiveState::default()
+        })
+        .expect("live state json");
+        assert_eq!(value["legacy"], "wall\n");
+        assert_eq!(value["wallLockActive"], true);
+        assert_eq!(value["modifiedMs"], 42);
+    }
+}

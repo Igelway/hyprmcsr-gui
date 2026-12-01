@@ -35,6 +35,7 @@ pub struct ObserverEvent {
     pub actions: Vec<Action>,
     pub raw: String,
     pub modified_ms: Option<u128>,
+    pub wall_lock_active: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -261,6 +262,7 @@ impl Engine {
         };
 
         let modified_ms = state::modified_millis(source.path());
+        let wall_lock = wall_lock_from_env();
         let (actions, event) = if source.is_hermes() {
             let parsed = match HermesSnapshot::parse(&raw) {
                 Ok(parsed) => parsed,
@@ -283,6 +285,7 @@ impl Engine {
                 actions: actions.clone(),
                 raw: raw.clone(),
                 modified_ms,
+                wall_lock_active: parsed.is_wall() && is_fresh(modified_ms, now, wall_lock),
             };
             (actions, event)
         } else {
@@ -301,6 +304,7 @@ impl Engine {
                 actions: actions.clone(),
                 raw: raw.clone(),
                 modified_ms,
+                wall_lock_active: trimmed.trim() == "wall" && is_fresh(modified_ms, now, wall_lock),
             };
             (actions, event)
         };
@@ -385,6 +389,20 @@ impl Engine {
             observing: self.observing,
             source_path: self.source.as_ref().map(|s| s.path().display().to_string()),
         })
+    }
+}
+
+fn is_fresh(modified_ms: Option<u128>, now: SystemTime, lock: Duration) -> bool {
+    let Some(now_ms) = now
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis())
+    else {
+        return false;
+    };
+    match modified_ms.and_then(|modified_ms| now_ms.checked_sub(modified_ms)) {
+        Some(age) => age < lock.as_millis(),
+        None => false,
     }
 }
 

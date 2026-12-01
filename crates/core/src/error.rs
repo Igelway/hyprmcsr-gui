@@ -103,14 +103,15 @@ impl Error {
             Error::Session(_) => "Session",
             Error::Daemon(_) => "Daemon",
             Error::Command(_) => "Command",
-            Error::Invalid(_) => "Invalid",
+            Error::Invalid(_) => "invalid_params",
             Error::Io(_) => "Io",
         }
     }
 
     pub fn rpc_code(&self) -> i32 {
         match self {
-            Error::InvalidProfileName(_) | Error::Invalid(_) => -32001,
+            Error::InvalidProfileName(_) => -32001,
+            Error::Invalid(_) => -32602,
             Error::MissingHome(_)
             | Error::Read { .. }
             | Error::Write { .. }

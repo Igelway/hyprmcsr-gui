@@ -49,5 +49,10 @@ fn live_state(live: &crate::observer::LiveStatus) -> LiveState {
         world: live.world.clone(),
         screen: live.screen.clone(),
         pause: live.pause,
+        legacy: live.legacy.clone(),
+        wall_lock_active: live.wall_lock_active,
+        modified_ms: live
+            .modified_ms
+            .map(|value| value.min(u64::MAX as u128) as u64),
     }
 }
