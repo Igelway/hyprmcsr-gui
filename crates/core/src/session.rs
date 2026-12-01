@@ -156,6 +156,7 @@ pub fn start(
                 &argv_program(&ctx),
                 &extra_args,
                 &env,
+                None,
                 Some(&log_dir.join("prismlauncher.log")),
                 true,
             ) {

@@ -1188,9 +1188,15 @@ fn dispatch(
                 &shared.paths,
                 &lock(&shared.engine).store.snapshot().unwrap_or_default(),
             );
-            let spawned: SpawnedProgram =
-                hyprmcsr_core::commands::spawn_detached("java", &child_args, &env, None, true)
-                    .map_err(RpcError::from)?;
+            let spawned: SpawnedProgram = hyprmcsr_core::commands::spawn_detached(
+                "java",
+                &child_args,
+                &env,
+                Some(&workdir),
+                None,
+                true,
+            )
+            .map_err(RpcError::from)?;
             Ok(json!({ "pid": spawned.pid, "jar": jar.display().to_string() }))
         }
         "audio.status" => {

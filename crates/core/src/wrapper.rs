@@ -72,6 +72,7 @@ pub fn instance_wrapper(paths: &Paths, store: &StateStore, args: &[String]) -> R
         &exe,
         &["__wrapper-monitor".to_string()],
         &env,
+        None,
         Some(&log),
         true,
     ) {

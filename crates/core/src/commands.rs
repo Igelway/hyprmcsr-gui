@@ -284,12 +284,16 @@ pub fn spawn_detached(
     program: &str,
     args: &[String],
     env: &ChildEnv,
+    cwd: Option<&Path>,
     log: Option<&Path>,
     detached: bool,
 ) -> Result<SpawnedProgram> {
     let mut command = ProcessCommand::new(program);
     command.args(args);
     apply_env(&mut command, env);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
     command.stdin(Stdio::null());
     if detached {
         detach(&mut command);
