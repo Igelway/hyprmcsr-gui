@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::config::{validate_monitors, MonitorLayout, Monitors, Profile};
+use crate::config::{self, validate_monitors, MonitorLayout, Monitors, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::{Hyprland, Monitor};
+use crate::observer::Engine;
+use crate::protocol::{MonitorData, MonitorInfo, MonitorsSetReport};
+use crate::session;
 use crate::state::StateStore;
 
 /// Session-scoped file that remembers where the secondary monitor was before
@@ -319,6 +323,76 @@ pub fn apply_restore_with(
         &mut report,
     )?;
     Ok(report)
+}
+
+pub fn get(engine: &Engine) -> Result<MonitorData> {
+    let profile = engine.profile();
+    let config_value = profile
+        .monitors
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|err| Error::Monitor(err.to_string()))?;
+    let (monitors, error) = match engine.hypr.monitors() {
+        Ok(monitors) => (
+            monitors
+                .into_iter()
+                .map(|monitor| MonitorInfo {
+                    mode: monitor_mode(&monitor),
+                    id: monitor.id,
+                    name: monitor.name,
+                    x: monitor.x,
+                    y: monitor.y,
+                    width: monitor.width,
+                    height: monitor.height,
+                    scale: monitor.scale,
+                    refresh_rate: monitor.refresh_rate,
+                    disabled: monitor.disabled,
+                    focused: monitor.focused,
+                    available_modes: monitor.available_modes,
+                })
+                .collect(),
+            None,
+        ),
+        Err(err) => (Vec::new(), Some(err.to_string())),
+    };
+    let saved = saved_secondary(&engine.store)?;
+    let layouts = effective_layouts(&engine.hypr, &engine.store, profile).ok();
+    Ok(MonitorData {
+        config: config_value,
+        defaults: serde_json::to_value(Monitors::defaults()).unwrap_or(Value::Null),
+        enabled: profile
+            .monitors
+            .as_ref()
+            .is_some_and(|value| value.enabled()),
+        monitors,
+        layouts,
+        saved: saved.unwrap_or(Value::Null),
+        error,
+    })
+}
+
+pub fn set(
+    engine: &mut Engine,
+    session_running: bool,
+    value: Option<Value>,
+) -> Result<MonitorsSetReport> {
+    session::ensure_idle(session_running, "edit monitors")?;
+    let monitors: Option<Monitors> = match value {
+        Some(value) if !value.is_null() => Some(
+            serde_json::from_value(value)
+                .map_err(|err| Error::Invalid(format!("invalid monitors config: {err}")))?,
+        ),
+        _ => None,
+    };
+    let mut profile = engine.profile().clone();
+    profile.monitors = monitors;
+    config::validate_profile(&profile)?;
+    config::save_profile(&engine.paths, &profile)?;
+    engine.set_profile(profile);
+    Ok(MonitorsSetReport {
+        config: engine.profile().monitors.clone(),
+    })
 }
 
 fn read_secondary(store: &StateStore) -> Result<Option<SecondaryRestore>> {

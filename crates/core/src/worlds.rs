@@ -1,10 +1,13 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 
+use crate::config::Profile;
 use crate::error::{Error, Result};
+use crate::paths::Paths;
+use crate::state::{self, StateStore};
 
 #[derive(Debug, Clone)]
 pub struct WorldEntry {
@@ -76,6 +79,42 @@ pub fn delete_old_worlds(minecraft_root: &Path, pattern: &str, keep: usize) -> R
         deleted.push(world.name);
     }
     Ok(deleted)
+}
+
+/// Resolves the Minecraft root the same way the daemon does: an explicit
+/// override wins, then the state file, then the first resolved instance.
+pub fn resolve_root(
+    paths: &Paths,
+    profile: &Profile,
+    store: &StateStore,
+    minecraft_root: Option<&str>,
+) -> Result<PathBuf> {
+    if let Some(root) = minecraft_root {
+        return Ok(PathBuf::from(root));
+    }
+    if let Some(root) = store
+        .read(state::MINECRAFT_ROOT)?
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(PathBuf::from(root));
+    }
+    let ids = crate::prism::resolve_instance_ids(paths, profile)?;
+    let ctx = crate::prism::PrismContext::resolve(profile, &paths.env);
+    ids.first().map(|id| ctx.minecraft_root(id)).ok_or_else(|| {
+        Error::WorldCleanup("minecraft_root is not set; start a session first".to_string())
+    })
+}
+
+pub fn delete(
+    paths: &Paths,
+    profile: &Profile,
+    store: &StateStore,
+    pattern: &str,
+    keep: usize,
+    minecraft_root: Option<&str>,
+) -> Result<Vec<String>> {
+    let root = resolve_root(paths, profile, store, minecraft_root)?;
+    delete_old_worlds(&root, pattern, keep)
 }
 
 #[cfg(test)]

@@ -388,13 +388,13 @@ pub struct ValidateReport {
 pub struct BindRefresh {
     #[serde(default)]
     pub refreshed: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied: Option<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<String>>,
 }
 
@@ -403,7 +403,7 @@ pub struct BindRefresh {
 pub struct ConfigValue {
     #[serde(default)]
     pub value: Value,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<BindRefresh>,
 }
 
@@ -510,7 +510,7 @@ pub struct Binds {
     pub mode_switch: BTreeMap<String, String>,
     #[serde(default)]
     pub custom: Value,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<BindRefresh>,
 }
 

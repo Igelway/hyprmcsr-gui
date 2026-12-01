@@ -1,11 +1,15 @@
 use std::time::SystemTime;
 
-use tracing::info;
+use serde_json::Value;
+use tracing::{debug, info};
 
 use crate::commands::{run_commands, ChildEnv, RunMode};
-use crate::config::Profile;
-use crate::error::Result;
+use crate::config::{self, BindCommands, Profile};
+use crate::error::{Error, Result};
 use crate::hyprland::Hyprland;
+use crate::observer::Engine;
+use crate::protocol::{BindRefresh, Binds as BindsReport};
+use crate::session;
 use crate::state::StateStore;
 use crate::state_machine::{binds_allowed_reason, read_live, wall_lock_from_env};
 
@@ -94,6 +98,136 @@ pub fn unbind_all(hypr: &Hyprland, profile: &Profile) -> Result<BindReport> {
     Ok(report)
 }
 
+pub fn summary(profile: &Profile) -> BindsReport {
+    BindsReport {
+        toggle_binds: profile.binds.toggle_binds.clone(),
+        mode_switch: profile.binds.mode_switch.clone(),
+        custom: serde_json::to_value(&profile.binds.custom).unwrap_or(Value::Null),
+        refresh: None,
+    }
+}
+
+pub fn set(
+    engine: &mut Engine,
+    session_running: bool,
+    installed_binds: &mut Vec<String>,
+    kind: &str,
+    key: &str,
+    value: Option<Value>,
+) -> Result<BindsReport> {
+    session::ensure_idle(session_running, "edit binds")?;
+    let mut profile = engine.profile().clone();
+    match kind {
+        "toggle" => {
+            config::validate_bind_spec(key)?;
+            profile.binds.toggle_binds = Some(key.to_string());
+        }
+        "mode" => {
+            let value = value
+                .as_ref()
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Invalid("missing value".to_string()))?;
+            config::validate_bind_spec(value)?;
+            profile
+                .binds
+                .mode_switch
+                .insert(key.to_string(), value.to_string());
+        }
+        "custom" => {
+            config::validate_bind_spec(key)?;
+            let value = value.ok_or_else(|| Error::Invalid("missing value".to_string()))?;
+            let commands: BindCommands = serde_json::from_value(value)
+                .map_err(|err| Error::Invalid(format!("invalid custom bind value: {err}")))?;
+            profile.binds.custom.insert(key.to_string(), commands);
+        }
+        other => return Err(Error::Invalid(format!("unknown bind kind {other:?}"))),
+    }
+    config::validate_profile(&profile)?;
+    config::save_profile(&engine.paths, &profile)?;
+    engine.set_profile(profile);
+    let refresh = refresh(engine, session_running, installed_binds);
+    let mut report = summary(engine.profile());
+    report.refresh = Some(refresh);
+    Ok(report)
+}
+
+pub fn remove(
+    engine: &mut Engine,
+    session_running: bool,
+    installed_binds: &mut Vec<String>,
+    kind: &str,
+    key: Option<&str>,
+) -> Result<BindsReport> {
+    session::ensure_idle(session_running, "edit binds")?;
+    let key = key.unwrap_or_default();
+    let mut profile = engine.profile().clone();
+    match kind {
+        "toggle" => profile.binds.toggle_binds = None,
+        "mode" => {
+            profile.binds.mode_switch.remove(key);
+        }
+        "custom" => {
+            profile.binds.custom.remove(key);
+        }
+        other => return Err(Error::Invalid(format!("unknown bind kind {other:?}"))),
+    }
+    config::validate_profile(&profile)?;
+    config::save_profile(&engine.paths, &profile)?;
+    engine.set_profile(profile);
+    let refresh = refresh(engine, session_running, installed_binds);
+    let mut report = summary(engine.profile());
+    report.refresh = Some(refresh);
+    Ok(report)
+}
+
+/// Re-applies the binds of the cached profile when a session is running.
+/// Without a running session this is a no-op report, because the bindings are
+/// installed by the next session start.
+pub fn refresh_installed(
+    engine: &Engine,
+    session_running: bool,
+    installed_binds: &mut Vec<String>,
+) -> Result<BindRefresh> {
+    if !session_running {
+        return Ok(BindRefresh {
+            refreshed: false,
+            reason: Some("no running session".to_string()),
+            ..BindRefresh::default()
+        });
+    }
+    let profile = engine.profile();
+    let binary = session::binary_path();
+    let old = std::mem::take(installed_binds);
+    for key in old {
+        if let Err(err) = engine.hypr.unbind(&key) {
+            debug!(%err, key, "could not remove old bind");
+        }
+    }
+    let report = install_binds(&engine.hypr, profile, &binary, &engine.paths.profile)?;
+    *installed_binds = planned_binds(profile, &binary, &engine.paths.profile)
+        .into_iter()
+        .map(|plan| plan.key)
+        .collect();
+    Ok(BindRefresh {
+        refreshed: true,
+        applied: Some(report.applied),
+        errors: Some(report.errors),
+        ..BindRefresh::default()
+    })
+}
+
+fn refresh(
+    engine: &Engine,
+    session_running: bool,
+    installed_binds: &mut Vec<String>,
+) -> BindRefresh {
+    refresh_installed(engine, session_running, installed_binds).unwrap_or_else(|err| BindRefresh {
+        refreshed: false,
+        error: Some(err.to_string()),
+        ..BindRefresh::default()
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct ToggleOutcome {
     pub enabled: bool,
@@ -178,7 +312,37 @@ fn shell_single_quote(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::config::{BindCommands, Binds, ModeSwitch};
+    use crate::hyprland::{HyprctlRunner, IpcMode};
+    use crate::paths::{Env, Paths};
     use std::collections::BTreeMap;
+
+    struct Noop;
+
+    impl HyprctlRunner for Noop {
+        fn run(&self, _args: &[String]) -> Result<String> {
+            Ok("[]".to_string())
+        }
+    }
+
+    fn engine(dir: &std::path::Path) -> Engine {
+        let env = Env {
+            config_home: Some(dir.join("cfg")),
+            home: Some(dir.join("home")),
+            runtime_dir: Some(dir.join("run")),
+            cache_home: Some(dir.join("cache")),
+            data_home: Some(dir.join("data")),
+            uid: 1000,
+            profile: Some("default".into()),
+        };
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let paths = Paths::discover(None, env).unwrap();
+        config::save_profile(&paths, &Profile::template()).unwrap();
+        Engine::new(
+            paths,
+            Profile::template(),
+            Hyprland::with_runner(IpcMode::Legacy, Box::new(Noop)),
+        )
+    }
 
     fn profile() -> Profile {
         Profile {
@@ -226,5 +390,40 @@ mod tests {
         let profile = profile();
         assert_eq!(profile.binds.custom[",F1"].commands(), vec!["echo one"]);
         assert_eq!(profile.binds.custom[",F2"].commands(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn set_and_remove_binds_update_profile_and_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = engine(dir.path());
+        let mut installed_binds = Vec::new();
+
+        let report = set(
+            &mut engine,
+            false,
+            &mut installed_binds,
+            "toggle",
+            ",HOME",
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.toggle_binds.as_deref(), Some(",HOME"));
+        assert_eq!(report.refresh.map(|refresh| refresh.refreshed), Some(false));
+        let saved = config::load_profile(&engine.paths).unwrap();
+        assert_eq!(saved.binds.toggle_binds.as_deref(), Some(",HOME"));
+
+        let report = set(
+            &mut engine,
+            false,
+            &mut installed_binds,
+            "custom",
+            ",F1",
+            Some(serde_json::json!("echo one")),
+        )
+        .unwrap();
+        assert_eq!(report.custom[",F1"], serde_json::json!("echo one"));
+
+        let report = remove(&mut engine, false, &mut installed_binds, "toggle", None).unwrap();
+        assert!(report.toggle_binds.is_none());
     }
 }

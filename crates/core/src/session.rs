@@ -9,6 +9,7 @@ use crate::config::{self, LauncherBackend, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::Hyprland;
 use crate::mcsrlauncher;
+use crate::observer::Engine;
 use crate::paths::Paths;
 use crate::prism::{self, PrismContext};
 use crate::state::{self, StateStore};
@@ -424,6 +425,80 @@ pub fn cache_monitor_centers(hypr: &Hyprland, store: &StateStore) -> Result<()> 
 
 pub fn load_profile_for_session(paths: &Paths) -> Result<Profile> {
     config::load_profile(paths)
+}
+
+pub fn ensure_idle(session_running: bool, action: &str) -> Result<()> {
+    if session_running {
+        return Err(Error::Config(format!(
+            "cannot {action} while a session is running; stop the session first"
+        )));
+    }
+    Ok(())
+}
+
+/// The daemon-facing session start: reloads the cached profile, applies the
+/// session, remembers the installed binds and updates the observer state.
+pub fn start_session(
+    engine: &mut Engine,
+    session_running: bool,
+    installed_binds: &mut Vec<String>,
+    options: &StartOptions,
+) -> Result<SessionReport> {
+    if session_running {
+        return Err(Error::Session("a session is already running".to_string()));
+    }
+    engine.reload_profile()?;
+    let profile = engine.profile().clone();
+    let report = start(
+        &engine.paths,
+        &profile,
+        &engine.hypr,
+        &engine.store,
+        options,
+    )?;
+    let binary = binary_path();
+    *installed_binds = binds::planned_binds(&profile, &binary, &engine.paths.profile)
+        .into_iter()
+        .map(|plan| plan.key)
+        .collect();
+    engine.set_observing(report.observe_state);
+    if report.observe_state {
+        let _ = write_observer_pid(&engine.store, std::process::id());
+    } else {
+        let _ = engine.store.remove(state::OBSERVE_STATE_PID);
+    }
+    Ok(report)
+}
+
+pub fn stop_session(
+    engine: &mut Engine,
+    installed_binds: &mut Vec<String>,
+) -> Result<DestroyReport> {
+    engine.reload_profile()?;
+    let profile = engine.profile().clone();
+    engine.set_observing(false);
+    let report = destroy(
+        &engine.paths,
+        &profile,
+        &engine.hypr,
+        &engine.store,
+        Some(std::process::id()),
+    )?;
+    installed_binds.clear();
+    Ok(report)
+}
+
+pub fn start_observer(engine: &mut Engine) -> Result<()> {
+    engine.reload_profile()?;
+    engine.set_observing(true);
+    let _ = write_observer_pid(&engine.store, std::process::id());
+    Ok(())
+}
+
+pub fn stop_observer(engine: &mut Engine) -> Result<()> {
+    engine.set_observing(false);
+    let _ = engine.store.remove(state::OBSERVE_STATE_PID);
+    Ok(())
 }
 
 #[cfg(test)]

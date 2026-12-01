@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::paths::{validate_profile_name, Paths};
+use crate::protocol::ValidateReport;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -887,6 +888,49 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+pub fn validate_file(paths: &Paths, name: Option<&str>) -> ValidateReport {
+    let file = match name {
+        Some(name) => match paths.profile_file_for(name) {
+            Ok(file) => file,
+            Err(err) => return invalid(err.to_string()),
+        },
+        None => paths.profile_file.clone(),
+    };
+    match load_profile_file(&file) {
+        Ok(profile) => match validate_profile(&profile) {
+            Ok(warnings) => ValidateReport {
+                valid: true,
+                warnings,
+                errors: Vec::new(),
+            },
+            Err(err) => invalid(err.to_string()),
+        },
+        Err(err) => invalid(err.to_string()),
+    }
+}
+
+pub fn validate_value(value: &Value) -> ValidateReport {
+    match serde_json::from_value::<Profile>(value.clone()) {
+        Ok(profile) => match validate_profile(&profile) {
+            Ok(warnings) => ValidateReport {
+                valid: true,
+                warnings,
+                errors: Vec::new(),
+            },
+            Err(err) => invalid(err.to_string()),
+        },
+        Err(err) => invalid(format!("invalid profile: {err}")),
+    }
+}
+
+fn invalid(message: String) -> ValidateReport {
+    ValidateReport {
+        valid: false,
+        warnings: Vec::new(),
+        errors: vec![message],
+    }
 }
 
 pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {

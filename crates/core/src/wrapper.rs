@@ -9,10 +9,15 @@ use tracing::{info, warn};
 
 use crate::audio;
 use crate::commands::{self, spawn_detached, ChildEnv, RunMode};
-use crate::config::Profile;
+use crate::config::{LauncherBackend, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::{Client, Hyprland};
+use crate::mcsrlauncher;
+use crate::observer::Engine;
 use crate::paths::Paths;
+use crate::prism::PrismContext;
+use crate::protocol::WrapperReport;
+use crate::session;
 use crate::state::StateStore;
 
 #[derive(Debug, Clone, Default)]
@@ -286,6 +291,36 @@ pub fn java_pids() -> BTreeSet<u32> {
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
         .collect()
+}
+
+pub fn configure(engine: &mut Engine, close_if_running: bool) -> Result<WrapperReport> {
+    engine.reload_profile()?;
+    let profile = engine.profile().clone();
+    let binary = session::binary_path();
+    match profile.minecraft.launcher() {
+        LauncherBackend::Mcsr => {
+            let outcome = mcsrlauncher::configure_wrapper(&engine.paths, &profile, &binary)?;
+            Ok(WrapperReport {
+                updated: serde_json::json!(outcome.updated),
+                warning: outcome.warning,
+            })
+        }
+        LauncherBackend::Prism => {
+            let ctx = PrismContext::resolve(&profile, &engine.paths.env);
+            let updated = crate::prism::configure_wrapper(
+                &engine.paths,
+                &profile,
+                &ctx,
+                &engine.hypr,
+                &binary,
+                close_if_running,
+            )?;
+            Ok(WrapperReport {
+                updated: serde_json::json!(updated),
+                warning: None,
+            })
+        }
+    }
 }
 
 #[cfg(test)]

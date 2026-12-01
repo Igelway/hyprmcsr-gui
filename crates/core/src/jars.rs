@@ -8,9 +8,12 @@ use fs2::FileExt;
 use serde::Deserialize;
 use tracing::{info, warn};
 
+use crate::commands::{spawn_detached, ChildEnv};
 use crate::config::{self, Profile, Repositories};
 use crate::error::{Error, Result};
 use crate::paths::{expand_tilde, Paths};
+use crate::protocol::{JarsInfo, JarsRunReport};
+use crate::state::StateStore;
 
 const EXAMPLE_REPOSITORIES: &str = r#"{
   "jar": {
@@ -410,6 +413,47 @@ pub fn run_jar(paths: &Paths, profile: &Profile, name: &str, args: &[String]) ->
         }
         Err(err) => Err(Error::Jar(format!("cannot run {}: {err}", jar.display()))),
     }
+}
+
+pub fn list(paths: &Paths, profile: &Profile) -> Result<JarsInfo> {
+    let repos = ensure_repositories(paths)?;
+    let dir = jars_dir(paths, profile)?;
+    let installed = fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| entry.file_name().to_str().map(ToOwned::to_owned))
+                .filter(|name| name.ends_with(".jar"))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(JarsInfo {
+        repositories: repos.jar,
+        installed,
+    })
+}
+
+pub fn run_detached(
+    paths: &Paths,
+    profile: &Profile,
+    store: &StateStore,
+    name: &str,
+    args: &[String],
+) -> Result<JarsRunReport> {
+    let (jar, _key) = ensure_jar(paths, profile, name)?;
+    let workdir = workdir(paths);
+    fs::create_dir_all(&workdir).map_err(|source| Error::Write {
+        path: workdir.clone(),
+        source,
+    })?;
+    let mut child_args = vec!["-jar".to_string(), jar.display().to_string()];
+    child_args.extend(args.iter().cloned());
+    let env = ChildEnv::from_state(paths, &store.snapshot().unwrap_or_default());
+    let spawned = spawn_detached("java", &child_args, &env, Some(&workdir), None, true)?;
+    Ok(JarsRunReport {
+        pid: spawned.pid,
+        jar: jar.display().to_string(),
+    })
 }
 
 #[cfg(test)]
