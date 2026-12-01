@@ -39,17 +39,6 @@ fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
         .into()
 }
 
-fn tile<'a>(label: &str, value: String) -> Element<'a, Message> {
-    container(column![
-        t_muted(label.to_string()).size(11),
-        text(value).size(15)
-    ])
-    .padding(10)
-    .width(Fill)
-    .style(style::inset)
-    .into()
-}
-
 fn status_dot(color: iced::Color) -> Element<'static, Message> {
     container(text(""))
         .width(Length::Fixed(10.0))
@@ -144,11 +133,9 @@ pub fn main(app: &App) -> Element<'_, Message> {
     };
 
     let start = if running || app.busy {
-        button(text("Start session")).width(Fill)
-    } else {
         button(text("Start session"))
-            .on_press(Message::StartSession)
-            .width(Fill)
+    } else {
+        button(text("Start session")).on_press(Message::StartSession)
     };
     let start = if running {
         start.style(style::secondary_button)
@@ -157,11 +144,9 @@ pub fn main(app: &App) -> Element<'_, Message> {
     };
 
     let stop = if !running || app.busy {
-        button(text("Stop session")).width(Fill)
-    } else {
         button(text("Stop session"))
-            .on_press(Message::StopSession)
-            .width(Fill)
+    } else {
+        button(text("Stop session")).on_press(Message::StopSession)
     };
     let stop = if running {
         stop.style(style::primary_button)
@@ -192,45 +177,6 @@ pub fn main(app: &App) -> Element<'_, Message> {
     .padding(16)
     .width(Fill)
     .style(style::hero);
-
-    let status = app.status.as_ref();
-    let state = status
-        .map(|status| status.live_state.source_label().to_string())
-        .unwrap_or_else(|| "—".to_string());
-    let world = status
-        .and_then(|status| status.live_state.world.clone())
-        .unwrap_or_else(|| "—".to_string());
-    let screen = status
-        .and_then(|status| status.live_state.screen.clone())
-        .unwrap_or_else(|| "—".to_string());
-    let mode = status
-        .and_then(|status| status.mode.clone())
-        .unwrap_or_else(|| "—".to_string());
-    let binds = status
-        .map(|status| {
-            if status.binds_enabled {
-                "Active".to_string()
-            } else {
-                "Inactive".to_string()
-            }
-        })
-        .unwrap_or_else(|| "—".to_string());
-    let observer = status
-        .map(|status| {
-            if status.observer.observing {
-                "Running".to_string()
-            } else {
-                "Stopped".to_string()
-            }
-        })
-        .unwrap_or_else(|| "—".to_string());
-
-    let tiles = column![
-        row![tile("State", state), tile("World", world)].spacing(10),
-        row![tile("Screen", screen), tile("Mode", mode)].spacing(10),
-        row![tile("Binds", binds), tile("Observer", observer)].spacing(10),
-    ]
-    .spacing(10);
 
     let repositories = app
         .jars
@@ -280,7 +226,7 @@ pub fn main(app: &App) -> Element<'_, Message> {
         .spacing(10),
     );
 
-    let mut stack = column![header, profile_row, hero, tiles, quick_card].spacing(14);
+    let mut stack = column![header, profile_row, hero, quick_card].spacing(14);
 
     if !app.error.is_empty() {
         stack = stack.push(
@@ -307,7 +253,7 @@ pub fn main(app: &App) -> Element<'_, Message> {
         .size(11),
     );
 
-    container(scrollable(stack).height(Fill).width(Fill))
+    container(stack)
         .padding(20)
         .width(Fill)
         .height(Fill)
