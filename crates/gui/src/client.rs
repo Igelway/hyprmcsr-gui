@@ -28,6 +28,22 @@ pub fn call<T: DeserializeOwned>(profile: Option<&str>, request: Request) -> Res
         .map_err(|err| err.to_string())
 }
 
+/// Stops the per-profile daemon if it is currently running. Unlike `call` it
+/// never starts a daemon, so it is safe to use on GUI shutdown.
+pub fn stop_daemon(profile: Option<&str>) {
+    let mut env = Env::from_process();
+    if let Some(profile) = profile {
+        env.profile = Some(profile.to_string());
+    }
+    let Ok(paths) = Paths::discover(None, env) else {
+        return;
+    };
+    let socket = paths.socket_path();
+    if hyprmcsr_core::client::is_running(&socket) {
+        let _ = hyprmcsr_core::client::stop(&socket, Duration::from_secs(5));
+    }
+}
+
 /// Locates the `hyprmcsr` CLI that understands `__daemon`. The GUI binary
 /// itself is not a CLI, so it cannot use the current executable.
 pub fn find_cli_binary() -> Result<PathBuf, String> {
@@ -99,6 +115,8 @@ pub struct GuiSettings {
     pub profile: String,
     /// Ask Hyprland to keep the hyprmcsr windows floating instead of tiling.
     pub float_window: bool,
+    /// Stop the current profile's daemon when the main window is closed.
+    pub stop_daemon_on_exit: bool,
 }
 
 impl Default for GuiSettings {
@@ -106,6 +124,7 @@ impl Default for GuiSettings {
         Self {
             profile: "default".to_string(),
             float_window: false,
+            stop_daemon_on_exit: true,
         }
     }
 }

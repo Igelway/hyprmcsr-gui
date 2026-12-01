@@ -58,6 +58,7 @@ pub enum Message {
     StateLoaded(RpcResult),
     JarsLoaded(Result<JarsInfo, String>),
     SetFloatWindow(bool),
+    SetStopDaemonOnExit(bool),
 
     Main(main_screen::Message),
     Settings(settings::Message),
@@ -207,6 +208,9 @@ impl App {
             }
             Message::WindowClosed(id) => {
                 if Some(id) == self.main_id {
+                    if self.shared.gui.stop_daemon_on_exit {
+                        client::stop_daemon(Some(&self.shared.profile));
+                    }
                     return iced::exit();
                 }
                 if Some(id) == self.settings_id {
@@ -291,6 +295,16 @@ impl App {
                     "Hyprland: hyprmcsr windows are switched to floating.".to_string()
                 } else {
                     "Hyprland: hyprmcsr windows are switched to tiling.".to_string()
+                };
+                Task::none()
+            }
+            Message::SetStopDaemonOnExit(value) => {
+                self.shared.gui.stop_daemon_on_exit = value;
+                self.shared.gui.save();
+                self.shared.notice = if value {
+                    "The daemon will stop when this window is closed.".to_string()
+                } else {
+                    "The daemon keeps running after this window is closed.".to_string()
                 };
                 Task::none()
             }

@@ -25,6 +25,7 @@ pub struct Tab {
 #[derive(Debug, Clone)]
 pub enum Message {
     SetFloatWindow(bool),
+    SetStopDaemonOnExit(bool),
     AudioTarget(String),
     AudioEnable,
     AudioDisable,
@@ -137,6 +138,9 @@ impl Tab {
     ) -> Task<app::Message> {
         match message {
             Message::SetFloatWindow(value) => Task::done(app::Message::SetFloatWindow(value)),
+            Message::SetStopDaemonOnExit(value) => {
+                Task::done(app::Message::SetStopDaemonOnExit(value))
+            }
             Message::AudioTarget(value) => {
                 self.audio_target = value;
                 Task::none()
@@ -245,6 +249,22 @@ impl Tab {
                 toggler(shared.gui.float_window)
                     .label("Open hyprmcsr windows floating (not tiled)")
                     .on_toggle(Message::SetFloatWindow),
+            ]
+            .spacing(10),
+        );
+
+        let daemon_card = card(
+            column![
+                text("Daemon lifecycle").size(17),
+                t_muted(
+                    "Stop the per-profile daemon when this window is closed, so no background \
+                     process keeps running. If a session is active, closing the window ends it and \
+                     restores your Hyprland settings.",
+                )
+                .size(12),
+                toggler(shared.gui.stop_daemon_on_exit)
+                    .label("Stop daemon when the GUI closes")
+                    .on_toggle(Message::SetStopDaemonOnExit),
             ]
             .spacing(10),
         );
@@ -434,8 +454,15 @@ impl Tab {
             .spacing(8),
         );
 
-        column![float_card, audio_card, cleanup_card, deps_card, log_card]
-            .spacing(14)
-            .into()
+        column![
+            float_card,
+            daemon_card,
+            audio_card,
+            cleanup_card,
+            deps_card,
+            log_card
+        ]
+        .spacing(14)
+        .into()
     }
 }
