@@ -161,7 +161,7 @@ Machine-readable commands: `status --json`, `profiles --json`,
   names, mode math, sensitivity types, wall lock timing, world reset, loading
   transitions, Hyprland legacy/Lua golden commands, instance.cfg editing,
   JAR/repo lookup, world retention.
-- 4 integration tests with fake `HOME`/XDG and fake `hyprctl`, `prismlauncher`,
+- Integration tests with fake `HOME`/XDG and fake `hyprctl`, `prismlauncher`,
   `pactl`, `wpctl`, `java`, driving `hermes/state.json` and `wpstateout.txt`.
 
 Run from the package directory, not the repo root:

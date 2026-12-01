@@ -61,7 +61,7 @@ inspection of other profiles.
 | `mode.get` | `{}` | `{mode, available}` |
 | `mode.set` | `{mode, force?: false}` | `{previous, mode, changed, blocked}` |
 | `mode.apply` | `{mode}` | `{applied, previous, mode, changed}` (exact, no toggle) |
-| `state.get` | `{}` | `{liveState, raw, source, fileMtimeMs}` |
+| `state.get` | `{}` | `{liveState, raw, source}` |
 | `state.watch` | `{}` | `{subscribed: true}` → `event.state` |
 | `observer.start` / `observer.stop` | `{}` | `{observing}` |
 | `programs.preview` | `{name?, command, rememberPid?}` | `{name, onStart, onDestroy}` (Kanata PID pattern, no write) |
