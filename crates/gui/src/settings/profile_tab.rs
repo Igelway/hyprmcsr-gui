@@ -14,6 +14,19 @@ use hyprmcsr_core::config::{
 };
 use hyprmcsr_core::protocol::Request;
 
+/// Raw text values for the MCSR inputs. The core accessors trim and drop empty
+/// values for validation and launching; the editor must show exactly what the
+/// user typed, including leading or trailing spaces, or typing spaces is lost.
+fn mcsr_text_fields(mcsr: Option<&McsrLauncher>) -> (&str, &str) {
+    let Some(mcsr) = mcsr else {
+        return ("", "");
+    };
+    (
+        mcsr.base_dir.as_deref().unwrap_or_default(),
+        mcsr.launcher.as_deref().unwrap_or_default(),
+    )
+}
+
 fn mcsr_mut(profile: &mut Profile) -> &mut McsrLauncher {
     profile
         .minecraft
@@ -458,14 +471,7 @@ impl Tab {
 
                 if backend == "mcsr" {
                     let mcsr = profile.minecraft.mcsr_launcher.as_ref();
-                    let base = mcsr
-                        .and_then(|launcher| launcher.base_dir())
-                        .unwrap_or_default()
-                        .to_string();
-                    let launcher = mcsr
-                        .and_then(|launcher| launcher.launcher())
-                        .unwrap_or_default()
-                        .to_string();
+                    let (base, launcher_text) = mcsr_text_fields(mcsr);
                     let auto_launch = mcsr.map(|launcher| launcher.auto_launch()).unwrap_or(false);
                     let wrapper = mcsr
                         .map(|launcher| launcher.manage_wrapper())
@@ -474,7 +480,7 @@ impl Tab {
                         .push(
                             row![
                                 t_muted("Base folder"),
-                                text_input("Folder that contains launcher/", &base)
+                                text_input("Folder that contains launcher/", base)
                                     .on_input(Message::McsrBaseDir)
                                     .width(Length::Fixed(420.0)),
                             ]
@@ -484,7 +490,7 @@ impl Tab {
                         .push(
                             row![
                                 t_muted("Launcher JAR / command"),
-                                text_input("MCSRLauncher.jar or java -jar …", &launcher)
+                                text_input("MCSRLauncher.jar or java -jar …", launcher_text)
                                     .on_input(Message::McsrLauncherPath)
                                     .width(Length::Fixed(420.0)),
                             ]
@@ -591,5 +597,70 @@ impl Tab {
             );
         }
         stack.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mcsr_text_fields, Message, Tab};
+    use crate::app::Shared;
+    use crate::settings::Data;
+    use hyprmcsr_core::config::{McsrLauncher, Profile};
+
+    fn mcsr_with_raw_fields() -> McsrLauncher {
+        McsrLauncher {
+            base_dir: Some("  ~/mc sr  ".to_string()),
+            launcher: Some("java -jar foo.jar ".to_string()),
+            ..McsrLauncher::default()
+        }
+    }
+
+    #[test]
+    fn display_fields_keep_raw_whitespace() {
+        let mcsr = mcsr_with_raw_fields();
+        let (base, launcher) = mcsr_text_fields(Some(&mcsr));
+        assert_eq!(base, "  ~/mc sr  ");
+        assert_eq!(launcher, "java -jar foo.jar ");
+    }
+
+    #[test]
+    fn missing_launcher_displays_empty_fields() {
+        assert_eq!(mcsr_text_fields(None), ("", ""));
+    }
+
+    #[test]
+    fn core_accessors_still_trim() {
+        let mcsr = mcsr_with_raw_fields();
+        assert_eq!(mcsr.base_dir(), Some("~/mc sr"));
+        assert_eq!(mcsr.launcher(), Some("java -jar foo.jar"));
+    }
+
+    #[test]
+    fn editing_fields_stores_raw_input() {
+        let mut tab = Tab::default();
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::McsrBaseDir("  ~/mc sr  ".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::McsrLauncherPath("java -jar foo.jar ".to_string()),
+            &mut data,
+            &mut shared,
+        );
+
+        let mcsr = data
+            .config
+            .as_ref()
+            .and_then(|profile| profile.minecraft.mcsr_launcher.as_ref())
+            .expect("profile has an MCSR launcher after editing");
+        assert_eq!(mcsr.base_dir.as_deref(), Some("  ~/mc sr  "));
+        assert_eq!(mcsr.launcher.as_deref(), Some("java -jar foo.jar "));
     }
 }
