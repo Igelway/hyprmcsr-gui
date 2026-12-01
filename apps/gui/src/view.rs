@@ -232,7 +232,55 @@ pub fn main(app: &App) -> Element<'_, Message> {
     ]
     .spacing(10);
 
-    let mut stack = column![header, profile_row, hero, tiles].spacing(14);
+    let repositories = app
+        .jars
+        .as_ref()
+        .map(|jars| jars.repositories.clone())
+        .unwrap_or_default();
+    let mut quick = column![].spacing(6);
+    if repositories.is_empty() {
+        quick = quick.push(
+            t_muted(if app.jars.is_none() {
+                "Loading tools…"
+            } else {
+                "No run-jar programs. Add repositories in Tools & Repos."
+            })
+            .size(12),
+        );
+    }
+    for (name, slug) in &repositories {
+        let launch = button(text("Launch")).style(style::secondary_button);
+        let launch = if app.busy {
+            launch
+        } else {
+            launch.on_press(Message::RunJar(name.clone()))
+        };
+        quick = quick.push(
+            row![
+                column![text(name.clone()).size(14), t_muted(slug.clone()).size(11)].spacing(1),
+                horizontal_space(),
+                launch,
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
+    let quick_card = card(
+        column![
+            row![
+                text("Quick launch").size(16),
+                horizontal_space(),
+                t_muted("run-jar tools").size(11),
+            ]
+            .align_y(Alignment::Center),
+            t_muted("Start a tool from repositories.json without starting a full session.")
+                .size(12),
+            quick,
+        ]
+        .spacing(10),
+    );
+
+    let mut stack = column![header, profile_row, hero, tiles, quick_card].spacing(14);
 
     if !app.error.is_empty() {
         stack = stack.push(
@@ -253,13 +301,13 @@ pub fn main(app: &App) -> Element<'_, Message> {
 
     stack = stack.push(
         t_muted(
-            "Modes are switched with Hyprland hotkeys. This window only starts and stops \
-             the session; everything else lives in the separate Settings window.",
+            "Modes are switched with Hyprland hotkeys. This window starts and stops the \
+             session and launches tools; configuration lives in the separate Settings window.",
         )
         .size(11),
     );
 
-    container(stack)
+    container(scrollable(stack).height(Fill).width(Fill))
         .padding(20)
         .width(Fill)
         .height(Fill)

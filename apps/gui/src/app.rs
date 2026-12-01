@@ -263,6 +263,11 @@ pub enum Message {
         name: String,
         enabled: bool,
     },
+    RunJar(String),
+    RunJarDone {
+        name: String,
+        result: RpcResult,
+    },
 
     RepoName(String),
     RepoSlug(String),
@@ -594,10 +599,16 @@ impl App {
                 Message::StatusLoaded,
             ),
             rpc_task(
-                Some(default_profile),
+                Some(default_profile.clone()),
                 "state.get",
                 json!({}),
                 Message::StateLoaded,
+            ),
+            rpc_task(
+                Some(default_profile),
+                "jars.list",
+                json!({}),
+                Message::JarsLoaded,
             ),
         ]);
         (app, task)
@@ -1870,6 +1881,36 @@ impl App {
                 } else {
                     "run-jar program disabled."
                 })
+            }
+            Message::RunJar(name) => {
+                self.busy = true;
+                self.error.clear();
+                self.notice.clear();
+                let launch_name = name.clone();
+                rpc_task(
+                    Some(self.profile.clone()),
+                    "jars.run",
+                    json!({ "name": name }),
+                    move |result| Message::RunJarDone {
+                        name: launch_name.clone(),
+                        result,
+                    },
+                )
+            }
+            Message::RunJarDone { name, result } => {
+                self.busy = false;
+                match result {
+                    Ok(value) => {
+                        let pid = value.get("pid").and_then(Value::as_u64);
+                        self.notice = match pid {
+                            Some(pid) => format!("Started {name} (pid {pid})."),
+                            None => format!("Started {name}."),
+                        };
+                        self.error.clear();
+                        self.jars_task()
+                    }
+                    Err(err) => self.fail(format!("Launch {name} failed: {err}")),
+                }
             }
             Message::RepoName(value) => {
                 self.repo_form.name = value;
