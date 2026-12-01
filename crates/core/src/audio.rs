@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::atomic_write;
 use crate::error::{Error, Result};
@@ -51,7 +51,7 @@ pub const SPLIT_AUDIO_TEMPLATE: &str = r#"context.modules = [
 ]
 "#;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioStatus {
     pub enabled: bool,
     pub target: Option<String>,

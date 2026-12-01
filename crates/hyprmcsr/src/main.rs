@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use hyprmcsr_core::client;
@@ -15,6 +16,11 @@ use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::observer::{spawn_observer, Engine};
 use hyprmcsr_core::paths::{self, Env, Paths};
 use hyprmcsr_core::prism::{self, PrismContext};
+use hyprmcsr_core::protocol::{
+    Binds, BindsCustomReport, BindsToggleReport, ConfigValue, DaemonStatus, Instances,
+    ModeApplyReport, ModeGetReport, ModeSetReport, Profiles, Request, SessionStartReport,
+    SessionStatusReport, SessionStopReport, StateGetReport, Status, ValidateReport, WrapperReport,
+};
 use hyprmcsr_core::state::StateStore;
 use hyprmcsr_core::{audio, deps, jars, session, version, worlds, Error, Result};
 
@@ -370,13 +376,14 @@ fn serve_daemon() -> std::result::Result<i32, Box<dyn std::error::Error>> {
     Ok(0)
 }
 
-fn rpc(method: &str, params: Value) -> std::result::Result<Value, Box<dyn std::error::Error>> {
+fn rpc<T: DeserializeOwned>(
+    request: Request,
+) -> std::result::Result<T, Box<dyn std::error::Error>> {
     let paths = paths()?;
     client::ensure_daemon(&paths, Duration::from_secs(10))?;
-    Ok(client::call(
+    Ok(client::request(
         &paths.socket_path(),
-        method,
-        params,
+        &request,
         Duration::from_secs(60),
     )?)
 }
@@ -539,7 +546,10 @@ fn prompt_bool(question: &str, default: bool) -> bool {
 fn cmd_run() -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let paths = paths()?;
     let profile = config::load_profile(&paths)?;
-    let mut result = rpc("session.start", json!({ "startTools": true }))?;
+    let mut result: SessionStartReport = rpc(Request::SessionStart {
+        start_tools: Some(true),
+        close_prism: None,
+    })?;
     let _lease = if profile.auto_destroy_on_exit() {
         match client::acquire_lease(&paths.socket_path(), Duration::from_secs(10)) {
             Ok(lease) => Some(lease),
@@ -552,33 +562,22 @@ fn cmd_run() -> std::result::Result<i32, Box<dyn std::error::Error>> {
         None
     };
     let prism_warning = result
-        .get("warnings")
-        .and_then(Value::as_array)
-        .map(|warnings| {
-            warnings.iter().any(|warning| {
-                warning
-                    .as_str()
-                    .map(|text| text.contains("PrismLauncher is running"))
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("PrismLauncher is running"));
     if prism_warning
         && prompt_bool(
             "PrismLauncher is running. Close it and update the wrapper command?",
             true,
         )
     {
-        let configured = rpc("wrapper.configure", json!({ "closeIfRunning": true }))?;
-        result["wrapperUpdated"] = configured["updated"].clone();
-        if let Some(warnings) = result.get_mut("warnings").and_then(Value::as_array_mut) {
-            warnings.retain(|warning| {
-                !warning
-                    .as_str()
-                    .map(|text| text.contains("PrismLauncher is running"))
-                    .unwrap_or(false)
-            });
-        }
+        let configured: WrapperReport = rpc(Request::WrapperConfigure {
+            close_if_running: Some(true),
+        })?;
+        result.wrapper_updated = configured.updated.as_u64().unwrap_or(0) as usize;
+        result
+            .warnings
+            .retain(|warning| !warning.contains("PrismLauncher is running"));
     }
     print_session_start(&result);
     if !profile.auto_destroy_on_exit() {
@@ -614,27 +613,19 @@ fn cmd_run() -> std::result::Result<i32, Box<dyn std::error::Error>> {
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(100));
     }
-    let stop = rpc("session.stop", json!({}))?;
-    if let Some(warnings) = stop.get("warnings").and_then(Value::as_array) {
-        for warning in warnings {
-            if let Some(text) = warning.as_str() {
-                eprintln!("warning: {text}");
-            }
-        }
+    let stop: SessionStopReport = rpc(Request::SessionStop {})?;
+    for warning in stop.warnings {
+        eprintln!("warning: {warning}");
     }
     println!("Session stopped.");
     Ok(0)
 }
 
-fn print_session_start(result: &Value) {
-    if let Some(warnings) = result.get("warnings").and_then(Value::as_array) {
-        for warning in warnings {
-            if let Some(text) = warning.as_str() {
-                eprintln!("warning: {text}");
-            }
-        }
+fn print_session_start(result: &SessionStartReport) {
+    for warning in &result.warnings {
+        eprintln!("warning: {warning}");
     }
-    if let Some(id) = result.get("autolaunch").and_then(Value::as_str) {
+    if let Some(id) = &result.autolaunch {
         println!("Autolaunching instance {id}");
     }
     println!("Session running.");
@@ -643,13 +634,9 @@ fn print_session_start(result: &Value) {
 fn cmd_destroy() -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let paths = paths()?;
     if client::is_running(&paths.socket_path()) {
-        let result = rpc("session.stop", json!({}))?;
-        if let Some(warnings) = result.get("warnings").and_then(Value::as_array) {
-            for warning in warnings {
-                if let Some(text) = warning.as_str() {
-                    eprintln!("warning: {text}");
-                }
-            }
+        let result: SessionStopReport = rpc(Request::SessionStop {})?;
+        for warning in result.warnings {
+            eprintln!("warning: {warning}");
         }
         println!("Session destroyed.");
         return Ok(0);
@@ -774,27 +761,23 @@ fn cmd_update() -> std::result::Result<i32, Box<dyn std::error::Error>> {
 }
 
 fn cmd_status(json: bool) -> std::result::Result<i32, Box<dyn std::error::Error>> {
-    let status = rpc("status", json!({}))?;
+    let status: Status = rpc(Request::Status {})?;
     if json {
-        print_json(&status);
+        print_json(&serde_json::to_value(&status)?);
         return Ok(0);
     }
-    let live = &status["liveState"];
-    println!("profile:   {}", status["profile"].as_str().unwrap_or(""));
-    println!(
-        "session:   {}",
-        status["session"]["status"].as_str().unwrap_or("")
-    );
+    println!("profile:   {}", status.profile);
+    println!("session:   {}", status.session.status);
     println!(
         "state:     {} (world={}, screen={})",
-        live["source"].as_str().unwrap_or("none"),
-        live["world"].as_str().unwrap_or("none"),
-        live["screen"].as_str().unwrap_or("none")
+        status.live_state.source.as_deref().unwrap_or("none"),
+        status.live_state.world.as_deref().unwrap_or("none"),
+        status.live_state.screen.as_deref().unwrap_or("none")
     );
-    println!("mode:      {}", status["mode"].as_str().unwrap_or(""));
+    println!("mode:      {}", status.mode.as_deref().unwrap_or(""));
     println!(
         "binds:     {}",
-        if status["bindsEnabled"].as_bool().unwrap_or(false) {
+        if status.binds_enabled {
             "enabled"
         } else {
             "disabled"
@@ -802,94 +785,70 @@ fn cmd_status(json: bool) -> std::result::Result<i32, Box<dyn std::error::Error>
     );
     println!(
         "window:    {}",
-        status["window"]["address"].as_str().unwrap_or("none")
+        status.window.address.as_deref().unwrap_or("none")
     );
     println!(
         "minecraft: {}",
-        status["minecraftRoot"].as_str().unwrap_or("none")
+        status.minecraft_root.as_deref().unwrap_or("none")
     );
     println!(
         "observer:  {} ({})",
-        if status["observer"]["observing"].as_bool().unwrap_or(false) {
+        if status.observer.observing {
             "running"
         } else {
             "stopped"
         },
-        status["observer"]["source"].as_str().unwrap_or("no source")
+        status.observer.source.as_deref().unwrap_or("no source")
     );
     Ok(0)
 }
 
 fn cmd_profiles(json: bool) -> std::result::Result<i32, Box<dyn std::error::Error>> {
-    let result = rpc("profiles.list", json!({}))?;
+    let result: Profiles = rpc(Request::ProfilesList {})?;
     if json {
-        print_json(&result);
+        print_json(&serde_json::to_value(&result)?);
         return Ok(0);
     }
-    if let Some(profiles) = result.get("profiles").and_then(Value::as_array) {
-        for profile in profiles {
-            let name = profile["name"].as_str().unwrap_or("");
-            let current = if profile["isCurrent"].as_bool().unwrap_or(false) {
-                "*"
-            } else {
-                " "
-            };
-            let default = if profile["isDefault"].as_bool().unwrap_or(false) {
-                " (default)"
-            } else {
-                ""
-            };
-            let valid = if profile["valid"].as_bool().unwrap_or(false) {
-                ""
-            } else {
-                " [invalid]"
-            };
-            println!("{current} {name}{default}{valid}");
-        }
+    for profile in result.profiles {
+        let current = if profile.is_current { "*" } else { " " };
+        let default = if profile.is_default { " (default)" } else { "" };
+        let valid = if profile.valid { "" } else { " [invalid]" };
+        println!("{current} {}{default}{valid}", profile.name);
     }
     Ok(0)
 }
 
 fn cmd_instances(json: bool) -> std::result::Result<i32, Box<dyn std::error::Error>> {
-    let result = rpc("instances.list", json!({}))?;
+    let result: Instances = rpc(Request::InstancesList {})?;
     if json {
-        print_json(&result);
+        print_json(&serde_json::to_value(&result)?);
         return Ok(0);
     }
-    let launcher = result["launcher"].as_str().unwrap_or("prism");
-    if launcher == "mcsr" {
-        println!("launcher: mcsr ({})", result["base"].as_str().unwrap_or(""));
+    if result.launcher == "mcsr" {
+        println!("launcher: mcsr ({})", result.base);
     } else {
         println!(
             "prefix: {} ({})",
-            result["prefix"].as_str().unwrap_or(""),
-            if result["flatpak"].as_bool().unwrap_or(false) {
-                "flatpak"
-            } else {
-                "native"
-            }
+            result.prefix,
+            if result.flatpak { "flatpak" } else { "native" }
         );
     }
-    if let Some(instances) = result.get("instances").and_then(Value::as_array) {
-        for instance in instances {
-            let name = instance["name"].as_str().unwrap_or("");
-            let id = instance["id"].as_str().unwrap_or("");
-            let label = if name.is_empty() || name == id {
-                id.to_string()
+    for instance in &result.instances {
+        let name = if instance.name.is_empty() || instance.name == instance.id {
+            instance.id.clone()
+        } else {
+            format!("{} ({})", instance.id, instance.name)
+        };
+        println!(
+            "  {}  {}{}",
+            name,
+            instance.minecraft_root,
+            if instance.has_hermes {
+                "  [hermes]"
             } else {
-                format!("{id} ({name})")
-            };
-            println!(
-                "  {}  {}{}",
-                label,
-                instance["minecraftRoot"].as_str().unwrap_or(""),
-                if instance["hasHermes"].as_bool().unwrap_or(false) {
-                    "  [hermes]"
-                } else {
-                    ""
-                }
-            );
-        }
+                ""
+            }
+        );
     }
     Ok(0)
 }
@@ -897,35 +856,36 @@ fn cmd_instances(json: bool) -> std::result::Result<i32, Box<dyn std::error::Err
 fn cmd_config(cmd: ConfigCmd) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     match cmd {
         ConfigCmd::Validate { name, json } => {
-            let result = rpc("config.validate", json!({ "name": name }))?;
+            let result: ValidateReport = rpc(Request::ConfigValidate { name })?;
             if json {
-                print_json(&result);
-            } else if result["valid"].as_bool().unwrap_or(false) {
+                print_json(&serde_json::to_value(&result)?);
+            } else if result.valid {
                 println!("valid");
-                for warning in result["warnings"].as_array().into_iter().flatten() {
-                    println!("warning: {}", warning.as_str().unwrap_or(""));
+                for warning in result.warnings {
+                    println!("warning: {warning}");
                 }
             } else {
-                for error in result["errors"].as_array().into_iter().flatten() {
-                    eprintln!("error: {}", error.as_str().unwrap_or(""));
+                for error in result.errors {
+                    eprintln!("error: {error}");
                 }
                 return Ok(1);
             }
             Ok(0)
         }
         ConfigCmd::Get { path, name } => {
-            let result = rpc("config.get", json!({ "path": path, "name": name }))?;
-            print_json(&result["value"]);
+            let result: ConfigValue = rpc(Request::ConfigGet { name, path })?;
+            print_json(&result.value);
             Ok(0)
         }
         ConfigCmd::Set { path, value, name } => {
             let parsed: Value =
                 serde_json::from_str(&value).unwrap_or_else(|_| Value::String(value.clone()));
-            let result = rpc(
-                "config.set",
-                json!({ "path": path, "value": parsed, "name": name }),
-            )?;
-            print_json(&result["value"]);
+            let result: ConfigValue = rpc(Request::ConfigSet {
+                path,
+                value: parsed,
+                name,
+            })?;
+            print_json(&result.value);
             Ok(0)
         }
     }
@@ -959,17 +919,14 @@ fn cmd_daemon(cmd: DaemonCmd) -> std::result::Result<i32, Box<dyn std::error::Er
                 }
                 return Ok(1);
             }
-            let value = rpc("daemon.status", json!({}))?;
+            let value: DaemonStatus = rpc(Request::DaemonStatus {})?;
             if json {
-                print_json(&value);
+                print_json(&serde_json::to_value(&value)?);
             } else {
-                println!("daemon pid: {}", value["pid"]);
-                println!("profile:    {}", value["profile"].as_str().unwrap_or(""));
-                println!("socket:     {}", value["socket"].as_str().unwrap_or(""));
-                println!(
-                    "session:    {}",
-                    value["session"]["status"].as_str().unwrap_or("")
-                );
+                println!("daemon pid: {}", value.pid);
+                println!("profile:    {}", value.profile);
+                println!("socket:     {}", value.socket);
+                println!("session:    {}", value.session.status);
             }
             Ok(0)
         }
@@ -983,32 +940,32 @@ fn cmd_session(cmd: SessionCmd) -> std::result::Result<i32, Box<dyn std::error::
             close_prism,
             json,
         } => {
-            let result = rpc(
-                "session.start",
-                json!({ "startTools": !no_tools, "closePrism": close_prism }),
-            )?;
+            let result: SessionStartReport = rpc(Request::SessionStart {
+                start_tools: Some(!no_tools),
+                close_prism: Some(close_prism),
+            })?;
             if json {
-                print_json(&result);
+                print_json(&serde_json::to_value(&result)?);
             } else {
                 print_session_start(&result);
             }
             Ok(0)
         }
         SessionCmd::Stop { json } => {
-            let result = rpc("session.stop", json!({}))?;
+            let result: SessionStopReport = rpc(Request::SessionStop {})?;
             if json {
-                print_json(&result);
+                print_json(&serde_json::to_value(&result)?);
             } else {
                 println!("Session stopped.");
             }
             Ok(0)
         }
         SessionCmd::Status { json } => {
-            let result = rpc("session.status", json!({}))?;
+            let result: SessionStatusReport = rpc(Request::SessionStatus {})?;
             if json {
-                print_json(&result);
+                print_json(&serde_json::to_value(&result)?);
             } else {
-                println!("{}", result["session"]["status"].as_str().unwrap_or(""));
+                println!("{}", result.session.status);
             }
             Ok(0)
         }
@@ -1018,19 +975,17 @@ fn cmd_session(cmd: SessionCmd) -> std::result::Result<i32, Box<dyn std::error::
 fn cmd_binds(cmd: BindsCmd) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     match cmd {
         BindsCmd::List { json } => {
-            let result = rpc("binds.list", json!({}))?;
+            let result: Binds = rpc(Request::BindsList {})?;
             if json {
-                print_json(&result);
+                print_json(&serde_json::to_value(&result)?);
             } else {
-                println!("toggle: {}", result["toggleBinds"].as_str().unwrap_or(""));
-                if let Some(modes) = result["modeSwitch"].as_object() {
-                    for (mode, key) in modes {
-                        println!("mode {mode}: {}", key.as_str().unwrap_or(""));
-                    }
+                println!("toggle: {}", result.toggle_binds.as_deref().unwrap_or(""));
+                for (mode, key) in &result.mode_switch {
+                    println!("mode {mode}: {key}");
                 }
-                if let Some(custom) = result["custom"].as_object() {
+                if let Some(custom) = result.custom.as_object() {
                     for (key, value) in custom {
-                        println!("custom {key}: {}", value);
+                        println!("custom {key}: {value}");
                     }
                 }
             }
@@ -1039,16 +994,13 @@ fn cmd_binds(cmd: BindsCmd) -> std::result::Result<i32, Box<dyn std::error::Erro
         BindsCmd::Set { kind, key, value } => {
             let value = value
                 .map(|value| serde_json::from_str::<Value>(&value).unwrap_or(Value::String(value)));
-            let result = rpc(
-                "binds.set",
-                json!({ "kind": kind, "key": key, "value": value }),
-            )?;
-            print_json(&result);
+            let result: Binds = rpc(Request::BindsSet { kind, key, value })?;
+            print_json(&serde_json::to_value(&result)?);
             Ok(0)
         }
         BindsCmd::Remove { kind, key } => {
-            let result = rpc("binds.remove", json!({ "kind": kind, "key": key }))?;
-            print_json(&result);
+            let result: Binds = rpc(Request::BindsRemove { kind, key })?;
+            print_json(&serde_json::to_value(&result)?);
             Ok(0)
         }
     }
@@ -1057,46 +1009,35 @@ fn cmd_binds(cmd: BindsCmd) -> std::result::Result<i32, Box<dyn std::error::Erro
 fn cmd_mode(cmd: ModeCmd) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     match cmd {
         ModeCmd::Get { json } => {
-            let result = rpc("mode.get", json!({}))?;
+            let result: ModeGetReport = rpc(Request::ModeGet {})?;
             if json {
-                print_json(&result);
+                print_json(&serde_json::to_value(&result)?);
             } else {
-                println!("mode: {}", result["mode"].as_str().unwrap_or(""));
-                println!(
-                    "available: {}",
-                    result["available"]
-                        .as_array()
-                        .map(|values| values
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", "))
-                        .unwrap_or_default()
-                );
+                println!("mode: {}", result.mode);
+                println!("available: {}", result.available.join(", "));
             }
             Ok(0)
         }
         ModeCmd::Set { mode, force } => {
-            let result = rpc("mode.set", json!({ "mode": mode, "force": force }))?;
-            if result["changed"].as_bool().unwrap_or(false) {
-                println!("mode: {}", result["mode"].as_str().unwrap_or(""));
-            } else if let Some(reason) = result["blocked"].as_str() {
+            let result: ModeSetReport = rpc(Request::ModeSet {
+                mode,
+                force: Some(force),
+            })?;
+            if result.changed {
+                println!("mode: {}", result.mode);
+            } else if let Some(reason) = result.blocked {
                 println!("mode switch ignored: {reason}");
             } else {
-                println!("mode unchanged: {}", result["mode"].as_str().unwrap_or(""));
+                println!("mode unchanged: {}", result.mode);
             }
             Ok(0)
         }
         ModeCmd::Apply { mode, json } => {
-            let result = rpc("mode.apply", json!({ "mode": mode }))?;
+            let result: ModeApplyReport = rpc(Request::ModeApply { mode })?;
             if json {
-                print_json(&result);
+                print_json(&serde_json::to_value(&result)?);
             } else {
-                println!(
-                    "applied: {} (previous: {})",
-                    result["mode"].as_str().unwrap_or(""),
-                    result["previous"].as_str().unwrap_or("")
-                );
+                println!("applied: {} (previous: {})", result.mode, result.previous);
             }
             Ok(0)
         }
@@ -1106,11 +1047,11 @@ fn cmd_mode(cmd: ModeCmd) -> std::result::Result<i32, Box<dyn std::error::Error>
 fn cmd_state(cmd: StateCmd) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     match cmd {
         StateCmd::Get { json } => {
-            let result = rpc("state.get", json!({}))?;
+            let result: StateGetReport = rpc(Request::StateGet {})?;
             if json {
-                print_json(&result);
+                print_json(&serde_json::to_value(&result)?);
             } else {
-                print_json(&result["liveState"]);
+                print_json(&serde_json::to_value(&result.live_state)?);
             }
             Ok(0)
         }
@@ -1121,15 +1062,17 @@ fn cmd_state(cmd: StateCmd) -> std::result::Result<i32, Box<dyn std::error::Erro
 fn watch_state(json: bool) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let paths = paths()?;
     client::ensure_daemon(&paths, Duration::from_secs(10))?;
-    if let Ok(initial) = rpc("state.get", json!({})) {
+    if let Ok(initial) = rpc::<StateGetReport>(Request::StateGet {}) {
         if json {
-            print_json(&initial["liveState"]);
+            print_json(&serde_json::to_value(&initial.live_state)?);
         } else {
-            println!("initial: {}", initial["liveState"]);
+            println!("initial: {}", serde_json::to_value(&initial.live_state)?);
         }
     }
     let mut stream = std::os::unix::net::UnixStream::connect(paths.socket_path())?;
-    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "state.watch", "params": {} });
+    let mut request = serde_json::to_value(Request::StateWatch {})?;
+    request["jsonrpc"] = json!("2.0");
+    request["id"] = json!(1);
     stream.write_all(request.to_string().as_bytes())?;
     stream.write_all(b"\n")?;
     stream.flush()?;
@@ -1203,8 +1146,11 @@ fn cmd_toggle_mode(
     force: bool,
 ) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let force = force || std::env::var("HYPRMCSR_FORCE_MODE").ok().as_deref() == Some("1");
-    let result = rpc("mode.set", json!({ "mode": mode, "force": force }))?;
-    if let Some(reason) = result["blocked"].as_str() {
+    let result: ModeSetReport = rpc(Request::ModeSet {
+        mode: mode.to_string(),
+        force: Some(force),
+    })?;
+    if let Some(reason) = result.blocked {
         eprintln!("mode switch ignored: {reason}");
     }
     Ok(0)
@@ -1219,12 +1165,14 @@ fn cmd_toggle_binds(value: Option<&str>) -> std::result::Result<i32, Box<dyn std
         }
         None => None,
     };
-    rpc("binds.toggle", json!({ "enabled": enabled }))?;
+    let _: BindsToggleReport = rpc(Request::BindsToggle { enabled })?;
     Ok(0)
 }
 
 fn cmd_custom_bind(key: &str) -> std::result::Result<i32, Box<dyn std::error::Error>> {
-    rpc("binds.custom", json!({ "key": key }))?;
+    let _: BindsCustomReport = rpc(Request::BindsCustom {
+        key: key.to_string(),
+    })?;
     Ok(0)
 }
 

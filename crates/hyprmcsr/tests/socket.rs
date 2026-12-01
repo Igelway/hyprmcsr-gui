@@ -2,6 +2,10 @@ use std::time::{Duration, Instant};
 
 use hyprmcsr_core::config::{self, McsrLauncher, Profile};
 use hyprmcsr_core::paths::{Env, Paths};
+use hyprmcsr_core::protocol::{
+    DaemonStatus, Instances, Profiles, Request, SessionStartReport, SessionStatusReport, Status,
+    VersionInfo, WrapperReport,
+};
 use serde_json::json;
 
 fn fixture() -> (tempfile::TempDir, Paths) {
@@ -46,30 +50,43 @@ fn daemon_serves_rpc_and_stops_cleanly() {
         "daemon socket did not come up"
     );
 
-    let version =
-        hyprmcsr_core::client::call(&socket, "version", json!({}), Duration::from_secs(5))
-            .expect("version rpc");
-    assert!(version.get("version").and_then(|v| v.as_str()).is_some());
+    let version = hyprmcsr_core::client::request::<VersionInfo>(
+        &socket,
+        &Request::Version {},
+        Duration::from_secs(5),
+    )
+    .expect("version rpc");
+    assert!(!version.version.is_empty());
 
-    let status = hyprmcsr_core::client::call(&socket, "status", json!({}), Duration::from_secs(5))
-        .expect("status rpc");
-    assert_eq!(status["profile"], "test");
-    assert_eq!(status["session"]["status"], "stopped");
+    let status = hyprmcsr_core::client::request::<Status>(
+        &socket,
+        &Request::Status {},
+        Duration::from_secs(5),
+    )
+    .expect("status rpc");
+    assert_eq!(status.profile, "test");
+    assert_eq!(status.session.status, "stopped");
 
-    let profiles =
-        hyprmcsr_core::client::call(&socket, "profiles.list", json!({}), Duration::from_secs(5))
-            .expect("profiles rpc");
-    assert_eq!(profiles["profiles"][0]["name"], "test");
+    let profiles = hyprmcsr_core::client::request::<Profiles>(
+        &socket,
+        &Request::ProfilesList {},
+        Duration::from_secs(5),
+    )
+    .expect("profiles rpc");
+    assert_eq!(profiles.profiles[0].name, "test");
 
-    let daemon_status =
-        hyprmcsr_core::client::call(&socket, "daemon.status", json!({}), Duration::from_secs(5))
-            .expect("daemon.status rpc");
-    assert_eq!(daemon_status["profile"], "test");
-    assert_eq!(daemon_status["lease"], false);
+    let daemon_status = hyprmcsr_core::client::request::<DaemonStatus>(
+        &socket,
+        &Request::DaemonStatus {},
+        Duration::from_secs(5),
+    )
+    .expect("daemon.status rpc");
+    assert_eq!(daemon_status.profile, "test");
+    assert!(!daemon_status.lease);
 
     // session.lease without a running session is a typed error.
     let error =
-        hyprmcsr_core::client::call(&socket, "session.lease", json!({}), Duration::from_secs(5))
+        hyprmcsr_core::client::call(&socket, &Request::SessionLease {}, Duration::from_secs(5))
             .expect_err("lease must fail without a session");
     assert!(error.to_string().contains("no running session"), "{error}");
 
@@ -125,25 +142,29 @@ fn mcsr_instances_list_and_wrapper_configure() {
     }
     assert!(hyprmcsr_core::client::is_running(&socket));
 
-    let instances =
-        hyprmcsr_core::client::call(&socket, "instances.list", json!({}), Duration::from_secs(5))
-            .expect("instances.list rpc");
-    assert_eq!(instances["launcher"], "mcsr");
-    assert_eq!(instances["instances"][0]["id"], "rsg");
-    assert_eq!(instances["instances"][0]["name"], "Ranked RSG");
+    let instances = hyprmcsr_core::client::request::<Instances>(
+        &socket,
+        &Request::InstancesList {},
+        Duration::from_secs(5),
+    )
+    .expect("instances.list rpc");
+    assert_eq!(instances.launcher, "mcsr");
+    assert_eq!(instances.instances[0].id, "rsg");
+    assert_eq!(instances.instances[0].name, "Ranked RSG");
     assert_eq!(
-        instances["instances"][0]["minecraftRoot"],
+        instances.instances[0].minecraft_root,
         instance_dir.join("minecraft").display().to_string()
     );
 
-    let configured = hyprmcsr_core::client::call(
+    let configured = hyprmcsr_core::client::request::<WrapperReport>(
         &socket,
-        "wrapper.configure",
-        json!({ "closeIfRunning": false }),
+        &Request::WrapperConfigure {
+            close_if_running: Some(false),
+        },
         Duration::from_secs(5),
     )
     .expect("wrapper.configure rpc");
-    assert_eq!(configured["updated"], 1);
+    assert_eq!(configured.updated, json!(1));
 
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(instance_dir.join("instance.json")).unwrap())
@@ -154,14 +175,15 @@ fn mcsr_instances_list_and_wrapper_configure() {
     assert_eq!(value["options"]["keep"], 3);
     assert_eq!(value["unknownTop"], true);
 
-    let again = hyprmcsr_core::client::call(
+    let again = hyprmcsr_core::client::request::<WrapperReport>(
         &socket,
-        "wrapper.configure",
-        json!({ "closeIfRunning": false }),
+        &Request::WrapperConfigure {
+            close_if_running: Some(false),
+        },
         Duration::from_secs(5),
     )
     .expect("wrapper.configure rpc");
-    assert_eq!(again["updated"], 0);
+    assert_eq!(again.updated, json!(0));
 
     hyprmcsr_core::client::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
     handle
@@ -184,42 +206,45 @@ fn lease_close_destroys_session_when_auto_destroy_is_on() {
     }
     assert!(hyprmcsr_core::client::is_running(&socket));
 
-    hyprmcsr_core::client::call(
+    hyprmcsr_core::client::request::<SessionStartReport>(
         &socket,
-        "session.start",
-        json!({ "startTools": false }),
+        &Request::SessionStart {
+            start_tools: Some(false),
+            close_prism: None,
+        },
         Duration::from_secs(10),
     )
     .expect("session start");
-    let status =
-        hyprmcsr_core::client::call(&socket, "session.status", json!({}), Duration::from_secs(5))
-            .expect("session status");
-    assert_eq!(status["session"]["status"], "running");
+    let status = hyprmcsr_core::client::request::<SessionStatusReport>(
+        &socket,
+        &Request::SessionStatus {},
+        Duration::from_secs(5),
+    )
+    .expect("session status");
+    assert_eq!(status.session.status, "running");
 
     {
         let _lease = hyprmcsr_core::client::acquire_lease(&socket, Duration::from_secs(5))
             .expect("acquire lease");
-        let daemon_status = hyprmcsr_core::client::call(
+        let daemon_status = hyprmcsr_core::client::request::<DaemonStatus>(
             &socket,
-            "daemon.status",
-            json!({}),
+            &Request::DaemonStatus {},
             Duration::from_secs(5),
         )
         .expect("daemon status");
-        assert_eq!(daemon_status["lease"], true);
+        assert!(daemon_status.lease);
     }
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut stopped = false;
     while Instant::now() < deadline {
-        let status = hyprmcsr_core::client::call(
+        let status = hyprmcsr_core::client::request::<SessionStatusReport>(
             &socket,
-            "session.status",
-            json!({}),
+            &Request::SessionStatus {},
             Duration::from_secs(5),
         )
         .expect("session status");
-        if status["session"]["status"] == "stopped" {
+        if status.session.status == "stopped" {
             stopped = true;
             break;
         }

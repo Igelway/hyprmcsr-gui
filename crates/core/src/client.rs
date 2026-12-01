@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use crate::paths::Paths;
+use crate::protocol::Request;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -32,17 +34,36 @@ pub enum ClientError {
     Start(String),
 }
 
+fn wire_request(request: &Request) -> std::result::Result<Value, ClientError> {
+    let mut value = serde_json::to_value(request)?;
+    let Some(object) = value.as_object_mut() else {
+        return Err(ClientError::Protocol(
+            "request is not an object".to_string(),
+        ));
+    };
+    object.insert("jsonrpc".to_string(), json!("2.0"));
+    object.insert("id".to_string(), json!(1));
+    if !object.contains_key("params") {
+        object.insert("params".to_string(), json!({}));
+    }
+    Ok(value)
+}
+
 pub fn call(
     socket: &Path,
-    method: &str,
-    params: Value,
+    request: &Request,
     timeout: Duration,
 ) -> std::result::Result<Value, ClientError> {
     let stream = std::os::unix::net::UnixStream::connect(socket)
         .map_err(|_| ClientError::Unreachable(socket.to_path_buf()))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let request = wire_request(request)?;
+    let method = request
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
     let mut writer = stream.try_clone()?;
     writer.write_all(request.to_string().as_bytes())?;
     writer.write_all(b"\n")?;
@@ -61,7 +82,7 @@ pub fn call(
         }
         if let Some(error) = response.get("error") {
             return Err(ClientError::Rpc {
-                method: method.to_string(),
+                method: method.clone(),
                 code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603) as i32,
                 message: error
                     .get("message")
@@ -77,6 +98,16 @@ pub fn call(
         }
         return Ok(response.get("result").cloned().unwrap_or(Value::Null));
     }
+}
+
+/// Sends a typed request and decodes the JSON result into a typed response.
+pub fn request<T: DeserializeOwned>(
+    socket: &Path,
+    request: &Request,
+    timeout: Duration,
+) -> std::result::Result<T, ClientError> {
+    let value = call(socket, request, timeout)?;
+    Ok(serde_json::from_value(value)?)
 }
 
 /// Holds a connection open for the lifetime of a foreground `hyprmcsr run`.
@@ -99,12 +130,7 @@ pub fn acquire_lease(socket: &Path, timeout: Duration) -> std::result::Result<Le
         .map_err(|_| ClientError::Unreachable(socket.to_path_buf()))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "session.lease",
-        "params": {},
-    });
+    let request = wire_request(&Request::SessionLease {})?;
     let mut writer = stream.try_clone()?;
     writer.write_all(request.to_string().as_bytes())?;
     writer.write_all(b"\n")?;
@@ -229,7 +255,7 @@ pub fn ensure_daemon_with(
 }
 
 pub fn stop(socket: &Path, timeout: Duration) -> std::result::Result<(), ClientError> {
-    call(socket, "daemon.stop", json!({}), timeout)?;
+    call(socket, &Request::DaemonStop {}, timeout)?;
     let deadline = Instant::now() + timeout.max(Duration::from_secs(5));
     while Instant::now() < deadline {
         if !is_running(socket) {

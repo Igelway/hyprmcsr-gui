@@ -42,7 +42,7 @@ impl MonitorReport {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedOutput {
     pub mode: String,
@@ -53,7 +53,7 @@ pub struct ResolvedOutput {
 
 pub type LayoutMap = BTreeMap<String, ResolvedOutput>;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layouts {
     pub start: LayoutMap,

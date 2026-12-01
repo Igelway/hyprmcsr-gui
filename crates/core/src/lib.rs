@@ -14,6 +14,7 @@ pub mod observer;
 pub mod paths;
 pub mod prism;
 pub mod programs;
+pub mod protocol;
 pub mod session;
 pub mod state;
 pub mod state_machine;

@@ -2,16 +2,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use hyprmcsr_core::paths::{Env, Paths};
+use hyprmcsr_core::protocol::Request;
 
 pub type RpcResult = Result<Value, String>;
 
 /// Calls a daemon RPC for the given profile, starting the per-profile daemon
 /// through the `hyprmcsr` CLI when the socket is not answering yet.
-pub fn call(profile: Option<&str>, method: &str, params: Value) -> RpcResult {
+pub fn call<T: DeserializeOwned>(profile: Option<&str>, request: Request) -> Result<T, String> {
     let mut env = Env::from_process();
     if let Some(profile) = profile {
         env.profile = Some(profile.to_string());
@@ -22,13 +24,8 @@ pub fn call(profile: Option<&str>, method: &str, params: Value) -> RpcResult {
         hyprmcsr_core::client::ensure_daemon_with(&exe, &paths, Duration::from_secs(12))
             .map_err(|err| err.to_string())?;
     }
-    hyprmcsr_core::client::call(
-        &paths.socket_path(),
-        method,
-        params,
-        Duration::from_secs(120),
-    )
-    .map_err(|err| err.to_string())
+    hyprmcsr_core::client::request(&paths.socket_path(), &request, Duration::from_secs(120))
+        .map_err(|err| err.to_string())
 }
 
 /// Locates the `hyprmcsr` CLI that understands `__daemon`. The GUI binary

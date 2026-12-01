@@ -14,6 +14,7 @@ use crate::data::{
 use crate::monitor_editor::MonitorBox;
 use crate::style;
 use crate::view;
+use hyprmcsr_core::protocol::Request;
 
 pub const APP_ID: &str = "hyprmcsr";
 
@@ -196,14 +197,14 @@ pub enum Message {
     Tick,
     Refresh,
 
-    ProfilesLoaded(RpcResult),
-    StatusLoaded(RpcResult),
+    ProfilesLoaded(Result<data::Profiles, String>),
+    StatusLoaded(Result<Status, String>),
     StateLoaded(RpcResult),
-    ConfigLoaded(RpcResult),
-    InstancesLoaded(RpcResult),
-    BindsLoaded(RpcResult),
-    MonitorsLoaded(RpcResult),
-    JarsLoaded(RpcResult),
+    ConfigLoaded(Result<Box<ProfileDetail>, String>),
+    InstancesLoaded(Result<Instances, String>),
+    BindsLoaded(Result<Binds, String>),
+    MonitorsLoaded(Result<MonitorData, String>),
+    JarsLoaded(Result<JarsInfo, String>),
     DepsLoaded(RpcResult),
     AudioLoaded(RpcResult),
     VersionLoaded(RpcResult),
@@ -385,28 +386,23 @@ pub struct App {
     pub confirm: Option<(String, ConfirmAction)>,
 }
 
-fn rpc_task<M>(
+fn rpc_task<T, M>(
     profile: Option<String>,
-    method: &'static str,
-    params: Value,
-    map: impl Fn(RpcResult) -> M + Send + 'static,
+    request: Request,
+    map: impl Fn(Result<T, String>) -> M + Send + 'static,
 ) -> Task<M>
 where
+    T: DeserializeOwned + Send + 'static,
     M: Send + 'static,
 {
     Task::perform(
         async move {
-            tokio::task::spawn_blocking(move || client::call(profile.as_deref(), method, params))
+            tokio::task::spawn_blocking(move || client::call(profile.as_deref(), request))
                 .await
                 .unwrap_or_else(|err| Err(format!("worker failed: {err}")))
         },
         map,
     )
-}
-
-fn decode<T: DeserializeOwned>(result: RpcResult) -> Result<T, String> {
-    let value = result?;
-    serde_json::from_value(value).map_err(|err| err.to_string())
 }
 
 fn command_text(entry: &Value) -> String {
@@ -597,23 +593,20 @@ impl App {
         let default_profile = app.profile.clone();
         let task = Task::batch([
             open.map(Message::WindowOpened),
-            rpc_task(None, "profiles.list", json!({}), Message::ProfilesLoaded),
+            rpc_task(None, Request::ProfilesList {}, Message::ProfilesLoaded),
             rpc_task(
                 Some(default_profile.clone()),
-                "status",
-                json!({}),
+                Request::Status {},
                 Message::StatusLoaded,
             ),
             rpc_task(
                 Some(default_profile.clone()),
-                "state.get",
-                json!({}),
+                Request::StateGet {},
                 Message::StateLoaded,
             ),
             rpc_task(
                 Some(default_profile),
-                "jars.list",
-                json!({}),
+                Request::JarsList {},
                 Message::JarsLoaded,
             ),
         ]);
@@ -729,8 +722,7 @@ impl App {
     fn status_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "status",
-            json!({}),
+            Request::Status {},
             Message::StatusLoaded,
         )
     }
@@ -738,8 +730,7 @@ impl App {
     fn state_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "state.get",
-            json!({}),
+            Request::StateGet {},
             Message::StateLoaded,
         )
     }
@@ -747,8 +738,9 @@ impl App {
     fn config_task(&self) -> Task<Message> {
         rpc_task(
             None,
-            "profiles.get",
-            json!({ "name": self.profile }),
+            Request::ProfilesGet {
+                name: self.profile.clone(),
+            },
             Message::ConfigLoaded,
         )
     }
@@ -756,8 +748,7 @@ impl App {
     fn instances_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "instances.list",
-            json!({}),
+            Request::InstancesList {},
             Message::InstancesLoaded,
         )
     }
@@ -765,8 +756,7 @@ impl App {
     fn binds_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "binds.list",
-            json!({}),
+            Request::BindsList {},
             Message::BindsLoaded,
         )
     }
@@ -774,8 +764,7 @@ impl App {
     fn monitors_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "monitors.get",
-            json!({}),
+            Request::MonitorsGet {},
             Message::MonitorsLoaded,
         )
     }
@@ -783,8 +772,7 @@ impl App {
     fn jars_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "jars.list",
-            json!({}),
+            Request::JarsList {},
             Message::JarsLoaded,
         )
     }
@@ -792,8 +780,7 @@ impl App {
     fn deps_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "deps.check",
-            json!({}),
+            Request::DepsCheck {},
             Message::DepsLoaded,
         )
     }
@@ -801,21 +788,22 @@ impl App {
     fn audio_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "audio.status",
-            json!({}),
+            Request::AudioStatus {},
             Message::AudioLoaded,
         )
     }
 
     fn version_task(&self) -> Task<Message> {
-        rpc_task(None, "version", json!({}), Message::VersionLoaded)
+        rpc_task(None, Request::Version {}, Message::VersionLoaded)
     }
 
     fn log_task(&self) -> Task<Message> {
         rpc_task(
             Some(self.profile.clone()),
-            "log.tail",
-            json!({ "file": "daemon.log", "lines": 80 }),
+            Request::LogTail {
+                file: "daemon.log".to_string(),
+                lines: Some(80),
+            },
             Message::LogLoaded,
         )
     }
@@ -851,7 +839,7 @@ impl App {
             Reload::Settings => Task::batch([
                 self.core_tasks(),
                 self.settings_tasks(),
-                rpc_task(None, "profiles.list", json!({}), Message::ProfilesLoaded),
+                rpc_task(None, Request::ProfilesList {}, Message::ProfilesLoaded),
             ]),
         }
     }
@@ -912,8 +900,10 @@ impl App {
         let label = label.to_string();
         rpc_task(
             Some(self.profile.clone()),
-            "config.replace",
-            json!({ "value": config }),
+            Request::ConfigReplace {
+                value: config,
+                name: None,
+            },
             move |result| Message::Done {
                 label: label.clone(),
                 reload,
@@ -1212,8 +1202,9 @@ impl App {
         let label = label.to_string();
         rpc_task(
             Some(self.profile.clone()),
-            "monitors.set",
-            json!({ "config": config }),
+            Request::MonitorsSet {
+                config: if config.is_null() { None } else { Some(config) },
+            },
             move |result| Message::Done {
                 label: label.clone(),
                 reload: Reload::Monitors,
@@ -1277,7 +1268,7 @@ impl App {
                 self.core_tasks()
             }
             Message::Refresh => Task::batch([self.core_tasks(), self.settings_tasks()]),
-            Message::ProfilesLoaded(result) => match decode::<data::Profiles>(result) {
+            Message::ProfilesLoaded(result) => match result {
                 Ok(response) => {
                     self.profiles = response.profiles;
                     if !self.profiles.iter().any(|entry| entry.name == self.profile) {
@@ -1295,7 +1286,7 @@ impl App {
                 }
                 Err(err) => self.fail(format!("profiles: {err}")),
             },
-            Message::StatusLoaded(result) => match decode::<Status>(result) {
+            Message::StatusLoaded(result) => match result {
                 Ok(status) => {
                     self.status = Some(status);
                     Task::none()
@@ -1309,9 +1300,10 @@ impl App {
                 }
                 Err(_) => Task::none(),
             },
-            Message::ConfigLoaded(result) => match decode::<ProfileDetail>(result) {
+            Message::ConfigLoaded(result) => match result {
                 Ok(detail) => {
-                    let mut config = detail.config;
+                    let detail = *detail;
+                    let mut config = serde_json::to_value(&detail.config).unwrap_or_default();
                     data::ensure_profile_shape(&mut config);
                     self.config = Some(config);
                     self.warnings = detail.warnings;
@@ -1322,7 +1314,7 @@ impl App {
                 }
                 Err(err) => self.fail(format!("profile: {err}")),
             },
-            Message::InstancesLoaded(result) => match decode::<Instances>(result) {
+            Message::InstancesLoaded(result) => match result {
                 Ok(instances) => {
                     self.instances = instances.instances;
                     self.instances_prefix = instances.prefix;
@@ -1330,7 +1322,7 @@ impl App {
                 }
                 Err(err) => self.fail(format!("instances: {err}")),
             },
-            Message::BindsLoaded(result) => match decode::<Binds>(result) {
+            Message::BindsLoaded(result) => match result {
                 Ok(binds) => {
                     self.toggle_key = binds.toggle_binds.clone().unwrap_or_default();
                     self.binds = Some(binds);
@@ -1338,7 +1330,7 @@ impl App {
                 }
                 Err(err) => self.fail(format!("binds: {err}")),
             },
-            Message::MonitorsLoaded(result) => match decode::<MonitorData>(result) {
+            Message::MonitorsLoaded(result) => match result {
                 Ok(data) => {
                     let saved = data.config.is_some();
                     let mut config = data.defaults.clone();
@@ -1470,7 +1462,7 @@ impl App {
                 }
                 Err(err) => self.fail(format!("monitors: {err}")),
             },
-            Message::JarsLoaded(result) => match decode::<JarsInfo>(result) {
+            Message::JarsLoaded(result) => match result {
                 Ok(jars) => {
                     self.jars = Some(jars);
                     Task::none()
@@ -1531,8 +1523,10 @@ impl App {
                 self.notice.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "session.start",
-                    json!({ "startTools": true, "closePrism": false }),
+                    Request::SessionStart {
+                        start_tools: Some(true),
+                        close_prism: Some(false),
+                    },
                     |result| Message::SessionDone {
                         start: true,
                         result,
@@ -1545,8 +1539,7 @@ impl App {
                 self.notice.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "session.stop",
-                    json!({}),
+                    Request::SessionStop {},
                     |result| Message::SessionDone {
                         start: false,
                         result,
@@ -1612,8 +1605,10 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     None,
-                    "profiles.create",
-                    json!({ "name": name }),
+                    Request::ProfilesCreate {
+                        name: name.clone(),
+                        base: None,
+                    },
                     move |result| Message::ProfileCreated {
                         name: name.clone(),
                         result,
@@ -1629,7 +1624,7 @@ impl App {
                         let mut task = self.switch_profile(name);
                         task = Task::batch([
                             task,
-                            rpc_task(None, "profiles.list", json!({}), Message::ProfilesLoaded),
+                            rpc_task(None, Request::ProfilesList {}, Message::ProfilesLoaded),
                         ]);
                         task
                     }
@@ -1651,8 +1646,7 @@ impl App {
                 let label = format!("Profile copied to “{target}”.");
                 rpc_task(
                     None,
-                    "profiles.duplicate",
-                    json!({ "from": from, "to": target }),
+                    Request::ProfilesDuplicate { from, to: target },
                     move |result| Message::Done {
                         label: label.clone(),
                         reload: Reload::Settings,
@@ -1665,8 +1659,9 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     None,
-                    "profiles.default",
-                    json!({ "name": self.profile }),
+                    Request::ProfilesDefault {
+                        name: self.profile.clone(),
+                    },
                     |result| Message::Done {
                         label: "Default profile updated.".to_string(),
                         reload: Reload::Settings,
@@ -1687,8 +1682,9 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     None,
-                    "profiles.delete",
-                    json!({ "name": self.profile }),
+                    Request::ProfilesDelete {
+                        name: self.profile.clone(),
+                    },
                     |result| Message::Done {
                         label: "Profile deleted.".to_string(),
                         reload: Reload::Settings,
@@ -1888,8 +1884,11 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "binds.set",
-                    json!({ "kind": "toggle", "key": key }),
+                    Request::BindsSet {
+                        kind: "toggle".to_string(),
+                        key,
+                        value: None,
+                    },
                     |result| Message::Done {
                         label: "Toggle bind saved.".to_string(),
                         reload: Reload::Binds,
@@ -1902,8 +1901,10 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "binds.remove",
-                    json!({ "kind": "toggle" }),
+                    Request::BindsRemove {
+                        kind: "toggle".to_string(),
+                        key: None,
+                    },
                     |result| Message::Done {
                         label: "Toggle bind removed.".to_string(),
                         reload: Reload::Binds,
@@ -1932,12 +1933,11 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "programs.preview",
-                    json!({
-                        "name": self.program_form.name.trim(),
-                        "command": command,
-                        "rememberPid": self.program_form.remember_pid,
-                    }),
+                    Request::ProgramsPreview {
+                        command,
+                        name: Some(self.program_form.name.trim().to_string()),
+                        remember_pid: Some(self.program_form.remember_pid),
+                    },
                     Message::ProgramsPreviewed,
                 )
             }
@@ -2034,8 +2034,7 @@ impl App {
                 let launch_name = name.clone();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "jars.run",
-                    json!({ "name": name }),
+                    Request::JarsRun { name, args: None },
                     move |result| Message::RunJarDone {
                         name: launch_name.clone(),
                         result,
@@ -2088,8 +2087,11 @@ impl App {
                 let task = match original {
                     Some(original) => rpc_task(
                         Some(self.profile.clone()),
-                        "repositories.update",
-                        json!({ "name": original, "newName": name, "repository": slug }),
+                        Request::RepositoriesUpdate {
+                            name: original,
+                            repository: slug,
+                            new_name: Some(name),
+                        },
                         move |result| Message::Done {
                             label: label.clone(),
                             reload: Reload::Jars,
@@ -2098,8 +2100,10 @@ impl App {
                     ),
                     None => rpc_task(
                         Some(self.profile.clone()),
-                        "repositories.add",
-                        json!({ "name": name, "repository": slug }),
+                        Request::RepositoriesAdd {
+                            name,
+                            repository: slug,
+                        },
                         move |result| Message::Done {
                             label: label.clone(),
                             reload: Reload::Jars,
@@ -2142,8 +2146,7 @@ impl App {
                 let label = format!("Repository “{name}” removed.");
                 rpc_task(
                     Some(self.profile.clone()),
-                    "repositories.remove",
-                    json!({ "name": name }),
+                    Request::RepositoriesRemove { name },
                     move |result| Message::Done {
                         label: label.clone(),
                         reload: Reload::Jars,
@@ -2168,8 +2171,9 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "monitors.set",
-                    json!({ "config": config }),
+                    Request::MonitorsSet {
+                        config: if config.is_null() { None } else { Some(config) },
+                    },
                     move |result| Message::Done {
                         label: if value {
                             "Monitors enabled for sessions.".to_string()
@@ -2382,12 +2386,13 @@ impl App {
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || -> RpcResult {
-                            client::call(
+                            client::call::<Value>(
                                 Some(profile.as_str()),
-                                "monitors.set",
-                                json!({ "config": config }),
+                                Request::MonitorsSet {
+                                    config: if config.is_null() { None } else { Some(config) },
+                                },
                             )?;
-                            client::call(Some(profile.as_str()), "monitors.apply", json!({}))
+                            client::call::<Value>(Some(profile.as_str()), Request::MonitorsApply {})
                         })
                         .await
                         .unwrap_or_else(|err| Err(format!("worker failed: {err}")))
@@ -2404,8 +2409,7 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "monitors.restore",
-                    json!({}),
+                    Request::MonitorsRestore {},
                     |result| Message::Done {
                         label: "Monitor layout restored.".to_string(),
                         reload: Reload::Monitors,
@@ -2423,8 +2427,7 @@ impl App {
                         self.busy = true;
                         rpc_task(
                             Some(self.profile.clone()),
-                            "config.validateValue",
-                            json!({ "value": value }),
+                            Request::ConfigValidateValue { value },
                             Message::ValidateDone,
                         )
                     }
@@ -2494,16 +2497,15 @@ impl App {
             Message::AudioEnable => {
                 let target = self.audio_target.trim().to_string();
                 let target = if target.is_empty() {
-                    Value::Null
+                    None
                 } else {
-                    json!(target)
+                    Some(target)
                 };
                 self.busy = true;
                 self.error.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "audio.enable",
-                    json!({ "target": target }),
+                    Request::AudioEnable { target },
                     |result| Message::Done {
                         label: "Audio splitter enabled.".to_string(),
                         reload: Reload::Audio,
@@ -2516,8 +2518,7 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "audio.disable",
-                    json!({}),
+                    Request::AudioDisable {},
                     |result| Message::Done {
                         label: "Audio splitter disabled.".to_string(),
                         reload: Reload::Audio,
@@ -2578,8 +2579,11 @@ impl App {
                 self.error.clear();
                 rpc_task(
                     Some(self.profile.clone()),
-                    "worlds.delete",
-                    json!({ "regex": self.world_regex.trim(), "keep": keep }),
+                    Request::WorldsDelete {
+                        regex: self.world_regex.trim().to_string(),
+                        keep: keep as u32,
+                        minecraft_root: None,
+                    },
                     |result| Message::Done {
                         label: "Old worlds deleted.".to_string(),
                         reload: Reload::None,

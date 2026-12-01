@@ -20,6 +20,7 @@ use hyprmcsr_core::mcsrlauncher::{self, McsrContext};
 use hyprmcsr_core::observer::{spawn_observer, Engine, ObserverHandle};
 use hyprmcsr_core::paths::{self, Paths};
 use hyprmcsr_core::prism::PrismContext;
+use hyprmcsr_core::protocol::Request;
 use hyprmcsr_core::{audio, binds, deps, jars, modes, session, version, worlds, Error, Result};
 
 #[derive(Clone)]
@@ -87,10 +88,6 @@ impl RpcError {
 
     fn invalid(message: impl Into<String>) -> Self {
         Self::new(-32602, message)
-    }
-
-    fn method(message: impl Into<String>) -> Self {
-        Self::new(-32601, message)
     }
 
     fn internal(message: impl Into<String>) -> Self {
@@ -320,29 +317,37 @@ async fn handle_connection(
             }),
             Ok(value) => {
                 let id = value.get("id").cloned().unwrap_or(Value::Null);
-                let method = value
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let params = value.get("params").cloned().unwrap_or(Value::Null);
-                let shared_for_task = shared.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    dispatch(&shared_for_task, connection_id, &method, &params)
-                })
-                .await
-                .unwrap_or_else(|err| Err(RpcError::internal(format!("task failed: {err}"))));
-                match result {
-                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                match serde_json::from_value::<Request>(value) {
                     Err(err) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
                         "error": {
-                            "code": err.code,
-                            "message": err.message,
-                            "data": { "kind": err.kind }
+                            "code": -32602,
+                            "message": format!("invalid request: {err}")
                         }
                     }),
+                    Ok(request) => {
+                        let shared_for_task = shared.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            dispatch(&shared_for_task, connection_id, request)
+                        })
+                        .await
+                        .unwrap_or_else(|err| {
+                            Err(RpcError::internal(format!("task failed: {err}")))
+                        });
+                        match result {
+                            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                            Err(err) => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {
+                                    "code": err.code,
+                                    "message": err.message,
+                                    "data": { "kind": err.kind }
+                                }
+                            }),
+                        }
+                    }
                 }
             }
         };
@@ -451,8 +456,7 @@ fn refresh_installed_binds(shared: &Shared) -> std::result::Result<Value, RpcErr
 fn dispatch(
     shared: &Shared,
     connection_id: u64,
-    method: &str,
-    params: &Value,
+    request: Request,
 ) -> std::result::Result<Value, RpcError> {
     // Pick up profile edits made outside the daemon (advanced JSON, scripts,
     // a mode rename performed by the user). The cached profile is kept when the
@@ -460,9 +464,11 @@ fn dispatch(
     if let Ok(profile) = config::load_profile(&shared.paths) {
         lock(&shared.engine).set_profile(profile);
     }
-    match method {
-        "version" => Ok(serde_json::to_value(version::information()).unwrap_or(Value::Null)),
-        "daemon.status" => Ok(json!({
+    match request {
+        Request::Version {} => {
+            Ok(serde_json::to_value(version::information()).unwrap_or(Value::Null))
+        }
+        Request::DaemonStatus {} => Ok(json!({
             "pid": std::process::id(),
             "profile": shared.paths.profile,
             "socket": shared.paths.socket_path().display().to_string(),
@@ -473,11 +479,11 @@ fn dispatch(
             "lease": lock(&shared.lease).is_some(),
             "protocol": version::PROTOCOL,
         })),
-        "daemon.stop" => {
+        Request::DaemonStop {} => {
             shared.shutdown.notify_waiters();
             Ok(json!({ "stopping": true }))
         }
-        "status" => {
+        Request::Status {} => {
             let engine = lock(&shared.engine);
             let status = engine.status(SystemTime::now()).map_err(RpcError::from)?;
             Ok(json!({
@@ -497,7 +503,7 @@ fn dispatch(
                 "wallLockMs": hyprmcsr_core::state_machine::wall_lock_from_env().as_millis(),
             }))
         }
-        "profiles.list" => {
+        Request::ProfilesList {} => {
             let names = paths::list_profiles(&shared.paths.env).map_err(RpcError::from)?;
             let default = read_default_profile(shared);
             let mut profiles = Vec::new();
@@ -517,8 +523,7 @@ fn dispatch(
             }
             Ok(json!({ "profiles": profiles, "default": default }))
         }
-        "profiles.get" => {
-            let name = required_str(params, "name")?;
+        Request::ProfilesGet { name } => {
             let file = shared
                 .paths
                 .profile_file_for(&name)
@@ -530,9 +535,8 @@ fn dispatch(
                 json!({ "name": name, "path": file.display().to_string(), "config": value, "warnings": warnings }),
             )
         }
-        "profiles.create" => {
+        Request::ProfilesCreate { name, base } => {
             ensure_session_idle(shared, "create a profile")?;
-            let name = required_str(params, "name")?;
             paths::validate_profile_name(&name).map_err(RpcError::from)?;
             let target = shared
                 .paths
@@ -543,7 +547,7 @@ fn dispatch(
                     "profile {name:?} already exists"
                 ))));
             }
-            let profile = match optional_str(params, "base") {
+            let profile = match base {
                 Some(base) => {
                     let base_file = shared
                         .paths
@@ -559,10 +563,8 @@ fn dispatch(
             config::save_profile(&named, &profile).map_err(RpcError::from)?;
             Ok(json!({ "name": name, "path": target.display().to_string() }))
         }
-        "profiles.duplicate" => {
+        Request::ProfilesDuplicate { from, to } => {
             ensure_session_idle(shared, "duplicate a profile")?;
-            let from = required_str(params, "from")?;
-            let to = required_str(params, "to")?;
             paths::validate_profile_name(&to).map_err(RpcError::from)?;
             let source = shared
                 .paths
@@ -584,9 +586,8 @@ fn dispatch(
             config::atomic_write(&target, &bytes).map_err(RpcError::from)?;
             Ok(json!({ "name": to, "path": target.display().to_string() }))
         }
-        "profiles.delete" => {
+        Request::ProfilesDelete { name } => {
             ensure_session_idle(shared, "delete a profile")?;
-            let name = required_str(params, "name")?;
             if name == shared.paths.profile {
                 return Err(RpcError::from(Error::Config(
                     "cannot delete the active profile".to_string(),
@@ -600,16 +601,15 @@ fn dispatch(
                 .map_err(|source| RpcError::from(Error::Write { path: file, source }))?;
             Ok(json!({ "deleted": true }))
         }
-        "profiles.default" => {
+        Request::ProfilesDefault { name } => {
             ensure_session_idle(shared, "change the default profile")?;
-            let name = required_str(params, "name")?;
             paths::validate_profile_name(&name).map_err(RpcError::from)?;
             let file = shared.paths.config_root.join(".default-profile");
             config::atomic_write(&file, format!("{name}\n").as_bytes()).map_err(RpcError::from)?;
             Ok(json!({ "default": name }))
         }
-        "config.validate" => {
-            let file = match optional_str(params, "name") {
+        Request::ConfigValidate { name } => {
+            let file = match name {
                 Some(name) => shared
                     .paths
                     .profile_file_for(&name)
@@ -630,44 +630,26 @@ fn dispatch(
                 }
             }
         }
-        "config.validateValue" => {
-            let value = params
-                .get("value")
-                .cloned()
-                .ok_or_else(|| RpcError::invalid("missing value"))?;
-            match serde_json::from_value::<Profile>(value) {
-                Ok(profile) => match config::validate_profile(&profile) {
-                    Ok(warnings) => {
-                        Ok(json!({ "valid": true, "warnings": warnings, "errors": [] }))
-                    }
-                    Err(err) => {
-                        Ok(json!({ "valid": false, "warnings": [], "errors": [err.to_string()] }))
-                    }
-                },
-                Err(err) => Ok(json!({
-                    "valid": false,
-                    "warnings": [],
-                    "errors": [format!("invalid profile: {err}")],
-                })),
-            }
-        }
-        "config.get" => {
-            let value = config::get_value(
-                &shared.paths,
-                optional_str(params, "name").as_deref(),
-                optional_str(params, "path").as_deref(),
-            )
-            .map_err(RpcError::from)?;
+        Request::ConfigValidateValue { value } => match serde_json::from_value::<Profile>(value) {
+            Ok(profile) => match config::validate_profile(&profile) {
+                Ok(warnings) => Ok(json!({ "valid": true, "warnings": warnings, "errors": [] })),
+                Err(err) => {
+                    Ok(json!({ "valid": false, "warnings": [], "errors": [err.to_string()] }))
+                }
+            },
+            Err(err) => Ok(json!({
+                "valid": false,
+                "warnings": [],
+                "errors": [format!("invalid profile: {err}")],
+            })),
+        },
+        Request::ConfigGet { name, path } => {
+            let value = config::get_value(&shared.paths, name.as_deref(), path.as_deref())
+                .map_err(RpcError::from)?;
             Ok(json!({ "value": value }))
         }
-        "config.set" => {
+        Request::ConfigSet { path, value, name } => {
             ensure_session_idle(shared, "edit the profile")?;
-            let path = required_str(params, "path")?;
-            let value = params
-                .get("value")
-                .cloned()
-                .ok_or_else(|| RpcError::invalid("missing value"))?;
-            let name = optional_str(params, "name");
             let value = config::set_value(&shared.paths, name.as_deref(), &path, value)
                 .map_err(RpcError::from)?;
             if name.is_none() || name.as_deref() == Some(shared.paths.profile.as_str()) {
@@ -688,13 +670,8 @@ fn dispatch(
             }
             Ok(json!({ "value": value }))
         }
-        "config.replace" => {
+        Request::ConfigReplace { value, name } => {
             ensure_session_idle(shared, "edit the profile")?;
-            let name = optional_str(params, "name");
-            let value = params
-                .get("value")
-                .cloned()
-                .ok_or_else(|| RpcError::invalid("missing value"))?;
             let profile: Profile = serde_json::from_value(value.clone())
                 .map_err(|err| RpcError::from(Error::Config(format!("invalid profile: {err}"))))?;
             config::validate_profile(&profile).map_err(RpcError::from)?;
@@ -717,7 +694,7 @@ fn dispatch(
             }
             Ok(json!({ "value": value }))
         }
-        "instances.list" => {
+        Request::InstancesList {} => {
             let profile = shared.profile();
             match profile.minecraft.launcher() {
                 LauncherBackend::Mcsr => {
@@ -744,11 +721,14 @@ fn dispatch(
                 }
             }
         }
-        "deps.check" => {
+        Request::DepsCheck {} => {
             let report = deps::check(&shared.profile());
             Ok(serde_json::to_value(report).unwrap_or(Value::Null))
         }
-        "session.start" => {
+        Request::SessionStart {
+            start_tools,
+            close_prism,
+        } => {
             let mut engine = lock(&shared.engine);
             if lock(&shared.session).status == "running" {
                 return Err(RpcError::from(Error::Session(
@@ -759,8 +739,8 @@ fn dispatch(
             engine.reload_profile().map_err(RpcError::from)?;
             let profile = engine.profile().clone();
             let options = session::StartOptions {
-                start_tools: optional_bool(params, "startTools").unwrap_or(true),
-                close_prism: optional_bool(params, "closePrism").unwrap_or(false),
+                start_tools: start_tools.unwrap_or(true),
+                close_prism: close_prism.unwrap_or(false),
             };
             let report = session::start(
                 &engine.paths,
@@ -802,7 +782,7 @@ fn dispatch(
                 "monitorsApplied": report.monitors_applied,
             }))
         }
-        "session.stop" => {
+        Request::SessionStop {} => {
             let mut engine = lock(&shared.engine);
             engine.reload_profile().map_err(RpcError::from)?;
             let profile = engine.profile().clone();
@@ -827,7 +807,7 @@ fn dispatch(
                 json!({ "session": shared.session_json(), "warnings": report.warnings, "bindsRemoved": report.binds_removed, "monitorsRestored": report.monitors_restored }),
             )
         }
-        "session.lease" => {
+        Request::SessionLease {} => {
             info!(connection_id, "session lease acquired");
             if lock(&shared.session).status != "running" {
                 return Err(RpcError::from(Error::Session(
@@ -837,8 +817,8 @@ fn dispatch(
             *lock(&shared.lease) = Some(connection_id);
             Ok(json!({ "leased": true, "owner": connection_id, "session": shared.session_json() }))
         }
-        "session.status" => Ok(json!({ "session": shared.session_json() })),
-        "binds.list" => {
+        Request::SessionStatus {} => Ok(json!({ "session": shared.session_json() })),
+        Request::BindsList {} => {
             let profile = shared.profile();
             Ok(json!({
                 "toggleBinds": profile.binds.toggle_binds,
@@ -846,10 +826,8 @@ fn dispatch(
                 "custom": profile.binds.custom,
             }))
         }
-        "binds.set" => {
+        Request::BindsSet { kind, key, value } => {
             ensure_session_idle(shared, "edit binds")?;
-            let kind = required_str(params, "kind")?;
-            let key = required_str(params, "key")?;
             let mut profile = shared.profile();
             match kind.as_str() {
                 "toggle" => {
@@ -857,16 +835,16 @@ fn dispatch(
                     profile.binds.toggle_binds = Some(key);
                 }
                 "mode" => {
-                    let value = required_str(params, "value")?;
-                    config::validate_bind_spec(&value).map_err(RpcError::from)?;
-                    profile.binds.mode_switch.insert(key, value);
+                    let value = value
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| RpcError::invalid("missing value"))?;
+                    config::validate_bind_spec(value).map_err(RpcError::from)?;
+                    profile.binds.mode_switch.insert(key, value.to_string());
                 }
                 "custom" => {
                     config::validate_bind_spec(&key).map_err(RpcError::from)?;
-                    let value = params
-                        .get("value")
-                        .cloned()
-                        .ok_or_else(|| RpcError::invalid("missing value"))?;
+                    let value = value.ok_or_else(|| RpcError::invalid("missing value"))?;
                     let commands: config::BindCommands =
                         serde_json::from_value(value).map_err(|err| {
                             RpcError::invalid(format!("invalid custom bind value: {err}"))
@@ -885,10 +863,9 @@ fn dispatch(
                 json!({ "toggleBinds": profile.binds.toggle_binds, "modeSwitch": profile.binds.mode_switch, "custom": profile.binds.custom, "refresh": refresh }),
             )
         }
-        "binds.remove" => {
+        Request::BindsRemove { kind, key } => {
             ensure_session_idle(shared, "edit binds")?;
-            let kind = required_str(params, "kind")?;
-            let key = optional_str(params, "key").unwrap_or_default();
+            let key = key.unwrap_or_default();
             let mut profile = shared.profile();
             match kind.as_str() {
                 "toggle" => profile.binds.toggle_binds = None,
@@ -910,8 +887,7 @@ fn dispatch(
                 json!({ "toggleBinds": profile.binds.toggle_binds, "modeSwitch": profile.binds.mode_switch, "custom": profile.binds.custom, "refresh": refresh }),
             )
         }
-        "binds.toggle" => {
-            let enabled = optional_bool(params, "enabled");
+        Request::BindsToggle { enabled } => {
             let mut engine = lock(&shared.engine);
             let outcome = engine.toggle_binds(enabled).map_err(RpcError::from)?;
             shared.emit(
@@ -920,20 +896,21 @@ fn dispatch(
             );
             Ok(json!({ "enabled": outcome.enabled, "changed": outcome.changed }))
         }
-        "binds.custom" => {
-            let key = required_str(params, "key")?;
+        Request::BindsCustom { key } => {
             let mut engine = lock(&shared.engine);
             let ran = engine.custom_bind(&key).map_err(RpcError::from)?;
             Ok(json!({ "ran": ran, "key": key }))
         }
-        "mode.get" => {
+        Request::ModeGet {} => {
             let engine = lock(&shared.engine);
             let mode = engine.store.current_mode().map_err(RpcError::from)?;
             Ok(json!({ "mode": mode, "available": modes::available_modes(engine.profile()) }))
         }
-        "mode.set" => {
-            let requested = required_str(params, "mode")?;
-            let force = optional_bool(params, "force").unwrap_or(false);
+        Request::ModeSet {
+            mode: requested,
+            force,
+        } => {
+            let force = force.unwrap_or(false);
             let mut engine = lock(&shared.engine);
             let outcome = engine
                 .user_set_mode(&requested, force)
@@ -951,8 +928,7 @@ fn dispatch(
                 "blocked": outcome.blocked,
             }))
         }
-        "mode.apply" => {
-            let requested = required_str(params, "mode")?;
+        Request::ModeApply { mode: requested } => {
             let mut engine = lock(&shared.engine);
             let outcome = engine
                 .apply_mode_exact(&requested)
@@ -968,7 +944,7 @@ fn dispatch(
                 "changed": outcome.changed,
             }))
         }
-        "state.get" => {
+        Request::StateGet {} => {
             let engine = lock(&shared.engine);
             let status = engine.status(SystemTime::now()).map_err(RpcError::from)?;
             let raw = status
@@ -981,21 +957,21 @@ fn dispatch(
                 "raw": raw,
             }))
         }
-        "state.watch" | "events.subscribe" => Ok(json!({ "subscribed": true })),
-        "observer.start" => {
+        Request::StateWatch {} | Request::EventsSubscribe {} => Ok(json!({ "subscribed": true })),
+        Request::ObserverStart {} => {
             let mut engine = lock(&shared.engine);
             engine.reload_profile().map_err(RpcError::from)?;
             engine.set_observing(true);
             let _ = session::write_observer_pid(&engine.store, std::process::id());
             Ok(json!({ "observing": true }))
         }
-        "observer.stop" => {
+        Request::ObserverStop {} => {
             let mut engine = lock(&shared.engine);
             engine.set_observing(false);
             let _ = engine.store.remove(hyprmcsr_core::state::OBSERVE_STATE_PID);
             Ok(json!({ "observing": false }))
         }
-        "monitors.get" => {
+        Request::MonitorsGet {} => {
             let engine = lock(&shared.engine);
             let profile = engine.profile();
             let config_value = profile
@@ -1046,25 +1022,24 @@ fn dispatch(
                 "error": error,
             }))
         }
-        "monitors.set" => {
+        Request::MonitorsSet { config } => {
             ensure_session_idle(shared, "edit monitors")?;
-            let value = params.get("config").cloned().unwrap_or(Value::Null);
-            let monitors: Option<config::Monitors> =
-                if value.is_null() {
-                    None
-                } else {
+            let config: Option<config::Monitors> = match config {
+                Some(value) if !value.is_null() => {
                     Some(serde_json::from_value(value).map_err(|err| {
                         RpcError::invalid(format!("invalid monitors config: {err}"))
                     })?)
-                };
+                }
+                _ => None,
+            };
             let mut profile = shared.profile();
-            profile.monitors = monitors;
+            profile.monitors = config;
             config::validate_profile(&profile).map_err(RpcError::from)?;
             config::save_profile(&shared.paths, &profile).map_err(RpcError::from)?;
             lock(&shared.engine).set_profile(profile.clone());
             Ok(json!({ "config": profile.monitors }))
         }
-        "monitors.apply" => {
+        Request::MonitorsApply {} => {
             let engine = lock(&shared.engine);
             let profile = engine.profile().clone();
             let report =
@@ -1072,7 +1047,7 @@ fn dispatch(
                     .map_err(RpcError::from)?;
             Ok(serde_json::to_value(report).unwrap_or(Value::Null))
         }
-        "monitors.restore" => {
+        Request::MonitorsRestore {} => {
             let engine = lock(&shared.engine);
             let profile = engine.profile().clone();
             let report =
@@ -1080,17 +1055,18 @@ fn dispatch(
                     .map_err(RpcError::from)?;
             Ok(serde_json::to_value(report).unwrap_or(Value::Null))
         }
-        "programs.preview" => {
-            let command = required_str(params, "command")?;
-            let name = optional_str(params, "name").unwrap_or_default();
-            let remember_pid = optional_bool(params, "rememberPid").unwrap_or(false);
+        Request::ProgramsPreview {
+            command,
+            name,
+            remember_pid,
+        } => {
+            let name = name.unwrap_or_default();
+            let remember_pid = remember_pid.unwrap_or(false);
             let plan = hyprmcsr_core::programs::preview(&name, &command, remember_pid)
                 .map_err(RpcError::from)?;
             Ok(serde_json::to_value(plan).unwrap_or(Value::Null))
         }
-        "repositories.add" => {
-            let name = required_str(params, "name")?;
-            let repository = required_str(params, "repository")?;
+        Request::RepositoriesAdd { name, repository } => {
             config::validate_repository_name(&name).map_err(RpcError::from)?;
             config::validate_repository_slug(&repository).map_err(RpcError::from)?;
             let mut repos = jars::ensure_repositories(&shared.paths).map_err(RpcError::from)?;
@@ -1103,10 +1079,12 @@ fn dispatch(
             config::save_repositories(&shared.paths, &repos).map_err(RpcError::from)?;
             Ok(json!({ "repositories": repos.jar }))
         }
-        "repositories.update" => {
-            let original = required_str(params, "name")?;
-            let new_name = optional_str(params, "newName").unwrap_or_else(|| original.clone());
-            let repository = required_str(params, "repository")?;
+        Request::RepositoriesUpdate {
+            name: original,
+            repository,
+            new_name,
+        } => {
+            let new_name = new_name.unwrap_or_else(|| original.clone());
             config::validate_repository_name(&new_name).map_err(RpcError::from)?;
             config::validate_repository_slug(&repository).map_err(RpcError::from)?;
             let mut repos = jars::ensure_repositories(&shared.paths).map_err(RpcError::from)?;
@@ -1127,8 +1105,7 @@ fn dispatch(
             config::save_repositories(&shared.paths, &repos).map_err(RpcError::from)?;
             Ok(json!({ "repositories": repos.jar }))
         }
-        "repositories.remove" => {
-            let name = required_str(params, "name")?;
+        Request::RepositoriesRemove { name } => {
             let mut repos = jars::ensure_repositories(&shared.paths).map_err(RpcError::from)?;
             let Some(key) = repository_key(&repos.jar, &name) else {
                 return Err(RpcError::from(Error::Config(format!(
@@ -1139,7 +1116,7 @@ fn dispatch(
             config::save_repositories(&shared.paths, &repos).map_err(RpcError::from)?;
             Ok(json!({ "repositories": repos.jar }))
         }
-        "jars.list" => {
+        Request::JarsList {} => {
             let profile = shared.profile();
             let repos = jars::ensure_repositories(&shared.paths).map_err(RpcError::from)?;
             let dir = jars::jars_dir(&shared.paths, &profile).map_err(RpcError::from)?;
@@ -1154,19 +1131,8 @@ fn dispatch(
                 .unwrap_or_default();
             Ok(json!({ "repositories": repos.jar, "installed": installed }))
         }
-        "jars.run" => {
-            let name = required_str(params, "name")?;
-            let args: Vec<String> = params
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
+        Request::JarsRun { name, args } => {
+            let args = args.unwrap_or_default();
             let profile = shared.profile();
             let (jar, _key) =
                 jars::ensure_jar(&shared.paths, &profile, &name).map_err(RpcError::from)?;
@@ -1194,22 +1160,23 @@ fn dispatch(
             .map_err(RpcError::from)?;
             Ok(json!({ "pid": spawned.pid, "jar": jar.display().to_string() }))
         }
-        "audio.status" => {
+        Request::AudioStatus {} => {
             let status = audio::status(&shared.paths.env).map_err(RpcError::from)?;
             Ok(serde_json::to_value(status).unwrap_or(Value::Null))
         }
-        "audio.enable" => {
-            let target = optional_str(params, "target");
+        Request::AudioEnable { target } => {
             let status =
                 audio::enable(&shared.paths.env, target.as_deref()).map_err(RpcError::from)?;
             Ok(serde_json::to_value(status).unwrap_or(Value::Null))
         }
-        "audio.disable" => {
+        Request::AudioDisable {} => {
             let status = audio::disable(&shared.paths.env).map_err(RpcError::from)?;
             Ok(serde_json::to_value(status).unwrap_or(Value::Null))
         }
-        "wrapper.configure" => {
-            let close = optional_bool(params, "closeIfRunning").unwrap_or(false);
+        Request::WrapperConfigure {
+            close_if_running: close,
+        } => {
+            let close = close.unwrap_or(false);
             let mut engine = lock(&shared.engine);
             engine.reload_profile().map_err(RpcError::from)?;
             let profile = engine.profile().clone();
@@ -1238,13 +1205,13 @@ fn dispatch(
                 }
             }
         }
-        "worlds.delete" => {
-            let pattern = required_str(params, "regex")?;
-            let keep = params
-                .get("keep")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| RpcError::invalid("missing keep"))? as usize;
-            let root = match optional_str(params, "minecraftRoot") {
+        Request::WorldsDelete {
+            regex: pattern,
+            keep,
+            minecraft_root,
+        } => {
+            let keep = keep as usize;
+            let root = match minecraft_root {
                 Some(root) => PathBuf::from(root),
                 None => {
                     let profile;
@@ -1280,9 +1247,8 @@ fn dispatch(
                 worlds::delete_old_worlds(&root, &pattern, keep).map_err(RpcError::from)?;
             Ok(json!({ "deleted": deleted }))
         }
-        "log.tail" => {
-            let file = required_str(params, "file")?;
-            let lines = params.get("lines").and_then(Value::as_u64).unwrap_or(200) as usize;
+        Request::LogTail { file, lines } => {
+            let lines = lines.unwrap_or(200) as usize;
             let log_dir = shared.paths.log_dir().map_err(RpcError::from)?;
             let name = Path::new(&file)
                 .file_name()
@@ -1293,7 +1259,6 @@ fn dispatch(
             let collected: Vec<&str> = collected.into_iter().rev().collect();
             Ok(json!({ "lines": collected }))
         }
-        other => Err(RpcError::method(format!("unknown method {other:?}"))),
     }
 }
 
@@ -1307,25 +1272,6 @@ fn live_json(live: &hyprmcsr_core::observer::LiveStatus) -> Value {
         "wallLockActive": live.wall_lock_active,
         "modifiedMs": live.modified_ms,
     })
-}
-
-fn required_str(params: &Value, key: &str) -> std::result::Result<String, RpcError> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| RpcError::invalid(format!("missing string parameter {key:?}")))
-}
-
-fn optional_str(params: &Value, key: &str) -> Option<String> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-}
-
-fn optional_bool(params: &Value, key: &str) -> Option<bool> {
-    params.get(key).and_then(Value::as_bool)
 }
 
 fn repository_key(

@@ -1,0 +1,702 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::audio::AudioStatus;
+use crate::config::{Monitors, Profile};
+use crate::deps::DependencyReport;
+use crate::monitors::Layouts;
+use crate::programs::ProgramPlan;
+pub use crate::version::VersionInfo;
+
+/// One JSON-RPC request from a client to the per-profile daemon.
+///
+/// The wire format stays a JSON object with `method` and `params`, so the
+/// socket remains debuggable with ordinary tools.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all_fields = "camelCase")]
+pub enum Request {
+    #[serde(rename = "version")]
+    Version {},
+    #[serde(rename = "daemon.status")]
+    DaemonStatus {},
+    #[serde(rename = "daemon.stop")]
+    DaemonStop {},
+    #[serde(rename = "status")]
+    Status {},
+    #[serde(rename = "profiles.list")]
+    ProfilesList {},
+    #[serde(rename = "profiles.get")]
+    ProfilesGet { name: String },
+    #[serde(rename = "profiles.create")]
+    ProfilesCreate {
+        name: String,
+        #[serde(default)]
+        base: Option<String>,
+    },
+    #[serde(rename = "profiles.duplicate")]
+    ProfilesDuplicate { from: String, to: String },
+    #[serde(rename = "profiles.delete")]
+    ProfilesDelete { name: String },
+    #[serde(rename = "profiles.default")]
+    ProfilesDefault { name: String },
+    #[serde(rename = "config.validate")]
+    ConfigValidate {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    #[serde(rename = "config.validateValue")]
+    ConfigValidateValue { value: Value },
+    #[serde(rename = "config.get")]
+    ConfigGet {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    #[serde(rename = "config.set")]
+    ConfigSet {
+        path: String,
+        value: Value,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    #[serde(rename = "config.replace")]
+    ConfigReplace {
+        value: Value,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    #[serde(rename = "instances.list")]
+    InstancesList {},
+    #[serde(rename = "deps.check")]
+    DepsCheck {},
+    #[serde(rename = "session.start")]
+    SessionStart {
+        #[serde(default)]
+        start_tools: Option<bool>,
+        #[serde(default)]
+        close_prism: Option<bool>,
+    },
+    #[serde(rename = "session.stop")]
+    SessionStop {},
+    #[serde(rename = "session.lease")]
+    SessionLease {},
+    #[serde(rename = "session.status")]
+    SessionStatus {},
+    #[serde(rename = "binds.list")]
+    BindsList {},
+    #[serde(rename = "binds.set")]
+    BindsSet {
+        kind: String,
+        key: String,
+        #[serde(default)]
+        value: Option<Value>,
+    },
+    #[serde(rename = "binds.remove")]
+    BindsRemove {
+        kind: String,
+        #[serde(default)]
+        key: Option<String>,
+    },
+    #[serde(rename = "binds.toggle")]
+    BindsToggle {
+        #[serde(default)]
+        enabled: Option<bool>,
+    },
+    #[serde(rename = "binds.custom")]
+    BindsCustom { key: String },
+    #[serde(rename = "mode.get")]
+    ModeGet {},
+    #[serde(rename = "mode.set")]
+    ModeSet {
+        mode: String,
+        #[serde(default)]
+        force: Option<bool>,
+    },
+    #[serde(rename = "mode.apply")]
+    ModeApply { mode: String },
+    #[serde(rename = "state.get")]
+    StateGet {},
+    #[serde(rename = "state.watch")]
+    StateWatch {},
+    #[serde(rename = "events.subscribe")]
+    EventsSubscribe {},
+    #[serde(rename = "observer.start")]
+    ObserverStart {},
+    #[serde(rename = "observer.stop")]
+    ObserverStop {},
+    #[serde(rename = "monitors.get")]
+    MonitorsGet {},
+    #[serde(rename = "monitors.set")]
+    MonitorsSet {
+        #[serde(default)]
+        config: Option<Value>,
+    },
+    #[serde(rename = "monitors.apply")]
+    MonitorsApply {},
+    #[serde(rename = "monitors.restore")]
+    MonitorsRestore {},
+    #[serde(rename = "programs.preview")]
+    ProgramsPreview {
+        command: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        remember_pid: Option<bool>,
+    },
+    #[serde(rename = "repositories.add")]
+    RepositoriesAdd { name: String, repository: String },
+    #[serde(rename = "repositories.update")]
+    RepositoriesUpdate {
+        name: String,
+        repository: String,
+        #[serde(default)]
+        new_name: Option<String>,
+    },
+    #[serde(rename = "repositories.remove")]
+    RepositoriesRemove { name: String },
+    #[serde(rename = "jars.list")]
+    JarsList {},
+    #[serde(rename = "jars.run")]
+    JarsRun {
+        name: String,
+        #[serde(default)]
+        args: Option<Vec<String>>,
+    },
+    #[serde(rename = "audio.status")]
+    AudioStatus {},
+    #[serde(rename = "audio.enable")]
+    AudioEnable {
+        #[serde(default)]
+        target: Option<String>,
+    },
+    #[serde(rename = "audio.disable")]
+    AudioDisable {},
+    #[serde(rename = "wrapper.configure")]
+    WrapperConfigure {
+        #[serde(default)]
+        close_if_running: Option<bool>,
+    },
+    #[serde(rename = "worlds.delete")]
+    WorldsDelete {
+        regex: String,
+        keep: u32,
+        #[serde(default)]
+        minecraft_root: Option<String>,
+    },
+    #[serde(rename = "log.tail")]
+    LogTail {
+        file: String,
+        #[serde(default)]
+        lines: Option<u32>,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub started_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub is_current: bool,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub valid: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profiles {
+    #[serde(default)]
+    pub profiles: Vec<ProfileEntry>,
+    #[serde(default)]
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveState {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub world: Option<String>,
+    #[serde(default)]
+    pub screen: Option<String>,
+    #[serde(default)]
+    pub pause: Option<bool>,
+}
+
+impl LiveState {
+    pub fn source_label(&self) -> &str {
+        match self.source.as_deref() {
+            Some("wall") => "Wall",
+            Some("in-world") | Some("inworld") => "In world",
+            Some("loading") => "Loading",
+            Some("menu") => "Menu",
+            Some("none") | None | Some("") => "Unknown",
+            Some(other) => other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub exists: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserverInfo {
+    #[serde(default)]
+    pub observing: bool,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub session: SessionInfo,
+    #[serde(default)]
+    pub live_state: LiveState,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub available_modes: Vec<String>,
+    #[serde(default)]
+    pub binds_enabled: bool,
+    #[serde(default)]
+    pub window: WindowInfo,
+    #[serde(default)]
+    pub minecraft_root: Option<String>,
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub observer: ObserverInfo,
+    #[serde(default)]
+    pub wall_lock_ms: u64,
+}
+
+impl Status {
+    pub fn running(&self) -> bool {
+        self.session.status == "running"
+    }
+
+    pub fn session_label(&self) -> &str {
+        match self.session.status.as_str() {
+            "" | "stopped" => "Stopped",
+            "starting" => "Starting",
+            "running" => "Running",
+            "stopping" => "Stopping",
+            other => other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStatus {
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub socket: String,
+    #[serde(default)]
+    pub started_ms: u64,
+    #[serde(default)]
+    pub uptime_ms: u64,
+    #[serde(default)]
+    pub observing: bool,
+    #[serde(default)]
+    pub session: SessionInfo,
+    #[serde(default)]
+    pub lease: bool,
+    #[serde(default)]
+    pub protocol: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileDetail {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    pub config: Profile,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilePath {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedProfile {
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultProfile {
+    #[serde(default)]
+    pub default: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidateReport {
+    #[serde(default)]
+    pub valid: bool,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindRefresh {
+    #[serde(default)]
+    pub refreshed: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub applied: Option<usize>,
+    #[serde(default)]
+    pub errors: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigValue {
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default)]
+    pub refresh: Option<BindRefresh>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub minecraft_root: String,
+    #[serde(default)]
+    pub has_hermes: bool,
+    #[serde(default)]
+    pub has_instance_cfg: bool,
+}
+
+impl InstanceEntry {
+    pub fn label(&self) -> String {
+        if self.name.is_empty() || self.name == self.id {
+            self.id.clone()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Instances {
+    #[serde(default)]
+    pub launcher: String,
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub flatpak: bool,
+    #[serde(default)]
+    pub instances: Vec<InstanceEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStartReport {
+    #[serde(default)]
+    pub session: SessionInfo,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub binds_applied: usize,
+    #[serde(default)]
+    pub binds_errors: Vec<String>,
+    #[serde(default)]
+    pub wrapper_updated: usize,
+    #[serde(default)]
+    pub autolaunch: Option<String>,
+    #[serde(default)]
+    pub observe_state: bool,
+    #[serde(default)]
+    pub monitors_applied: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStopReport {
+    #[serde(default)]
+    pub session: SessionInfo,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub binds_removed: usize,
+    #[serde(default)]
+    pub monitors_restored: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStatusReport {
+    #[serde(default)]
+    pub session: SessionInfo,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseReport {
+    #[serde(default)]
+    pub leased: bool,
+    #[serde(default)]
+    pub owner: u64,
+    #[serde(default)]
+    pub session: SessionInfo,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Binds {
+    #[serde(default)]
+    pub toggle_binds: Option<String>,
+    #[serde(default)]
+    pub mode_switch: BTreeMap<String, String>,
+    #[serde(default)]
+    pub custom: Value,
+    #[serde(default)]
+    pub refresh: Option<BindRefresh>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindsToggleReport {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindsCustomReport {
+    #[serde(default)]
+    pub ran: bool,
+    #[serde(default)]
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeGetReport {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub available: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeSetReport {
+    #[serde(default)]
+    pub previous: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeApplyReport {
+    #[serde(default)]
+    pub applied: bool,
+    #[serde(default)]
+    pub previous: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateGetReport {
+    #[serde(default)]
+    pub live_state: LiveState,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub raw: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribedReport {
+    #[serde(default)]
+    pub subscribed: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserverReport {
+    #[serde(default)]
+    pub observing: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub width: f64,
+    #[serde(default)]
+    pub height: f64,
+    #[serde(default)]
+    pub scale: f64,
+    #[serde(default)]
+    pub refresh_rate: f64,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub focused: bool,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub available_modes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorData {
+    #[serde(default)]
+    pub config: Option<Value>,
+    #[serde(default)]
+    pub defaults: Value,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub monitors: Vec<MonitorInfo>,
+    #[serde(default)]
+    pub layouts: Option<Layouts>,
+    #[serde(default)]
+    pub saved: Value,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorsSetReport {
+    #[serde(default)]
+    pub config: Option<Monitors>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoriesReport {
+    #[serde(default)]
+    pub repositories: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JarsInfo {
+    #[serde(default)]
+    pub repositories: BTreeMap<String, String>,
+    #[serde(default)]
+    pub installed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JarsRunReport {
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub jar: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrapperReport {
+    #[serde(default)]
+    pub updated: Value,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldsDeleteReport {
+    #[serde(default)]
+    pub deleted: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogTailReport {
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+
+/// Responses that carry an existing core type unchanged.
+pub type VersionReport = VersionInfo;
+pub type DependencyCheckReport = DependencyReport;
+pub type AudioStatusReport = AudioStatus;
+pub type ProgramsPreviewReport = ProgramPlan;
