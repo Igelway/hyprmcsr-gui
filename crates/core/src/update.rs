@@ -150,7 +150,7 @@ fn default_repo_dir() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     for ancestor in exe.ancestors().take(6) {
-        if ancestor.join(".git").is_dir() || ancestor.join("VERSION").is_file() {
+        if ancestor.join(".git").exists() {
             return Some(ancestor.to_path_buf());
         }
     }

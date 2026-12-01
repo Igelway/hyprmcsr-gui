@@ -5,7 +5,14 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/packaging/dist"
-VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+VERSION="${HYPRMCSR_VERSION:-}"
+if [ -z "$VERSION" ]; then
+  VERSION="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null | sed 's/^v//' || true)"
+fi
+if [ -z "$VERSION" ]; then
+  VERSION="$(awk -F'"' '/^\[workspace\.package\]/ { s = 1; next } /^\[/ { s = 0 } s && /^version[[:space:]]*=/ { print $2; exit }' "$ROOT/Cargo.toml")"
+fi
+[ -n "$VERSION" ] || { echo "error: cannot determine version (no git tag, no Cargo version)" >&2; exit 1; }
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 mkdir -p "$DIST"
 

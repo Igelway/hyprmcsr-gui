@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release helper for hyprmcsr.
 #
-# - optionally bumps VERSION / Cargo.toml / CHANGELOG.md
+# - optionally bumps Cargo.toml / CHANGELOG.md (the version itself comes from git tags)
 # - runs fmt, clippy and the test suite
 # - builds the release binaries and packages them via packaging/package.sh
 # - optionally commits the version files, tags the release and pushes it
@@ -12,7 +12,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-VERSION_FILE="$ROOT/VERSION"
 CARGO_FILE="$ROOT/Cargo.toml"
 CHANGELOG_FILE="$ROOT/CHANGELOG.md"
 
@@ -32,11 +31,11 @@ usage() {
 Usage: scripts/release.sh [options]
 
 Options:
-  --version X.Y.Z     Release this version (updates VERSION, Cargo.toml, CHANGELOG.md)
+  --version X.Y.Z     Release this version (updates Cargo.toml and CHANGELOG.md)
   --bump patch|minor|major
-                      Bump the current VERSION and update the files
+                      Bump the current version (latest git tag) and update the files
   --tag               Create an annotated git tag vX.Y.Z after packaging
-  --commit            Commit VERSION, Cargo.toml, Cargo.lock and CHANGELOG.md
+  --commit            Commit Cargo.toml, Cargo.lock and CHANGELOG.md
   --push              Push the current branch and (with --tag) the tag
   --remote NAME       Remote for --push (default: origin)
   --skip-checks       Skip fmt, clippy and cargo test
@@ -66,7 +65,13 @@ run() {
 }
 
 current_version() {
-    tr -d '[:space:]' < "$VERSION_FILE"
+    local tag
+    tag="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+    if [ -n "$tag" ]; then
+        printf '%s\n' "${tag#v}"
+        return
+    fi
+    cargo_workspace_version
 }
 
 cargo_workspace_version() {
@@ -85,8 +90,6 @@ write_version_files() {
     local version="$1"
     local today
     today="$(date +%F)"
-
-    printf '%s\n' "$version" > "$VERSION_FILE"
 
     local tmp
     tmp="$(mktemp)"
@@ -243,7 +246,7 @@ fi
 CARGO_VERSION="$(cargo_workspace_version)"
 [ -n "$CARGO_VERSION" ] || die "could not read [workspace.package] version from Cargo.toml"
 if [ -z "$EXPLICIT_VERSION" ] && [ -z "$BUMP" ] && [ "$CARGO_VERSION" != "$CURRENT_VERSION" ]; then
-    die "VERSION ($CURRENT_VERSION) and Cargo.toml ($CARGO_VERSION) differ; use --version or --bump"
+    die "latest git tag ($CURRENT_VERSION) and Cargo.toml ($CARGO_VERSION) differ; use --version or --bump"
 fi
 
 VERSION_CHANGED=false
@@ -294,10 +297,10 @@ fi
 
 if $COMMIT; then
     git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository"
-    if [ -n "$(git -C "$ROOT" status --porcelain -- VERSION Cargo.toml Cargo.lock CHANGELOG.md)" ]; then
+    if [ -n "$(git -C "$ROOT" status --porcelain -- Cargo.toml Cargo.lock CHANGELOG.md)" ]; then
         info "committing release files"
         git -C "$ROOT" commit -m "chore(release): v$TARGET_VERSION" -- \
-            VERSION Cargo.toml Cargo.lock CHANGELOG.md
+            Cargo.toml Cargo.lock CHANGELOG.md
     else
         info "no release file changes to commit"
     fi

@@ -9,10 +9,14 @@
   injection into the instance options (preserving unknown fields, idempotent,
   with restore data), and a launcher picker plus MCSR fields in the GUI Profile
   tab. PrismLauncher remains the default and is unchanged.
-- `scripts/release.sh`: optional version bump (`VERSION`, `Cargo.toml`,
+- `scripts/release.sh`: optional version bump (`Cargo.toml`,
   `CHANGELOG.md`), fmt/clippy/tests, packaging, and opt-in commit/tag/push.
 
 ### Changed
+- The version is now derived from the git tag at build time
+  (`git describe --tags --dirty`, falling back to `CARGO_PKG_VERSION`). The
+  `VERSION` file is gone; packaging reads the latest tag, and self-update
+  detects the repository by `.git` only.
 - Replaced the Tauri v2 + Svelte/TypeScript GUI with a native Rust GUI built on
   Iced. No WebKitGTK/GTK or Node.js toolchain is needed to build or run it.
 - The GUI is now split into a compact, non-scrolling main window (profile,
