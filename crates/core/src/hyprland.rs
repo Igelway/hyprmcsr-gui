@@ -237,6 +237,22 @@ impl Hyprland {
         self.run_mode_call(|ipc| Ok(resize_call(ipc, address, width, height)))
     }
 
+    /// Resizes and repositions the window. On Lua IPC both apply in one frame
+    /// (single eval); legacy IPC issues the two dispatches separately.
+    pub fn resize_and_place(
+        &self,
+        address: &str,
+        width: u32,
+        height: u32,
+        placement: WindowPlacement,
+    ) -> Result<()> {
+        self.run_mode_calls(|ipc| {
+            Ok(resize_and_place_call(
+                ipc, address, width, height, placement,
+            ))
+        })
+    }
+
     pub fn center_window(&self, address: &str) -> Result<()> {
         self.run_mode_call(|ipc| Ok(center_call(ipc, address)))
     }
@@ -329,8 +345,14 @@ impl Hyprland {
     /// (compositor restart, provider switch) and the call is retried once
     /// when the mode changed.
     fn run_mode_call(&self, build: impl Fn(IpcMode) -> Result<Vec<String>>) -> Result<()> {
+        self.run_mode_calls(|ipc| Ok(vec![build(ipc)?]))
+    }
+
+    /// Like `run_mode_call`, but the builder may return several hyprctl runs
+    /// that form one unit: the re-detect retry covers the whole unit.
+    fn run_mode_calls(&self, build: impl Fn(IpcMode) -> Result<Vec<Vec<String>>>) -> Result<()> {
         let mode = self.mode();
-        let err = match self.runner.run(&build(mode)?) {
+        let err = match self.run_all(build(mode)?) {
             Ok(_) => return Ok(()),
             Err(err) => err,
         };
@@ -338,7 +360,14 @@ impl Hyprland {
         if refreshed == mode {
             return Err(err);
         }
-        self.runner.run(&build(refreshed)?).map(|_| ())
+        self.run_all(build(refreshed)?)
+    }
+
+    fn run_all(&self, calls: Vec<Vec<String>>) -> Result<()> {
+        for call in calls {
+            self.runner.run(&call)?;
+        }
+        Ok(())
     }
 }
 
@@ -474,6 +503,81 @@ pub fn center_call(mode: IpcMode, address: &str) -> Vec<String> {
             format!("hl.dispatch(hl.dsp.window.center({{ window = \"address:{address}\" }}))"),
         ],
     }
+}
+
+/// Where a resized window should land. Fullscreen modes anchor at the
+/// monitor's top-left corner so layer surfaces like a top bar simply
+/// overlay the window; anything else centers like `centerwindow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowPlacement {
+    Corner { x: i32, y: i32 },
+    Centered,
+}
+
+pub fn move_window_call(mode: IpcMode, address: &str, x: i32, y: i32) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "movewindowpixel".into(),
+            format!("exact {x} {y},address:{address}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, window = \"address:{address}\" }}))"
+            ),
+        ],
+    }
+}
+
+/// The hyprctl invocations for a resize + reposition. On Lua IPC both run as
+/// a single eval so they apply in the same frame (two dispatches show a
+/// visible intermediate position); legacy IPC keeps the two dispatches.
+pub fn resize_and_place_call(
+    mode: IpcMode,
+    address: &str,
+    width: u32,
+    height: u32,
+    placement: WindowPlacement,
+) -> Vec<Vec<String>> {
+    match placement {
+        WindowPlacement::Corner { x, y } => match mode {
+            IpcMode::Legacy => vec![
+                resize_call(mode, address, width, height),
+                move_window_call(mode, address, x, y),
+            ],
+            IpcMode::Lua => vec![vec![
+                "-q".into(),
+                "eval".into(),
+                format!(
+                    "(function() {} {} end)()",
+                    lua_body_resize(address, width, height),
+                    format!("hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, window = \"address:{address}\" }}))")
+                ),
+            ]],
+        },
+        WindowPlacement::Centered => match mode {
+            IpcMode::Legacy => vec![
+                resize_call(mode, address, width, height),
+                center_call(mode, address),
+            ],
+            IpcMode::Lua => vec![vec![
+                "-q".into(),
+                "eval".into(),
+                format!(
+                    "(function() {} {} end)()",
+                    lua_body_resize(address, width, height),
+                    format!("hl.dispatch(hl.dsp.window.center({{ window = \"address:{address}\" }}))")
+                ),
+            ]],
+        },
+    }
+}
+
+fn lua_body_resize(address: &str, width: u32, height: u32) -> String {
+    format!("hl.dispatch(hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"address:{address}\" }}))")
 }
 
 pub fn floating_call(mode: IpcMode, address: &str) -> Vec<String> {
@@ -885,6 +989,87 @@ mod tests {
         assert_eq!(
             move_cursor_call(IpcMode::Legacy, 960.0, 540.5),
             vec!["-q", "dispatch", "movecursor", "960", "540.5"]
+        );
+    }
+
+    #[test]
+    fn move_and_place_calls_golden() {
+        assert_eq!(
+            move_window_call(IpcMode::Legacy, "0x1", 2560, 0),
+            vec![
+                "-q",
+                "dispatch",
+                "movewindowpixel",
+                "exact 2560 0,address:0x1"
+            ]
+        );
+        assert_eq!(
+            move_window_call(IpcMode::Lua, "0x1", 2560, 0),
+            vec![
+                "-q",
+                "eval",
+                "hl.dispatch(hl.dsp.window.move({ x = 2560, y = 0, window = \"address:0x1\" }))"
+            ]
+        );
+        // Fullscreen: resize + corner anchor in a single eval so both apply
+        // in one frame.
+        assert_eq!(
+            resize_and_place_call(
+                IpcMode::Lua,
+                "0x1",
+                1920,
+                1080,
+                WindowPlacement::Corner { x: 2560, y: 0 }
+            ),
+            vec![vec![
+                "-q",
+                "eval",
+                "(function() hl.dispatch(hl.dsp.window.resize({ x = 1920, y = 1080, window = \"address:0x1\" })) hl.dispatch(hl.dsp.window.move({ x = 2560, y = 0, window = \"address:0x1\" })) end)()"
+            ]]
+        );
+        assert_eq!(
+            resize_and_place_call(IpcMode::Lua, "0x1", 350, 750, WindowPlacement::Centered),
+            vec![vec![
+                "-q",
+                "eval",
+                "(function() hl.dispatch(hl.dsp.window.resize({ x = 350, y = 750, window = \"address:0x1\" })) hl.dispatch(hl.dsp.window.center({ window = \"address:0x1\" })) end)()"
+            ]]
+        );
+        // Legacy IPC keeps the two-dispatch behavior (one hyprctl run each).
+        assert_eq!(
+            resize_and_place_call(
+                IpcMode::Legacy,
+                "0x1",
+                1920,
+                1080,
+                WindowPlacement::Corner { x: 2560, y: 0 }
+            ),
+            vec![
+                vec![
+                    "-q",
+                    "dispatch",
+                    "resizewindowpixel",
+                    "exact 1920 1080,address:0x1"
+                ],
+                vec![
+                    "-q",
+                    "dispatch",
+                    "movewindowpixel",
+                    "exact 2560 0,address:0x1"
+                ]
+            ]
+        );
+        assert_eq!(
+            resize_and_place_call(IpcMode::Legacy, "0x1", 350, 750, WindowPlacement::Centered),
+            vec![
+                vec![
+                    "-q",
+                    "dispatch",
+                    "resizewindowpixel",
+                    "exact 350 750,address:0x1"
+                ],
+                vec!["-q", "dispatch", "centerwindow"]
+            ]
         );
     }
 

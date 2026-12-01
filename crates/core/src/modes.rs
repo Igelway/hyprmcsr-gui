@@ -5,7 +5,7 @@ use tracing::{info, warn};
 use crate::commands::{run_commands, ChildEnv, RunMode};
 use crate::config::{validate_size, Profile};
 use crate::error::{Error, Result};
-use crate::hyprland::Hyprland;
+use crate::hyprland::{Hyprland, WindowPlacement};
 use crate::state::StateStore;
 use crate::state_machine::{binds_allowed_reason, read_live, wall_lock_from_env};
 
@@ -127,6 +127,7 @@ fn switch_impl(
     validate_size(size)?;
 
     let client = hypr.window(&window_address)?.ok_or(Error::WindowNotFound)?;
+    let mut placement = WindowPlacement::Centered;
     let (width, height) = if size == "fullscreen" {
         let monitor_id = client.monitor.as_deref().ok_or_else(|| {
             Error::Mode("cannot determine the monitor of the Minecraft window".to_string())
@@ -135,6 +136,15 @@ fn switch_impl(
             .monitor_by_id_or_name(monitor_id)?
             .ok_or_else(|| Error::Mode(format!("monitor {monitor_id:?} not found")))?;
         let (w, h) = monitor.logical_size();
+        // Anchor fullscreen at the monitor's top-left corner: the window
+        // covers the full monitor and layer surfaces like waybar simply
+        // overlay the top edge. Centering in the usable area would instead
+        // hide the top edge behind the bar and push the bottom edge
+        // off-screen.
+        placement = WindowPlacement::Corner {
+            x: monitor.x.round() as i32,
+            y: monitor.y.round() as i32,
+        };
         (w.round() as u32, h.round() as u32)
     } else {
         let (w, h) = size
@@ -171,8 +181,7 @@ fn switch_impl(
     store.set_current_mode(&next)?;
 
     hypr.focus_window(&window_address)?;
-    hypr.resize_window(&window_address, width, height)?;
-    hypr.center_window(&window_address)?;
+    hypr.resize_and_place(&window_address, width, height, placement)?;
     if let Some(value) = &sensitivity {
         hypr.set_sensitivity(value)?;
     }
