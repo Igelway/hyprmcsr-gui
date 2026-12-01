@@ -27,6 +27,7 @@ pub mod state_machine;
 pub mod status;
 pub mod update;
 pub mod version;
+pub mod viewer;
 pub mod worlds;
 pub mod wrapper;
 

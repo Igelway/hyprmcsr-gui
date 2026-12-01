@@ -287,6 +287,12 @@ pub fn destroy(
         report.warnings.extend(bind_report.errors);
     }
 
+    if let Err(err) = crate::viewer::stop(store) {
+        report
+            .warnings
+            .push(format!("could not stop viewer: {err}"));
+    }
+
     let snapshot = store.snapshot()?;
     let env = ChildEnv::from_state(paths, &snapshot);
     if !profile.on_destroy.is_empty() {
