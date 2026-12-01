@@ -1,9 +1,11 @@
 mod app;
 mod client;
 mod data;
+mod main_screen;
 mod monitor_editor;
+mod settings;
 mod style;
-mod view;
+mod ui;
 
 fn main() -> iced::Result {
     iced::daemon(app::App::title, app::App::update, app::App::view)

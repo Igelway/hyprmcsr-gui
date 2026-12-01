@@ -64,6 +64,22 @@ pub fn remove_path(root: &mut Value, path: &str) {
     }
 }
 
+pub fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
+/// Renders an `onStart`/`onDestroy` entry, which is either a string or an
+/// object with an `exec` field.
+pub fn command_text(entry: &Value) -> String {
+    if let Some(text) = entry.as_str() {
+        return text.to_string();
+    }
+    if let Some(text) = entry.get("exec").and_then(Value::as_str) {
+        return text.to_string();
+    }
+    entry.to_string()
+}
+
 /// Ensures the nested objects the GUI edits exist in a config value.
 pub fn ensure_profile_shape(config: &mut Value) {
     for path in [

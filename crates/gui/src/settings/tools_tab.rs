@@ -1,0 +1,244 @@
+use iced::widget::{button, column, horizontal_rule, horizontal_space, row, text, text_input};
+use iced::{Alignment, Element, Task};
+use regex::Regex;
+
+use crate::app::{self, Shared};
+use crate::client;
+use crate::settings::{self, ConfirmAction, Data, Reload};
+use crate::style;
+use crate::ui::{card, t_muted};
+use hyprmcsr_core::protocol::Request;
+
+#[derive(Debug, Clone, Default)]
+pub struct RepoForm {
+    pub original: Option<String>,
+    pub name: String,
+    pub slug: String,
+}
+
+#[derive(Default)]
+pub struct Tab {
+    pub repo_form: RepoForm,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    RepoName(String),
+    RepoSlug(String),
+    RepoSave,
+    RepoEdit(String),
+    RepoReset,
+    RequestDeleteRepo(String),
+    ConfirmDeleteRepo(String),
+    OpenRepo(String),
+}
+
+impl Message {
+    pub fn requires_unlocked(&self) -> bool {
+        matches!(
+            self,
+            Message::RepoName(_)
+                | Message::RepoSlug(_)
+                | Message::RepoSave
+                | Message::RepoEdit(_)
+                | Message::RepoReset
+                | Message::RequestDeleteRepo(_)
+                | Message::ConfirmDeleteRepo(_)
+        )
+    }
+}
+
+impl Tab {
+    pub fn update(
+        &mut self,
+        message: Message,
+        data: &mut Data,
+        shared: &mut Shared,
+    ) -> Task<app::Message> {
+        match message {
+            Message::RepoName(value) => {
+                self.repo_form.name = value;
+                Task::none()
+            }
+            Message::RepoSlug(value) => {
+                self.repo_form.slug = value;
+                Task::none()
+            }
+            Message::RepoSave => {
+                let name = self.repo_form.name.trim().to_string();
+                let slug = self.repo_form.slug.trim().to_string();
+                if !settings::valid_name(&name) {
+                    return shared.fail("Invalid repository name.");
+                }
+                let slug_ok = Regex::new(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+                    .map(|re| re.is_match(&slug))
+                    .unwrap_or(false);
+                if !slug_ok {
+                    return shared.fail("Invalid GitHub repository. Expected owner/repo.");
+                }
+                shared.busy = true;
+                shared.error.clear();
+                let original = self.repo_form.original.clone();
+                let label = if original.is_some() {
+                    format!("Repository “{name}” updated.")
+                } else {
+                    format!("Repository “{name}” added.")
+                };
+                let task = match original {
+                    Some(original) => app::rpc_task(
+                        Some(shared.profile.clone()),
+                        Request::RepositoriesUpdate {
+                            name: original,
+                            repository: slug,
+                            new_name: Some(name),
+                        },
+                        move |result| settings::done_message(label.clone(), Reload::Jars, result),
+                    ),
+                    None => app::rpc_task(
+                        Some(shared.profile.clone()),
+                        Request::RepositoriesAdd {
+                            name,
+                            repository: slug,
+                        },
+                        move |result| settings::done_message(label.clone(), Reload::Jars, result),
+                    ),
+                };
+                self.repo_form = RepoForm::default();
+                task
+            }
+            Message::RepoEdit(name) => {
+                let slug = shared
+                    .jars
+                    .as_ref()
+                    .and_then(|jars| jars.repositories.get(&name))
+                    .cloned()
+                    .unwrap_or_default();
+                self.repo_form = RepoForm {
+                    original: Some(name.clone()),
+                    name,
+                    slug,
+                };
+                Task::none()
+            }
+            Message::RepoReset => {
+                self.repo_form = RepoForm::default();
+                Task::none()
+            }
+            Message::RequestDeleteRepo(name) => {
+                data.confirm = Some((
+                    format!("Delete repository “{name}”?"),
+                    ConfirmAction::Repo(name),
+                ));
+                Task::none()
+            }
+            Message::ConfirmDeleteRepo(name) => {
+                data.confirm = None;
+                shared.busy = true;
+                shared.error.clear();
+                let label = format!("Repository “{name}” removed.");
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::RepositoriesRemove { name },
+                    move |result| settings::done_message(label.clone(), Reload::Jars, result),
+                )
+            }
+            Message::OpenRepo(slug) => {
+                if let Err(err) = client::open_url(&format!("https://github.com/{slug}")) {
+                    shared.error = err;
+                }
+                Task::none()
+            }
+        }
+    }
+
+    pub fn view(&self, _data: &Data, shared: &Shared) -> Element<'_, Message> {
+        let mut repos = column![].spacing(6);
+        let repositories = shared
+            .jars
+            .as_ref()
+            .map(|jars| jars.repositories.clone())
+            .unwrap_or_default();
+        if repositories.is_empty() {
+            repos = repos.push(t_muted("No repositories configured yet."));
+        }
+        for (name, slug) in repositories {
+            repos = repos.push(
+                row![
+                    column![text(name.clone()).size(14), t_muted(slug.clone()).size(11)].spacing(1),
+                    horizontal_space(),
+                    button(text("Open"))
+                        .on_press(Message::OpenRepo(slug.clone()))
+                        .style(style::secondary_button),
+                    button(text("Edit"))
+                        .on_press(Message::RepoEdit(name.clone()))
+                        .style(style::secondary_button),
+                    button(text("Delete"))
+                        .on_press(Message::RequestDeleteRepo(name.clone()))
+                        .style(style::danger_button),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        let form_title = match &self.repo_form.original {
+            Some(name) => format!("Edit repository “{name}”"),
+            None => "Add repository".to_string(),
+        };
+        let repos_card = card(
+            column![
+                text("Repositories").size(17),
+                t_muted("Names from repositories.json; used by run-jar programs.").size(12),
+                repos,
+                horizontal_rule(1),
+                text(form_title).size(15),
+                row![
+                    column![
+                        t_muted("Name"),
+                        text_input("e.g. Ninjabrain-Bot", &self.repo_form.name)
+                            .on_input(Message::RepoName)
+                    ]
+                    .spacing(4),
+                    column![
+                        t_muted("GitHub repository"),
+                        text_input("owner/repo", &self.repo_form.slug).on_input(Message::RepoSlug)
+                    ]
+                    .spacing(4),
+                ]
+                .spacing(10),
+                row![
+                    button(text(if self.repo_form.original.is_some() {
+                        "Save changes"
+                    } else {
+                        "Add repository"
+                    }))
+                    .on_press(Message::RepoSave)
+                    .style(style::primary_button),
+                    button(text("Reset"))
+                        .on_press(Message::RepoReset)
+                        .style(style::secondary_button),
+                ]
+                .spacing(8),
+            ]
+            .spacing(12),
+        );
+
+        let mut jars = column![].spacing(4);
+        let installed = shared
+            .jars
+            .as_ref()
+            .map(|jars| jars.installed.clone())
+            .unwrap_or_default();
+        if installed.is_empty() {
+            jars = jars.push(t_muted(
+                "No JARs found. They appear after a tool has run once.",
+            ));
+        }
+        for jar in installed {
+            jars = jars.push(t_muted(jar).size(12));
+        }
+        let jars_card = card(column![text("Installed JARs").size(17), jars].spacing(10));
+
+        column![repos_card, jars_card].spacing(14).into()
+    }
+}

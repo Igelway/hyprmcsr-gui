@@ -3,7 +3,7 @@ use iced::mouse;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Stroke, Text};
 use iced::{Color, Pixels, Point, Rectangle, Size};
 
-use crate::app::Message;
+use crate::settings::monitors_tab::Message;
 use crate::style;
 
 /// One monitor as drawn in the visual layout editor.

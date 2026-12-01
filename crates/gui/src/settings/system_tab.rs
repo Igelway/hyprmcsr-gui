@@ -1,0 +1,447 @@
+use iced::widget::{button, column, container, row, text, text_input, toggler};
+use iced::{Alignment, Element, Fill, Task};
+use regex::Regex;
+use serde_json::{json, Value};
+
+use crate::app::{self, Shared};
+use crate::data;
+use crate::settings::{self, ConfirmAction, Data, Reload};
+use crate::style;
+use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
+use hyprmcsr_core::protocol::Request;
+
+#[derive(Default)]
+pub struct Tab {
+    pub deps: Option<Value>,
+    pub audio: Option<Value>,
+    pub version: Option<Value>,
+    pub log: String,
+    pub audio_target: String,
+    pub world_regex: String,
+    pub world_keep: String,
+    pub world_cleanup_enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    SetFloatWindow(bool),
+    AudioTarget(String),
+    AudioEnable,
+    AudioDisable,
+    WorldCleanupEnabled(bool),
+    WorldRegex(String),
+    WorldKeep(String),
+    WorldCleanupSave,
+    RequestDeleteWorlds,
+    ConfirmDeleteWorlds,
+}
+
+impl Message {
+    pub fn requires_unlocked(&self) -> bool {
+        matches!(
+            self,
+            Message::WorldCleanupEnabled(_)
+                | Message::WorldRegex(_)
+                | Message::WorldKeep(_)
+                | Message::WorldCleanupSave
+                | Message::RequestDeleteWorlds
+                | Message::ConfirmDeleteWorlds
+        )
+    }
+}
+
+fn find_world_cleanup(config: &Value) -> Option<(String, u64)> {
+    let entries = config.get("onDestroy")?.as_array()?;
+    let re =
+        Regex::new(r#"(?i)delete-old-worlds\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))\s+(\d+)"#)
+            .ok()?;
+    for entry in entries {
+        let command = data::command_text(entry);
+        if !command.contains("$HYPRMCSR") && !command.to_lowercase().contains("hyprmcsr") {
+            continue;
+        }
+        if let Some(caps) = re.captures(&command) {
+            let regex = caps
+                .get(1)
+                .or_else(|| caps.get(2))
+                .or_else(|| caps.get(3))
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default();
+            let keep = caps
+                .get(4)
+                .and_then(|m| m.as_str().parse::<u64>().ok())
+                .unwrap_or(0);
+            return Some((regex, keep));
+        }
+    }
+    None
+}
+
+impl Tab {
+    pub fn load_audio(&mut self, value: Value) {
+        if let Some(target) = value.get("target").and_then(Value::as_str) {
+            if self.audio_target.is_empty() {
+                self.audio_target = target.to_string();
+            }
+        }
+        self.audio = Some(value);
+    }
+
+    pub fn load_log(&mut self, value: &Value) {
+        let lines = value
+            .get("lines")
+            .and_then(Value::as_array)
+            .map(|lines| {
+                lines
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        self.log = lines;
+    }
+
+    pub fn sync_world_cleanup(&mut self, config: &Option<Value>) {
+        let Some(config) = config else {
+            return;
+        };
+        if let Some((regex, keep)) = find_world_cleanup(config) {
+            self.world_cleanup_enabled = true;
+            self.world_regex = regex;
+            self.world_keep = keep.to_string();
+        } else {
+            self.world_cleanup_enabled = false;
+        }
+    }
+
+    pub fn find_world_cleanup(&self, data: &Data) -> Option<(String, u64)> {
+        data.config.as_ref().and_then(find_world_cleanup)
+    }
+
+    fn world_cleanup_command(&self) -> String {
+        let regex = if self.world_regex.trim().is_empty() {
+            ".*".to_string()
+        } else {
+            self.world_regex.trim().to_string()
+        };
+        let keep = self.world_keep.trim().parse::<u64>().unwrap_or(0);
+        let escaped = regex.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("$HYPRMCSR delete-old-worlds \"{escaped}\" {keep}")
+    }
+
+    pub fn update(
+        &mut self,
+        message: Message,
+        data: &mut Data,
+        shared: &mut Shared,
+    ) -> Task<app::Message> {
+        match message {
+            Message::SetFloatWindow(value) => Task::done(app::Message::SetFloatWindow(value)),
+            Message::AudioTarget(value) => {
+                self.audio_target = value;
+                Task::none()
+            }
+            Message::AudioEnable => {
+                let target = self.audio_target.trim().to_string();
+                let target = if target.is_empty() {
+                    None
+                } else {
+                    Some(target)
+                };
+                shared.busy = true;
+                shared.error.clear();
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::AudioEnable { target },
+                    |result| {
+                        settings::done_message("Audio splitter enabled.", Reload::Audio, result)
+                    },
+                )
+            }
+            Message::AudioDisable => {
+                shared.busy = true;
+                shared.error.clear();
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::AudioDisable {},
+                    |result| {
+                        settings::done_message("Audio splitter disabled.", Reload::Audio, result)
+                    },
+                )
+            }
+            Message::WorldCleanupEnabled(value) => {
+                self.world_cleanup_enabled = value;
+                Task::none()
+            }
+            Message::WorldRegex(value) => {
+                self.world_regex = value;
+                Task::none()
+            }
+            Message::WorldKeep(value) => {
+                self.world_keep = value;
+                Task::none()
+            }
+            Message::WorldCleanupSave => {
+                let Some(mut config) = data.config.clone() else {
+                    return Task::none();
+                };
+                if !config.get("onDestroy").is_some_and(Value::is_array) {
+                    data::set_path(&mut config, "onDestroy", json!([]));
+                }
+                if let Some(entries) = config.get_mut("onDestroy").and_then(Value::as_array_mut) {
+                    entries.retain(|entry| {
+                        let text = data::command_text(entry);
+                        !(text.contains("delete-old-worlds")
+                            && (text.contains("$HYPRMCSR")
+                                || text.to_lowercase().contains("hyprmcsr")))
+                    });
+                    if self.world_cleanup_enabled {
+                        entries.push(json!(self.world_cleanup_command()));
+                    }
+                }
+                data.config = Some(config);
+                data.sync_advanced();
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "World cleanup settings saved.",
+                    Reload::Config,
+                )
+            }
+            Message::RequestDeleteWorlds => {
+                let regex = if self.world_regex.trim().is_empty() {
+                    ".*".to_string()
+                } else {
+                    self.world_regex.trim().to_string()
+                };
+                data.confirm = Some((
+                    format!("Delete old worlds matching “{regex}” now? This cannot be undone."),
+                    ConfirmAction::Worlds,
+                ));
+                Task::none()
+            }
+            Message::ConfirmDeleteWorlds => {
+                data.confirm = None;
+                let keep = self.world_keep.trim().parse::<u64>().unwrap_or(0);
+                shared.busy = true;
+                shared.error.clear();
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::WorldsDelete {
+                        regex: self.world_regex.trim().to_string(),
+                        keep: keep as u32,
+                        minecraft_root: None,
+                    },
+                    |result| settings::done_message("Old worlds deleted.", Reload::None, result),
+                )
+            }
+        }
+    }
+
+    pub fn view(&self, data: &Data, shared: &Shared) -> Element<'_, Message> {
+        let float_card = card(
+            column![
+                text("Hyprland window behavior").size(17),
+                t_muted(
+                    "When enabled, a runtime window rule keeps hyprmcsr windows floating instead of tiling. \
+                     The rule is also installed on the next launch.",
+                )
+                .size(12),
+                toggler(shared.gui.float_window)
+                    .label("Open hyprmcsr windows floating (not tiled)")
+                    .on_toggle(Message::SetFloatWindow),
+            ]
+            .spacing(10),
+        );
+
+        let audio = self.audio.as_ref();
+        let audio_enabled = audio
+            .and_then(|value| value.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let audio_target = audio
+            .and_then(|value| value.get("target"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let sinks = audio
+            .and_then(|value| value.get("sinks"))
+            .and_then(Value::as_array)
+            .map(|sinks| {
+                sinks
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let audio_card = card(
+            column![
+                text("Audio splitter").size(17),
+                row![
+                    t_muted("Status:"),
+                    if audio_enabled {
+                        t_ok("Enabled").size(13)
+                    } else {
+                        t_muted("Disabled").size(13)
+                    },
+                ]
+                .spacing(6),
+                t_muted(if audio_target.is_empty() {
+                    "Default sink".to_string()
+                } else {
+                    format!("Target: {audio_target}")
+                })
+                .size(11),
+                row![
+                    text_input("Sink (empty = default)", &self.audio_target)
+                        .on_input(Message::AudioTarget),
+                    button(text("Enable"))
+                        .on_press(Message::AudioEnable)
+                        .style(style::secondary_button),
+                    button(text("Disable"))
+                        .on_press(Message::AudioDisable)
+                        .style(style::danger_button),
+                ]
+                .spacing(8),
+                if sinks.is_empty() {
+                    t_muted("No sinks detected.").size(11)
+                } else {
+                    t_muted(format!("Sinks: {sinks}")).size(11)
+                },
+            ]
+            .spacing(10),
+        );
+
+        let cleanup = self.find_world_cleanup(data);
+        let cleanup_status = match &cleanup {
+            Some((regex, keep)) => format!("Current: {regex} · keep {keep} newest worlds"),
+            None => "Automatic cleanup is off.".to_string(),
+        };
+        let cleanup_card = card(
+            column![
+                text("World cleanup").size(17),
+                toggler(self.world_cleanup_enabled)
+                    .label("Delete old worlds when the session ends")
+                    .on_toggle(Message::WorldCleanupEnabled),
+                t_muted(cleanup_status).size(11),
+                row![
+                    column![
+                        t_muted("World name regex"),
+                        text_input("^Random Speedrun ", &self.world_regex)
+                            .on_input(Message::WorldRegex)
+                    ]
+                    .spacing(4),
+                    column![
+                        t_muted("Keep newest matching worlds"),
+                        text_input("50", &self.world_keep).on_input(Message::WorldKeep)
+                    ]
+                    .spacing(4),
+                ]
+                .spacing(10),
+                row![
+                    button(text("Save cleanup settings"))
+                        .on_press(Message::WorldCleanupSave)
+                        .style(style::primary_button),
+                    button(text("Delete old worlds now"))
+                        .on_press(Message::RequestDeleteWorlds)
+                        .style(style::danger_button),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10),
+        );
+
+        let deps_ok = self
+            .deps
+            .as_ref()
+            .and_then(|deps| deps.get("ok"))
+            .and_then(Value::as_bool);
+        let mut deps_list = column![].spacing(10);
+        if let Some(deps) = &self.deps {
+            for (group, label) in [("required", "Required"), ("optional", "Optional")] {
+                let Some(items) = deps.get(group).and_then(Value::as_array) else {
+                    continue;
+                };
+                if items.is_empty() {
+                    continue;
+                }
+                let required = group == "required";
+                let mut rows = column![t_muted(label.to_string()).size(11)].spacing(4);
+                for item in items {
+                    let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
+                    let purpose = item.get("purpose").and_then(Value::as_str).unwrap_or("");
+                    let found = item.get("found").and_then(Value::as_bool).unwrap_or(false);
+                    let hint = item
+                        .get("install_hint")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let mark: Element<Message> = if found {
+                        t_ok("ok").into()
+                    } else if required {
+                        t_danger("missing").into()
+                    } else {
+                        t_muted("optional").into()
+                    };
+                    let mut line = row![
+                        mark,
+                        text(name.to_string()).size(13),
+                        t_muted(format!("— {purpose}")).size(11),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                    if !found {
+                        line = line.push(t_muted(format!("install: {hint}")).size(11));
+                    }
+                    rows = rows.push(line);
+                }
+                deps_list = deps_list.push(rows);
+            }
+        } else {
+            deps_list = deps_list.push(t_muted("Loading dependencies…"));
+        }
+        let deps_summary: Element<Message> = match deps_ok {
+            Some(true) => t_ok("All required dependencies are available.")
+                .size(11)
+                .into(),
+            Some(false) => t_warn("Required dependencies are missing.").size(11).into(),
+            None => t_muted("Dependency status unavailable.").size(11).into(),
+        };
+        let deps_card =
+            card(column![text("Dependencies").size(17), deps_summary, deps_list].spacing(10));
+
+        let version = self
+            .version
+            .as_ref()
+            .and_then(|value| value.get("version"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let commit = self
+            .version
+            .as_ref()
+            .and_then(|value| value.get("commit"))
+            .and_then(Value::as_str)
+            .unwrap_or("no Git commit");
+        let log_text = if self.log.is_empty() {
+            "No log available.".to_string()
+        } else {
+            self.log.clone()
+        };
+        let log_card = card(
+            column![
+                text("Version & log").size(17),
+                text(format!("hyprmcsr {version}")).size(14),
+                t_muted(commit.to_string()).size(11),
+                container(text(log_text).size(10))
+                    .padding(10)
+                    .width(Fill)
+                    .style(style::inset),
+            ]
+            .spacing(8),
+        );
+
+        column![float_card, audio_card, cleanup_card, deps_card, log_card]
+            .spacing(14)
+            .into()
+    }
+}
