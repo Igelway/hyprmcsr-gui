@@ -16,8 +16,9 @@ use tokio::sync::{broadcast, mpsc, Notify};
 use tracing::{debug, info, warn};
 
 use hyprmcsr_core::commands::{ChildEnv, SpawnedProgram};
-use hyprmcsr_core::config::{self, Profile};
+use hyprmcsr_core::config::{self, LauncherBackend, Profile};
 use hyprmcsr_core::hyprland::Hyprland;
+use hyprmcsr_core::mcsrlauncher::{self, McsrContext};
 use hyprmcsr_core::observer::{spawn_observer, Engine, ObserverHandle};
 use hyprmcsr_core::paths::{self, Paths};
 use hyprmcsr_core::prism::PrismContext;
@@ -741,13 +742,30 @@ fn dispatch(
         }
         "instances.list" => {
             let profile = shared.profile();
-            let ctx = PrismContext::resolve(&profile, &shared.paths.env);
-            let instances = hyprmcsr_core::prism::list_instances(&ctx);
-            Ok(json!({
-                "prefix": ctx.prefix.display().to_string(),
-                "flatpak": ctx.flatpak,
-                "instances": instances,
-            }))
+            match profile.minecraft.launcher() {
+                LauncherBackend::Mcsr => {
+                    let ctx = McsrContext::resolve(&profile, &shared.paths.env);
+                    let instances = mcsrlauncher::list_instances(&ctx);
+                    Ok(json!({
+                        "launcher": LauncherBackend::Mcsr.as_str(),
+                        "base": ctx.base_dir.display().to_string(),
+                        "prefix": "",
+                        "flatpak": false,
+                        "instances": instances,
+                    }))
+                }
+                LauncherBackend::Prism => {
+                    let ctx = PrismContext::resolve(&profile, &shared.paths.env);
+                    let instances = hyprmcsr_core::prism::list_instances(&ctx);
+                    Ok(json!({
+                        "launcher": LauncherBackend::Prism.as_str(),
+                        "base": ctx.prefix.display().to_string(),
+                        "prefix": ctx.prefix.display().to_string(),
+                        "flatpak": ctx.flatpak,
+                        "instances": instances,
+                    }))
+                }
+            }
         }
         "deps.check" => {
             let report = deps::check(&shared.profile());
@@ -1218,18 +1236,30 @@ fn dispatch(
             let mut engine = lock(&shared.engine);
             engine.reload_profile().map_err(RpcError::from)?;
             let profile = engine.profile().clone();
-            let ctx = PrismContext::resolve(&profile, &engine.paths.env);
             let binary = session::binary_path();
-            let updated = hyprmcsr_core::prism::configure_wrapper(
-                &engine.paths,
-                &profile,
-                &ctx,
-                &engine.hypr,
-                &binary,
-                close,
-            )
-            .map_err(RpcError::from)?;
-            Ok(json!({ "updated": updated }))
+            match profile.minecraft.launcher() {
+                LauncherBackend::Mcsr => {
+                    let outcome = mcsrlauncher::configure_wrapper(&engine.paths, &profile, &binary)
+                        .map_err(RpcError::from)?;
+                    Ok(json!({
+                        "updated": outcome.updated,
+                        "warning": outcome.warning,
+                    }))
+                }
+                LauncherBackend::Prism => {
+                    let ctx = PrismContext::resolve(&profile, &engine.paths.env);
+                    let updated = hyprmcsr_core::prism::configure_wrapper(
+                        &engine.paths,
+                        &profile,
+                        &ctx,
+                        &engine.hypr,
+                        &binary,
+                        close,
+                    )
+                    .map_err(RpcError::from)?;
+                    Ok(json!({ "updated": updated }))
+                }
+            }
         }
         "worlds.delete" => {
             let pattern = required_str(params, "regex")?;

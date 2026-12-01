@@ -123,6 +123,7 @@ current contract.
     "windowClassRegex": "Minecraft",   // optional
     "windowTitleRegex": "Minecraft",   // optional
     "observeState": { "enabled": true },
+    "launcher": "prism",               // "prism" (default) | "mcsr"
     "prismLauncher": {
       "flatpak": false,
       "prismPrefix": "",               // optional, highest priority
@@ -133,6 +134,14 @@ current contract.
         "enabled": true,
         "innerCommand": "obs-gamecapture"
       }
+    },
+    "mcsrLauncher": {                  // used when launcher == "mcsr"
+      "baseDir": "~/mcsr",             // folder that contains launcher/
+      "launcher": "MCSRLauncher.jar",  // jar path or command
+      "instanceId": "rsg",
+      "autoLaunch": true,
+      "manageWrapper": false,
+      "wrapperInnerCommand": ""        // optional, e.g. obs-gamecapture
     },
 
     // deprecated, still accepted and written only if present
@@ -173,6 +182,35 @@ It is only passed to Hyprland when configured (not empty and not `null`).
   false, `prismWrapperCommand.autoReplace`. `prismWrapperCommand` instance ids
   are used only in the deprecated path.
 
+### MCSR Launcher backend (`launcher`, `mcsrLauncher`)
+
+`minecraft.launcher` selects the backend. It defaults to `"prism"`, so profiles
+without the key are unchanged. An unknown value falls back to PrismLauncher and
+produces a validation warning.
+
+When `launcher` is `"mcsr"`, `baseDir` and `launcher` are required and
+`instanceId` is required when `autoLaunch` is `true`. `baseDir` is the folder
+that contains `launcher/`; because the MCSR Launcher resolves its base directory
+from the process working directory, sessions are started with `baseDir` as cwd.
+
+- Instances are read from `<baseDir>/launcher/instances/<id>/instance.json`
+  (`id`/`displayName`); broken JSON is skipped.
+- `launcher` is either a `.jar` path (run as `java -jar …`) or a command such
+  as `java -jar MCSRLauncher.jar`; `--launch <instanceId>` is appended.
+- `manageWrapper` writes the same `hyprmcsr … instance-wrapper` string used for
+  Prism into the instance's `options.wrapperCommand` and sets
+  `options.useLauncherWorkarounds=false` (MCSR would otherwise read the global
+  launcher option). Note that this single switch also makes the instance use
+  its own pre/post-launch, GPU and environment workarounds instead of the
+  global ones. Unknown fields are preserved, writes are atomic and idempotent,
+  and the previous values are kept in
+  `<instance>/.hyprmcsr-wrapper.json` for `restore_wrapper`.
+- The wrapper will not be rewritten while a matching launcher process is
+  running; the session reports a warning instead.
+- The wrapper receives the MCSR environment (`INST_ID`, `INST_MC_DIR`), so the
+  observer follows the launched instance. Without the wrapper, the selected
+  instance's Minecraft root is written to state before launch.
+
 ### Defaults used by the code (matching the reference)
 
 | Field | Default |
@@ -180,8 +218,11 @@ It is only passed to Hyprland when configured (not empty and not `null`).
 | `requireSudo` | `false` |
 | `autoDestroyOnExit` | `true` |
 | `observeState.enabled` (and `observeLog`) | `true` |
+| `launcher` | `"prism"` |
 | `prismLauncher.flatpak` | `false` |
 | `prismLauncher.autoLaunch` | `false` |
+| `mcsrLauncher.autoLaunch` | `false` |
+| `mcsrLauncher.manageWrapper` | `false` |
 | `modeSwitch.default.size` | none; a mode without size is an error |
 | `minecraft.windowClassRegex` / `TitleRegex` | unset = accept any |
 

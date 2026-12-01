@@ -6,6 +6,7 @@ pub mod deps;
 pub mod error;
 pub mod hyprland;
 pub mod jars;
+pub mod mcsrlauncher;
 pub mod modes;
 pub mod monitors;
 pub mod observer;

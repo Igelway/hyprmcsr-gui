@@ -446,67 +446,170 @@ fn profile_tab(app: &App) -> Element<'_, Message> {
 
     let config_card = match &app.config {
         Some(config) => {
+            let backend = app.launcher_backend();
             let options = app.instance_options();
             let current = app.current_instance();
-            let flatpak = data::get_bool(config, "minecraft.prismLauncher.flatpak", false);
             let observe = data::get_bool(config, "minecraft.observeState.enabled", true);
-            let auto_launch = data::get_bool(config, "minecraft.prismLauncher.autoLaunch", true);
-            let wrapper = data::get_bool(
-                config,
-                "minecraft.prismLauncher.autoReplaceWrapperCommand.enabled",
-                false,
-            );
-            card(
-                column![
-                    text("Minecraft & PrismLauncher").size(17),
-                    t_muted("Essential settings for starting a session.").size(12),
-                    row![
-                        t_muted("PrismLauncher instance"),
-                        pick_list(options, Some(current), Message::InstanceSelected)
-                            .width(Length::Fixed(280.0)),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                    toggler(flatpak)
-                        .label("PrismLauncher is installed as a Flatpak")
-                        .on_toggle(|value| Message::ConfigBool {
-                            path: "minecraft.prismLauncher.flatpak".to_string(),
-                            value,
-                        }),
-                    toggler(observe)
-                        .label("Observe Hermes / Minecraft state")
-                        .on_toggle(|value| Message::ConfigBool {
-                            path: "minecraft.observeState.enabled".to_string(),
-                            value,
-                        }),
-                    toggler(auto_launch)
-                        .label("Start Minecraft automatically with the session")
-                        .on_toggle(|value| Message::ConfigBool {
-                            path: "minecraft.prismLauncher.autoLaunch".to_string(),
-                            value,
-                        }),
-                    toggler(wrapper)
-                        .label("Configure the PrismLauncher wrapper automatically")
-                        .on_toggle(|value| Message::ConfigBool {
-                            path: "minecraft.prismLauncher.autoReplaceWrapperCommand.enabled"
-                                .to_string(),
-                            value,
-                        }),
-                    row![
-                        button(text("Save profile"))
-                            .on_press(Message::SaveProfile)
-                            .style(style::primary_button),
-                        button(text("Reload"))
-                            .on_press(Message::ReloadConfig)
-                            .style(style::secondary_button),
-                    ]
-                    .spacing(8),
+            let launcher_labels = vec!["PrismLauncher".to_string(), "MCSR Launcher".to_string()];
+            let launcher_label = if backend == "mcsr" {
+                "MCSR Launcher".to_string()
+            } else {
+                "PrismLauncher".to_string()
+            };
+
+            let mut fields = column![
+                text("Minecraft launcher").size(17),
+                t_muted("Essential settings for starting a session.").size(12),
+                row![
+                    t_muted("Launcher"),
+                    pick_list(
+                        launcher_labels,
+                        Some(launcher_label),
+                        Message::LauncherSelected
+                    )
+                    .width(Length::Fixed(220.0)),
                 ]
-                .spacing(10),
-            )
+                .spacing(10)
+                .align_y(Alignment::Center),
+                toggler(observe)
+                    .label("Observe Hermes / Minecraft state")
+                    .on_toggle(|value| Message::ConfigBool {
+                        path: "minecraft.observeState.enabled".to_string(),
+                        value,
+                    }),
+            ]
+            .spacing(10);
+
+            if backend == "mcsr" {
+                let base = data::get_str(config, "minecraft.mcsrLauncher.baseDir");
+                let launcher = data::get_str(config, "minecraft.mcsrLauncher.launcher");
+                let auto_launch =
+                    data::get_bool(config, "minecraft.mcsrLauncher.autoLaunch", false);
+                let wrapper = data::get_bool(config, "minecraft.mcsrLauncher.manageWrapper", false);
+                fields = fields
+                    .push(
+                        row![
+                            t_muted("Base folder"),
+                            text_input("Folder that contains launcher/", &base)
+                                .on_input(|value| Message::ConfigText {
+                                    path: "minecraft.mcsrLauncher.baseDir".to_string(),
+                                    value,
+                                })
+                                .width(Length::Fixed(420.0)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(
+                        row![
+                            t_muted("Launcher JAR / command"),
+                            text_input("MCSRLauncher.jar or java -jar …", &launcher)
+                                .on_input(|value| Message::ConfigText {
+                                    path: "minecraft.mcsrLauncher.launcher".to_string(),
+                                    value,
+                                })
+                                .width(Length::Fixed(420.0)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(
+                        row![
+                            t_muted("MCSR instance"),
+                            pick_list(options, Some(current), Message::InstanceSelected)
+                                .width(Length::Fixed(280.0)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(
+                        toggler(auto_launch)
+                            .label("Start the MCSR instance automatically with the session")
+                            .on_toggle(|value| Message::ConfigBool {
+                                path: "minecraft.mcsrLauncher.autoLaunch".to_string(),
+                                value,
+                            }),
+                    )
+                    .push(
+                        toggler(wrapper)
+                            .label("Configure the MCSR Launcher wrapper automatically")
+                            .on_toggle(|value| Message::ConfigBool {
+                                path: "minecraft.mcsrLauncher.manageWrapper".to_string(),
+                                value,
+                            }),
+                    )
+                    .push(
+                        row![
+                            button(text("Save & load instances"))
+                                .on_press(Message::SaveAndRefresh)
+                                .style(style::primary_button),
+                            button(text("Reload"))
+                                .on_press(Message::ReloadConfig)
+                                .style(style::secondary_button),
+                        ]
+                        .spacing(8),
+                    );
+            } else {
+                let flatpak = data::get_bool(config, "minecraft.prismLauncher.flatpak", false);
+                let auto_launch =
+                    data::get_bool(config, "minecraft.prismLauncher.autoLaunch", true);
+                let wrapper = data::get_bool(
+                    config,
+                    "minecraft.prismLauncher.autoReplaceWrapperCommand.enabled",
+                    false,
+                );
+                fields = fields
+                    .push(
+                        row![
+                            t_muted("PrismLauncher instance"),
+                            pick_list(options, Some(current), Message::InstanceSelected)
+                                .width(Length::Fixed(280.0)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(
+                        toggler(flatpak)
+                            .label("PrismLauncher is installed as a Flatpak")
+                            .on_toggle(|value| Message::ConfigBool {
+                                path: "minecraft.prismLauncher.flatpak".to_string(),
+                                value,
+                            }),
+                    )
+                    .push(
+                        toggler(auto_launch)
+                            .label("Start Minecraft automatically with the session")
+                            .on_toggle(|value| Message::ConfigBool {
+                                path: "minecraft.prismLauncher.autoLaunch".to_string(),
+                                value,
+                            }),
+                    )
+                    .push(
+                        toggler(wrapper)
+                            .label("Configure the PrismLauncher wrapper automatically")
+                            .on_toggle(|value| Message::ConfigBool {
+                                path: "minecraft.prismLauncher.autoReplaceWrapperCommand.enabled"
+                                    .to_string(),
+                                value,
+                            }),
+                    )
+                    .push(
+                        row![
+                            button(text("Save profile"))
+                                .on_press(Message::SaveProfile)
+                                .style(style::primary_button),
+                            button(text("Reload"))
+                                .on_press(Message::ReloadConfig)
+                                .style(style::secondary_button),
+                        ]
+                        .spacing(8),
+                    );
+            }
+
+            card(fields)
         }
         None => card(column![
-            text("Minecraft & PrismLauncher").size(17),
+            text("Minecraft launcher").size(17),
             t_muted("Loading profile…").size(12),
         ]),
     };

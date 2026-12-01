@@ -133,6 +133,10 @@ pub struct ProfileDetail {
 #[serde(rename_all = "camelCase")]
 pub struct Instances {
     #[serde(default)]
+    pub launcher: String,
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
     pub prefix: String,
     #[serde(default)]
     pub flatpak: bool,
@@ -146,7 +150,19 @@ pub struct InstanceEntry {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
+    pub name: String,
+    #[serde(default)]
     pub has_hermes: bool,
+}
+
+impl InstanceEntry {
+    pub fn label(&self) -> String {
+        if self.name.is_empty() || self.name == self.id {
+            self.id.clone()
+        } else {
+            self.name.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -298,6 +314,7 @@ pub fn ensure_profile_shape(config: &mut Value) {
     for path in [
         "minecraft",
         "minecraft.prismLauncher",
+        "minecraft.mcsrLauncher",
         "minecraft.observeState",
         "minecraft.prismLauncher.autoReplaceWrapperCommand",
     ] {

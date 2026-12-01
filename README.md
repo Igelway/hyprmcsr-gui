@@ -124,7 +124,9 @@ Machine-readable commands: `status --json`, `profiles --json`,
   `/tmp/hyprmcsr-$UID/profile/<profile>`), same file names.
 - Hyprland: legacy `hyprctl keyword`/dispatchers and Lua IPC
   (`configProvider: lua`) both supported and golden-tested.
-- PrismLauncher native and Flatpak.
+- PrismLauncher native and Flatpak, plus the MCSR Launcher (instance discovery,
+  `--launch <id>` autolaunch and optional wrapper injection) via
+  `minecraft.launcher: "mcsr"`.
 - Writes are atomic and validated before replacement.
 
 ## Tests

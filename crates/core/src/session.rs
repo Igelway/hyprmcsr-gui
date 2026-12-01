@@ -5,9 +5,10 @@ use tracing::{debug, info, warn};
 
 use crate::binds;
 use crate::commands::{spawn_detached, ChildEnv, RunMode};
-use crate::config::{self, Profile};
+use crate::config::{self, LauncherBackend, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::Hyprland;
+use crate::mcsrlauncher;
 use crate::paths::Paths;
 use crate::prism::{self, PrismContext};
 use crate::state::{self, StateStore};
@@ -101,22 +102,64 @@ pub fn start(
     report.binds_applied = bind_report.applied;
     report.binds_errors = bind_report.errors;
 
-    let ctx = PrismContext::resolve(profile, &paths.env);
-    match prism::configure_wrapper(paths, profile, &ctx, hypr, &binary, options.close_prism) {
-        Ok(updated) => report.wrapper_updated = updated,
-        Err(Error::PrismRunning) => report
-            .warnings
-            .push("PrismLauncher is running; wrapper command was not updated".to_string()),
-        Err(err) => report
-            .warnings
-            .push(format!("could not configure PrismLauncher wrapper: {err}")),
+    let backend = profile.minecraft.launcher();
+    let prism_ctx = PrismContext::resolve(profile, &paths.env);
+    match backend {
+        LauncherBackend::Mcsr => match mcsrlauncher::configure_wrapper(paths, profile, &binary) {
+            Ok(outcome) => {
+                report.wrapper_updated = outcome.updated;
+                if let Some(warning) = outcome.warning {
+                    report.warnings.push(warning);
+                }
+            }
+            Err(err) => report
+                .warnings
+                .push(format!("could not configure MCSR Launcher wrapper: {err}")),
+        },
+        LauncherBackend::Prism => {
+            match prism::configure_wrapper(
+                paths,
+                profile,
+                &prism_ctx,
+                hypr,
+                &binary,
+                options.close_prism,
+            ) {
+                Ok(updated) => report.wrapper_updated = updated,
+                Err(Error::PrismRunning) => report
+                    .warnings
+                    .push("PrismLauncher is running; wrapper command was not updated".to_string()),
+                Err(err) => report
+                    .warnings
+                    .push(format!("could not configure PrismLauncher wrapper: {err}")),
+            }
+        }
     }
 
     let snapshot = store.snapshot()?;
     let mut env = ChildEnv::from_state(paths, &snapshot);
-    env.insert("PRISM_PREFIX", ctx.prefix.display().to_string());
-    if let Some(root) = &snapshot.minecraft_root {
+    env.insert("PRISM_PREFIX", prism_ctx.prefix.display().to_string());
+    let minecraft_root = match backend {
+        LauncherBackend::Mcsr => {
+            mcsrlauncher::minecraft_root(profile, &paths.env).map(|root| root.display().to_string())
+        }
+        LauncherBackend::Prism => snapshot.minecraft_root.clone(),
+    };
+    if let Some(root) = &minecraft_root {
         env.insert("MINECRAFT_ROOT", root);
+        if backend == LauncherBackend::Mcsr {
+            // Let the observer follow the selected instance even before the
+            // wrapper monitor has seen `INST_MC_DIR`.
+            let _ = store.set_minecraft_root(root);
+            if let Some(id) = profile
+                .minecraft
+                .mcsr_launcher
+                .as_ref()
+                .and_then(|launcher| launcher.instance_id())
+            {
+                let _ = store.set_prism_instance_id(id);
+            }
+        }
     }
 
     let log_dir = paths.log_dir()?;
@@ -138,35 +181,73 @@ pub fn start(
         }
     }
 
-    let auto_launch = profile
-        .minecraft
-        .prism_launcher
-        .as_ref()
-        .map(|launcher| launcher.auto_launch())
-        .unwrap_or(false);
-    if auto_launch {
-        if let Some(id) = prism::resolve_instance_ids(paths, profile)?
-            .into_iter()
-            .next()
-        {
-            thread::sleep(Duration::from_secs(2));
-            let argv = ctx.launch_argv(&id);
-            let extra_args: Vec<String> = argv.into_iter().skip(1).collect();
-            match spawn_detached(
-                &argv_program(&ctx),
-                &extra_args,
-                &env,
-                None,
-                Some(&log_dir.join("prismlauncher.log")),
-                true,
-            ) {
-                Ok(_) => {
-                    report.autolaunch = Some(id);
-                    info!("autolaunched Minecraft instance");
+    match backend {
+        LauncherBackend::Mcsr => {
+            let auto_launch = profile
+                .minecraft
+                .mcsr_launcher
+                .as_ref()
+                .map(|launcher| launcher.auto_launch())
+                .unwrap_or(false);
+            if auto_launch {
+                match mcsrlauncher::launch_plan(profile, &paths.env) {
+                    Ok(plan) => {
+                        thread::sleep(Duration::from_secs(2));
+                        match spawn_detached(
+                            &plan.program,
+                            &plan.args,
+                            &env,
+                            Some(&plan.cwd),
+                            Some(&log_dir.join("mcsrlauncher.log")),
+                            true,
+                        ) {
+                            Ok(_) => {
+                                report.autolaunch = Some(plan.instance_id);
+                                info!("autolaunched MCSR Launcher instance");
+                            }
+                            Err(err) => report
+                                .warnings
+                                .push(format!("could not autolaunch MCSR Launcher: {err}")),
+                        }
+                    }
+                    Err(err) => report
+                        .warnings
+                        .push(format!("could not autolaunch MCSR Launcher: {err}")),
                 }
-                Err(err) => report
-                    .warnings
-                    .push(format!("could not autolaunch PrismLauncher: {err}")),
+            }
+        }
+        LauncherBackend::Prism => {
+            let auto_launch = profile
+                .minecraft
+                .prism_launcher
+                .as_ref()
+                .map(|launcher| launcher.auto_launch())
+                .unwrap_or(false);
+            if auto_launch {
+                if let Some(id) = prism::resolve_instance_ids(paths, profile)?
+                    .into_iter()
+                    .next()
+                {
+                    thread::sleep(Duration::from_secs(2));
+                    let argv = prism_ctx.launch_argv(&id);
+                    let extra_args: Vec<String> = argv.into_iter().skip(1).collect();
+                    match spawn_detached(
+                        &argv_program(&prism_ctx),
+                        &extra_args,
+                        &env,
+                        None,
+                        Some(&log_dir.join("prismlauncher.log")),
+                        true,
+                    ) {
+                        Ok(_) => {
+                            report.autolaunch = Some(id);
+                            info!("autolaunched Minecraft instance");
+                        }
+                        Err(err) => report
+                            .warnings
+                            .push(format!("could not autolaunch PrismLauncher: {err}")),
+                    }
+                }
             }
         }
     }

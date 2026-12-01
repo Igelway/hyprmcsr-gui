@@ -61,6 +61,19 @@ impl Profile {
 
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
+        if let Some(value) = self
+            .minecraft
+            .launcher
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if !value.eq_ignore_ascii_case("prism") && !value.eq_ignore_ascii_case("mcsr") {
+                warnings.push(format!(
+                    "minecraft.launcher {value:?} is unknown; using PrismLauncher"
+                ));
+            }
+        }
         if self.minecraft.observe_log.is_some() {
             warnings
                 .push("minecraft.observeLog is deprecated; use minecraft.observeState".to_string());
@@ -430,14 +443,106 @@ pub struct Minecraft {
     pub observe_state: Option<ObserveState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observe_log: Option<ObserveState>,
+    /// Launcher backend: `"prism"` (default) or `"mcsr"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prism_launcher: Option<PrismLauncher>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcsr_launcher: Option<McsrLauncher>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prism_prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prism_wrapper_command: Option<DeprecatedWrapperCommand>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherBackend {
+    Prism,
+    Mcsr,
+}
+
+impl LauncherBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LauncherBackend::Prism => "prism",
+            LauncherBackend::Mcsr => "mcsr",
+        }
+    }
+}
+
+impl Minecraft {
+    /// Unknown or missing `launcher` values fall back to PrismLauncher so
+    /// existing profiles keep working.
+    pub fn launcher(&self) -> LauncherBackend {
+        match self.launcher.as_deref().map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("mcsr") => LauncherBackend::Mcsr,
+            _ => LauncherBackend::Prism,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct McsrLauncher {
+    /// Folder that contains `launcher/`; the launcher is started with this as
+    /// its working directory because MCSR resolves its base directory from CWD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_dir: Option<String>,
+    /// Path to `MCSRLauncher.jar`, or a command such as `java -jar …`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_launch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_wrapper: Option<bool>,
+    /// Optional command placed after `instance-wrapper` in the wrapper string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper_inner_command: Option<String>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl McsrLauncher {
+    pub fn base_dir(&self) -> Option<&str> {
+        self.base_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
+    pub fn launcher(&self) -> Option<&str> {
+        self.launcher
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
+    pub fn instance_id(&self) -> Option<&str> {
+        self.instance_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
+    pub fn auto_launch(&self) -> bool {
+        self.auto_launch.unwrap_or(false)
+    }
+
+    pub fn manage_wrapper(&self) -> bool {
+        self.manage_wrapper.unwrap_or(false)
+    }
+
+    pub fn wrapper_inner_command(&self) -> Option<&str> {
+        self.wrapper_inner_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -800,6 +905,10 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
             .map_err(|err| Error::Config(format!("invalid windowTitleRegex: {err}")))?;
     }
 
+    if profile.minecraft.launcher() == LauncherBackend::Mcsr {
+        validate_mcsr_launcher(profile.minecraft.mcsr_launcher.as_ref())?;
+    }
+
     if let Some(key) = profile.binds.toggle_binds.as_deref() {
         validate_bind_spec(key)?;
     }
@@ -856,6 +965,30 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
     }
 
     Ok(warnings)
+}
+
+fn validate_mcsr_launcher(launcher: Option<&McsrLauncher>) -> Result<()> {
+    let Some(launcher) = launcher else {
+        return Err(Error::Config(
+            "minecraft.launcher is \"mcsr\" but minecraft.mcsrLauncher is missing".to_string(),
+        ));
+    };
+    if launcher.base_dir().is_none() {
+        return Err(Error::Config(
+            "minecraft.mcsrLauncher.baseDir is required when using the MCSR Launcher".to_string(),
+        ));
+    }
+    if launcher.launcher().is_none() {
+        return Err(Error::Config(
+            "minecraft.mcsrLauncher.launcher is required when using the MCSR Launcher".to_string(),
+        ));
+    }
+    if launcher.auto_launch() && launcher.instance_id().is_none() {
+        return Err(Error::Config(
+            "minecraft.mcsrLauncher.instanceId is required when autoLaunch is enabled".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_command(cmd: &Command) -> Result<()> {
@@ -1231,6 +1364,62 @@ mod tests {
     fn monitors_absent_is_untouched() {
         let value = roundtrip(r#"{"onStart":["echo hi"]}"#);
         assert!(value.get("monitors").is_none());
+    }
+
+    #[test]
+    fn launcher_defaults_to_prism_and_roundtrips_mcsr() {
+        let profile: Profile = serde_json::from_str("{}").unwrap();
+        assert_eq!(profile.minecraft.launcher(), LauncherBackend::Prism);
+
+        let raw = r#"{
+          "minecraft": {
+            "launcher": "mcsr",
+            "mcsrLauncher": {
+              "baseDir": "~/mcsr",
+              "launcher": "MCSRLauncher.jar",
+              "instanceId": "rsg",
+              "autoLaunch": true,
+              "manageWrapper": true,
+              "futureMcsr": {"a": 1}
+            }
+          }
+        }"#;
+        let value = roundtrip(raw);
+        assert_eq!(value["minecraft"]["launcher"], "mcsr");
+        assert_eq!(value["minecraft"]["mcsrLauncher"]["baseDir"], "~/mcsr");
+        assert_eq!(value["minecraft"]["mcsrLauncher"]["instanceId"], "rsg");
+        assert_eq!(value["minecraft"]["mcsrLauncher"]["futureMcsr"]["a"], 1);
+
+        let profile: Profile = serde_json::from_str(raw).unwrap();
+        assert_eq!(profile.minecraft.launcher(), LauncherBackend::Mcsr);
+        let mcsr = profile.minecraft.mcsr_launcher.as_ref().unwrap();
+        assert!(mcsr.auto_launch());
+        assert!(mcsr.manage_wrapper());
+    }
+
+    #[test]
+    fn mcsr_launcher_validation() {
+        let missing = r#"{"minecraft":{"launcher":"mcsr"}}"#;
+        let profile: Profile = serde_json::from_str(missing).unwrap();
+        assert!(validate_profile(&profile).is_err());
+
+        let missing_base =
+            r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"launcher":"MCSRLauncher.jar"}}}"#;
+        let profile: Profile = serde_json::from_str(missing_base).unwrap();
+        assert!(validate_profile(&profile).is_err());
+
+        let missing_jar =
+            r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr"}}}"#;
+        let profile: Profile = serde_json::from_str(missing_jar).unwrap();
+        assert!(validate_profile(&profile).is_err());
+
+        let missing_instance = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","autoLaunch":true}}}"#;
+        let profile: Profile = serde_json::from_str(missing_instance).unwrap();
+        assert!(validate_profile(&profile).is_err());
+
+        let valid = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","autoLaunch":true,"instanceId":"rsg"}}}"#;
+        let profile: Profile = serde_json::from_str(valid).unwrap();
+        validate_profile(&profile).unwrap();
     }
 
     fn _assert_serde() {

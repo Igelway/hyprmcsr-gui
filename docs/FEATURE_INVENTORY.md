@@ -75,6 +75,8 @@ New machine-readable commands required by the GUI: `status --json`,
 - [x] `onStart` commands run detached with logs under
       `$XDG_CACHE_HOME/hyprmcsr/logs`
 - [x] autolaunch after a 2 s delay (`prismlauncher -l <id>` / flatpak)
+- [x] MCSR Launcher backend: instance discovery, `--launch <id>` autolaunch
+      with `baseDir` cwd, optional per-instance wrapper with restore data
 - [x] state observer started when `observeState.enabled` (or deprecated
       `observeLog.enabled`); daemon owns it
 - [x] monitor centers cached as `monitor_center_<id>`

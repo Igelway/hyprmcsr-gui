@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use hyprmcsr_core::config::{self, Profile};
+use hyprmcsr_core::config::{self, McsrLauncher, Profile};
 use hyprmcsr_core::paths::{Env, Paths};
 use serde_json::json;
 
@@ -79,6 +79,93 @@ fn daemon_serves_rpc_and_stops_cleanly() {
     assert!(!socket.exists(), "socket was not removed");
     assert!(!paths.pid_path().exists(), "pid file was not removed");
     assert!(dir.path().exists());
+}
+
+#[test]
+fn mcsr_instances_list_and_wrapper_configure() {
+    let (dir, paths) = fixture();
+    let base = dir.path().join("mcsr");
+    let instance_dir = base.join("launcher/instances/rsg");
+    std::fs::create_dir_all(instance_dir.join("minecraft")).unwrap();
+    std::fs::write(
+        instance_dir.join("instance.json"),
+        r#"{
+          "id": "rsg",
+          "displayName": "Ranked RSG",
+          "minecraftVersion": "1.16.1",
+          "unknownTop": true,
+          "options": {"wrapperCommand": "old", "useLauncherWorkarounds": true, "keep": 3}
+        }"#,
+    )
+    .unwrap();
+
+    let mut profile = config::load_profile(&paths).unwrap();
+    profile.minecraft.launcher = Some("mcsr".to_string());
+    profile.minecraft.mcsr_launcher = Some(McsrLauncher {
+        base_dir: Some(base.display().to_string()),
+        launcher: Some(format!("hyprmcsr-test-launcher-{}.jar", std::process::id())),
+        instance_id: Some("rsg".to_string()),
+        auto_launch: Some(false),
+        manage_wrapper: Some(true),
+        wrapper_inner_command: None,
+        ..Default::default()
+    });
+    config::save_profile(&paths, &profile).unwrap();
+
+    let socket = paths.socket_path();
+    let paths_for_thread = paths.clone();
+    let handle =
+        std::thread::spawn(move || hyprmcsr_daemon::spawn_blocking_server(paths_for_thread));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !hyprmcsr_daemon::is_running(&socket) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(hyprmcsr_daemon::is_running(&socket));
+
+    let instances =
+        hyprmcsr_daemon::call(&socket, "instances.list", json!({}), Duration::from_secs(5))
+            .expect("instances.list rpc");
+    assert_eq!(instances["launcher"], "mcsr");
+    assert_eq!(instances["instances"][0]["id"], "rsg");
+    assert_eq!(instances["instances"][0]["name"], "Ranked RSG");
+    assert_eq!(
+        instances["instances"][0]["minecraftRoot"],
+        instance_dir.join("minecraft").display().to_string()
+    );
+
+    let configured = hyprmcsr_daemon::call(
+        &socket,
+        "wrapper.configure",
+        json!({ "closeIfRunning": false }),
+        Duration::from_secs(5),
+    )
+    .expect("wrapper.configure rpc");
+    assert_eq!(configured["updated"], 1);
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(instance_dir.join("instance.json")).unwrap())
+            .unwrap();
+    let wrapper = value["options"]["wrapperCommand"].as_str().unwrap();
+    assert!(wrapper.contains("-h test instance-wrapper"), "{wrapper}");
+    assert_eq!(value["options"]["useLauncherWorkarounds"], false);
+    assert_eq!(value["options"]["keep"], 3);
+    assert_eq!(value["unknownTop"], true);
+
+    let again = hyprmcsr_daemon::call(
+        &socket,
+        "wrapper.configure",
+        json!({ "closeIfRunning": false }),
+        Duration::from_secs(5),
+    )
+    .expect("wrapper.configure rpc");
+    assert_eq!(again["updated"], 0);
+
+    hyprmcsr_daemon::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
+    handle
+        .join()
+        .expect("daemon thread")
+        .expect("daemon result");
 }
 
 #[test]

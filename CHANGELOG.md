@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- MCSR Launcher backend (`minecraft.launcher: "mcsr"`, `minecraft.mcsrLauncher`):
+  instance discovery from `<baseDir>/launcher/instances/*/instance.json`,
+  autolaunch via `--launch <id>` with `baseDir` as cwd, optional wrapper
+  injection into the instance options (preserving unknown fields, idempotent,
+  with restore data), and a launcher picker plus MCSR fields in the GUI Profile
+  tab. PrismLauncher remains the default and is unchanged.
 - `scripts/release.sh`: optional version bump (`VERSION`, `Cargo.toml`,
   `CHANGELOG.md`), fmt/clippy/tests, packaging, and opt-in commit/tag/push.
 

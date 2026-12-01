@@ -84,7 +84,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// List PrismLauncher instances
+    /// List PrismLauncher or MCSR Launcher instances
     Instances {
         #[arg(long)]
         json: bool,
@@ -851,20 +851,32 @@ fn cmd_instances(json: bool) -> std::result::Result<i32, Box<dyn std::error::Err
         print_json(&result);
         return Ok(0);
     }
-    println!(
-        "prefix: {} ({})",
-        result["prefix"].as_str().unwrap_or(""),
-        if result["flatpak"].as_bool().unwrap_or(false) {
-            "flatpak"
-        } else {
-            "native"
-        }
-    );
+    let launcher = result["launcher"].as_str().unwrap_or("prism");
+    if launcher == "mcsr" {
+        println!("launcher: mcsr ({})", result["base"].as_str().unwrap_or(""));
+    } else {
+        println!(
+            "prefix: {} ({})",
+            result["prefix"].as_str().unwrap_or(""),
+            if result["flatpak"].as_bool().unwrap_or(false) {
+                "flatpak"
+            } else {
+                "native"
+            }
+        );
+    }
     if let Some(instances) = result.get("instances").and_then(Value::as_array) {
         for instance in instances {
+            let name = instance["name"].as_str().unwrap_or("");
+            let id = instance["id"].as_str().unwrap_or("");
+            let label = if name.is_empty() || name == id {
+                id.to_string()
+            } else {
+                format!("{id} ({name})")
+            };
             println!(
                 "  {}  {}{}",
-                instance["id"].as_str().unwrap_or(""),
+                label,
                 instance["minecraftRoot"].as_str().unwrap_or(""),
                 if instance["hasHermes"].as_bool().unwrap_or(false) {
                     "  [hermes]"

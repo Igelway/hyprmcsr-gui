@@ -104,8 +104,10 @@ impl PrismContext {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstanceInfo {
     pub id: String,
+    pub name: String,
     pub path: String,
     pub minecraft_root: String,
     pub has_hermes: bool,
@@ -127,6 +129,7 @@ pub fn list_instances(ctx: &PrismContext) -> Vec<InstanceInfo> {
             InstanceInfo {
                 has_hermes: crate::state_machine::has_hermes_jar(&minecraft_root),
                 has_instance_cfg: path.join("instance.cfg").is_file(),
+                name: id.clone(),
                 id,
                 path: path.display().to_string(),
                 minecraft_root: minecraft_root.display().to_string(),
@@ -192,7 +195,7 @@ pub fn wrapper_plan(paths: &Paths, profile: &Profile, binary: &str) -> Result<Wr
     })
 }
 
-fn wrapper_command(binary: &str, profile: &str, inner: Option<&str>) -> String {
+pub fn wrapper_command(binary: &str, profile: &str, inner: Option<&str>) -> String {
     match inner {
         Some(inner) if !inner.trim().is_empty() => {
             format!("{binary} -h {profile} instance-wrapper {inner}")

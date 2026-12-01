@@ -69,6 +69,13 @@ and what is still open.
     `modeSwitch.modes` uses `modeSwitch.default`; it is not rejected. The GUI
     does not list or switch modes; modes are configured in the profile JSON and
     triggered only by Hyprland hotkeys.
+11. **MCSR Launcher backend.** The Bash reference only knows PrismLauncher. The
+    Rust build adds `minecraft.launcher: "mcsr"` with `minecraft.mcsrLauncher`,
+    reads `<baseDir>/launcher/instances/*/instance.json`, launches the CLI with
+    `--launch <id>` from `baseDir`, and (optionally) writes the Prism wrapper
+    string into the instance's `options.wrapperCommand` with
+    `useLauncherWorkarounds=false`. Prism behaviour and config keys are
+    unchanged; profiles without `launcher` stay on Prism.
 
 ## Open items before claiming full product parity
 

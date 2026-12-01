@@ -3,9 +3,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use hyprmcsr_core::config::{self, Profile, Sensitivity};
+use hyprmcsr_core::config::{self, McsrLauncher, Profile, Sensitivity};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::observer::Engine;
 use hyprmcsr_core::paths::{Env, Paths};
@@ -254,6 +254,67 @@ fn wall_lock_and_legacy_source() {
     fs::write(mc.join("wpstateout.txt"), "generating,0\n").unwrap();
     let _ = tick(&mut engine).expect("legacy generating event");
     assert!(store.binds_enabled().unwrap());
+}
+
+#[test]
+fn mcsr_autolaunch_uses_base_dir_and_launch_flag() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    let base = fixture._dir.path().join("mcsr");
+    let instance_dir = base.join("launcher/instances/rsg");
+    fs::create_dir_all(instance_dir.join("minecraft")).unwrap();
+    fs::write(
+        instance_dir.join("instance.json"),
+        r#"{"id":"rsg","displayName":"RSG"}"#,
+    )
+    .unwrap();
+
+    let log = fixture._dir.path().join("java-launch.log");
+    let script = format!(
+        "#!/bin/sh\n{{ printf 'cwd=%s\\n' \"$PWD\"; printf 'args=%s\\n' \"$*\"; }} > \"{}\"\n",
+        log.display()
+    );
+    write_executable(&fixture._dir.path().join("bin/java"), &script);
+
+    let mut profile = config::load_profile(&fixture.paths).unwrap();
+    profile.minecraft.launcher = Some("mcsr".to_string());
+    profile.minecraft.mcsr_launcher = Some(McsrLauncher {
+        base_dir: Some(base.display().to_string()),
+        launcher: Some("java -jar /opt/MCSRLauncher.jar".to_string()),
+        instance_id: Some("rsg".to_string()),
+        auto_launch: Some(true),
+        manage_wrapper: Some(false),
+        wrapper_inner_command: None,
+        ..Default::default()
+    });
+    config::save_profile(&fixture.paths, &profile).unwrap();
+
+    let store = StateStore::from_paths(&fixture.paths);
+    let hypr = Hyprland::process();
+    let report = hyprmcsr_core::session::start(
+        &fixture.paths,
+        &profile,
+        &hypr,
+        &store,
+        &hyprmcsr_core::session::StartOptions {
+            start_tools: false,
+            close_prism: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.autolaunch.as_deref(), Some("rsg"));
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !log.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let content = fs::read_to_string(&log).expect("fake java was not launched");
+    assert!(
+        content.contains(&format!("cwd={}", base.display())),
+        "{content}"
+    );
+    assert!(content.contains("--launch rsg"), "{content}");
+    assert!(content.contains("/opt/MCSRLauncher.jar"), "{content}");
 }
 
 #[test]

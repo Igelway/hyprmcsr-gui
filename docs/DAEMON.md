@@ -42,7 +42,7 @@ inspection of other profiles.
 | `config.get` | `{name?, path?}` | `{value}` (`path` is dotted/JSON pointer) |
 | `config.set` | `{name?, path, value}` | `{value}` |
 | `config.replace` | `{name?, value}` | `{value}` (whole validated profile) |
-| `instances.list` | `{}` | `{prefix, flatpak, instances: [{id, path, mcRoot, hasHermes}]}` |
+| `instances.list` | `{}` | `{launcher, base, prefix, flatpak, instances: [{id, name, path, minecraftRoot, hasHermes}]}` (`launcher` is `prism`/`mcsr`; `prefix`/`flatpak` stay for Prism compatibility) |
 | `deps.check` | `{}` | `{required, optional, ok}` |
 | `session.start` | `{startTools?: bool, closePrism?: bool}` | `{session, warnings, bindsApplied, wrapperUpdated, autolaunch, monitorsApplied}` |
 | `session.lease` | `{}` (connection is held open) | `{leased, owner, session}` |
@@ -164,9 +164,12 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
 2. **Profile tab**
    - Profile list with select, create (name field), duplicate, set default and
      delete. Delete asks for confirmation.
-   - Essential PrismLauncher fields: instance picker and switches for Flatpak,
-     observe state, auto-launch and wrapper. Save writes `config.replace`;
-     reload re-reads `profiles.get`.
+   - Launcher choice (PrismLauncher / MCSR Launcher) with the existing
+     PrismLauncher fields unchanged. For MCSR it shows base folder, launcher
+     JAR/command, instance picker, auto-launch and wrapper switches, plus
+     “Save & load instances” (writes `config.replace`, then reloads
+     `instances.list`). Save writes `config.replace`; reload re-reads
+     `profiles.get`.
 3. **Modes tab**
    - List/add/edit/delete the profile's modes with name, size, optional
      sensitivity and a Hyprland hotkey. Mode entries and binds are written

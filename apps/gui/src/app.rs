@@ -236,8 +236,14 @@ pub enum Message {
         path: String,
         value: bool,
     },
+    ConfigText {
+        path: String,
+        value: String,
+    },
+    LauncherSelected(String),
     InstanceSelected(String),
     SaveProfile,
+    SaveAndRefresh,
     ReloadConfig,
 
     ModeName(String),
@@ -655,8 +661,11 @@ impl App {
                 | Message::RequestDeleteProfile
                 | Message::ConfirmDeleteProfile
                 | Message::ConfigBool { .. }
+                | Message::ConfigText { .. }
+                | Message::LauncherSelected(_)
                 | Message::InstanceSelected(_)
                 | Message::SaveProfile
+                | Message::SaveAndRefresh
                 | Message::ModeName(_)
                 | Message::ModeSize(_)
                 | Message::ModeSensitivity(_)
@@ -883,6 +892,10 @@ impl App {
     }
 
     fn save_config(&mut self, label: &'static str) -> Task<Message> {
+        self.save_config_with(label, Reload::Config)
+    }
+
+    fn save_config_with(&mut self, label: &'static str, reload: Reload) -> Task<Message> {
         if self.locked() {
             self.error = "Stop the running session before editing the profile.".to_string();
             return Task::none();
@@ -899,7 +912,7 @@ impl App {
             json!({ "value": config }),
             move |result| Message::Done {
                 label: label.clone(),
-                reload: Reload::Config,
+                reload,
                 result,
             },
         )
@@ -1012,10 +1025,24 @@ impl App {
         options
     }
 
-    pub fn current_instance(&self) -> String {
+    pub fn launcher_backend(&self) -> String {
         self.config
             .as_ref()
-            .map(|config| data::get_str(config, "minecraft.prismLauncher.instanceId"))
+            .map(|config| data::get_str(config, "minecraft.launcher"))
+            .filter(|value| value.eq_ignore_ascii_case("mcsr"))
+            .map(|_| "mcsr".to_string())
+            .unwrap_or_else(|| "prism".to_string())
+    }
+
+    pub fn current_instance(&self) -> String {
+        let path = if self.launcher_backend() == "mcsr" {
+            "minecraft.mcsrLauncher.instanceId"
+        } else {
+            "minecraft.prismLauncher.instanceId"
+        };
+        self.config
+            .as_ref()
+            .map(|config| data::get_str(config, path))
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "(none)".to_string())
     }
@@ -1670,18 +1697,45 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ConfigText { path, value } => {
+                if let Some(config) = self.config.as_mut() {
+                    data::set_path(config, &path, json!(value));
+                    self.sync_advanced();
+                }
+                Task::none()
+            }
+            Message::LauncherSelected(value) => {
+                if let Some(config) = self.config.as_mut() {
+                    let backend = if value == "MCSR Launcher" {
+                        "mcsr"
+                    } else {
+                        "prism"
+                    };
+                    data::set_path(config, "minecraft.launcher", json!(backend));
+                    self.sync_advanced();
+                }
+                Task::none()
+            }
             Message::InstanceSelected(value) => {
+                let path = if self.launcher_backend() == "mcsr" {
+                    "minecraft.mcsrLauncher.instanceId"
+                } else {
+                    "minecraft.prismLauncher.instanceId"
+                };
                 if let Some(config) = self.config.as_mut() {
                     if value == "(none)" {
-                        data::remove_path(config, "minecraft.prismLauncher.instanceId");
+                        data::remove_path(config, path);
                     } else {
-                        data::set_path(config, "minecraft.prismLauncher.instanceId", json!(value));
+                        data::set_path(config, path, json!(value));
                     }
                     self.sync_advanced();
                 }
                 Task::none()
             }
             Message::SaveProfile => self.save_config("Profile saved."),
+            Message::SaveAndRefresh => {
+                self.save_config_with("Profile saved; instances reloaded.", Reload::Settings)
+            }
             Message::ReloadConfig => self.config_task(),
             Message::ModeName(value) => {
                 self.mode_form.name = value;
