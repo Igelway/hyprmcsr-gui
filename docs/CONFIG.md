@@ -1,7 +1,6 @@
 # Configuration contract
 
-All paths are bit-compatible with the Bash reference. Nothing in
-`/home/christian/hyprmcsr` is touched.
+Paths, profile names and state files match the Bash reference.
 
 ## Paths
 

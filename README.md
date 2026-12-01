@@ -4,37 +4,41 @@ A Rust rewrite of the Bash `hyprmcsr` toolkit for Minecraft 1.16.1 speedrunning
 on Linux + Hyprland. The GUI is a first-class part of the project; the CLI still
 runs headless.
 
-The reference implementation lives untouched at `/home/christian/hyprmcsr`.
 Configuration files, state paths, profile names, bind syntax, state-machine
-timing and the PrismLauncher wrapper contract are compatible.
+timing and the PrismLauncher wrapper contract are compatible with the Bash
+reference.
 
 ## Status
 
-| Area | State |
-|---|---|
-| M1 core config + state engine + Hyprland IPC + CLI + tests | done |
-| M2 session/destroy, Prism wrapper, window discovery, audio move, sensitivity restore | done |
-| M3 GUI (native Iced) | compact main window (profile, session state, start/stop) plus a separate tabbed settings window; profile editing locked while a session runs; Hyprland float option |
-| M4 profile setup surface, dependency check, JAR downloads, audio splitter, world cleanup | core done, GUI tabs present |
-| M5 packaging scripts, docs, migration, parity | done (packaging script; not run in CI) |
+- Core: profile config, state engine, Hyprland IPC, session lifecycle,
+  PrismLauncher and MCSR Launcher backends, JAR tools, audio splitter and world
+  cleanup.
+- CLI and per-profile daemon share a typed RPC protocol (`core::protocol`); the
+  daemon owns session, mode and bind state.
+- GUI: native Iced app with a compact main window and a separate tabbed
+  settings window, including a drag-and-drop monitor layout editor.
+- Packaging: `.deb` and AppImage build via `just package`; releases are
+  tag-driven.
 
-See [docs/FEATURE_INVENTORY.md](docs/FEATURE_INVENTORY.md),
-[docs/PARITY.md](docs/PARITY.md) and [docs/RISKS.md](docs/RISKS.md).
+See [docs/](docs/README.md) for configuration, daemon, migration, packaging and
+Jingle notes.
 
 ## Architecture
 
 ```
-crates/core       GUI-free library: config, paths, state engine, Hyprland IPC,
-                  Prism integration, commands, observer, modes, binds, monitors,
-                  JARs, audio, world cleanup, wrapper, session lifecycle and the
-                  daemon socket client
-crates/hyprmcsr   hyprmcsr binary: CLI commands + the per-profile daemon server
-                  over <stateDir>/daemon.sock
-crates/gui        native Iced desktop GUI (Rust): main window + settings window
+crates/core       GUI-free library: domain logic (config, paths, state engine,
+                  Hyprland IPC, Prism/MCSR integration, commands, observer,
+                  modes, binds, monitors, JARs, audio, world cleanup, wrapper,
+                  session lifecycle), the typed RPC protocol and the socket client
+crates/hyprmcsr   hyprmcsr binary: CLI commands plus the per-profile daemon
+                  transport server over <stateDir>/daemon.sock
+crates/gui        native Iced desktop GUI (Rust): shared app state and routing,
+                  per-screen components and settings tabs
 ```
 
 - One daemon per profile; the daemon owns mode, binds, observer and session
-  state. CLI and GUI are clients and never parse shell output.
+  state. CLI and GUI are clients and never parse shell output; RPC requests are
+  typed in `core::protocol` while the wire format stays JSON.
 - The observer watches the Minecraft root recursively (inotify through
   `notify`), parses before committing, dedupes on the raw state and re-arms
   automatically on atomic replacement.
@@ -64,7 +68,14 @@ separate **Settings** window. The main window only shows the profile, the live
 session state and Start/Stop. The Settings window has Profile, Modes, Programs,
 Monitors, Tools & Repos, Advanced and System tabs. The Advanced tab is always
 available and holds the full profile JSON plus expert fields. Modes are edited
-(including their hotkeys) but switching is deliberately hotkey-only.
+(including their hotkeys) but switching is deliberately hotkey-only. The
+Monitors tab combines a drag-and-drop layout canvas (per-monitor mode, position
+and scale) with an advanced JSON view.
+
+The GUI code is split into `app.rs` (shared state and routing),
+`main_screen.rs`, `settings.rs` with one module per tab under `settings/`, and
+`monitor_editor.rs` for the canvas. The RPC client lives in `crates/core`; UI
+modules only hold view state.
 
 While a session is running, profile switching and all profile editing are
 locked in both the GUI and the daemon. Stop the session to edit.
@@ -133,6 +144,16 @@ Machine-readable commands: `status --json`, `profiles --json`,
   `--launch <id>` autolaunch and optional wrapper injection) via
   `minecraft.launcher: "mcsr"`.
 - Writes are atomic and validated before replacement.
+
+## Known limitations
+
+- Hyprland's legacy and Lua IPC dialects are golden-tested but were not run
+  against a live Hyprland session during development; they can drift between
+  Hyprland releases.
+- Lua bind commands are embedded in `[==[ ... ]==]` strings, matching the Bash
+  reference. A command containing `]==]` would break the generated script.
+- The built-in `monitors` session layout replaces the old `mcsr-monitors.sh`
+  helper; do not run both for the same profile.
 
 ## Tests
 

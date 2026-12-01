@@ -1,9 +1,13 @@
-# Daemon JSON-RPC and GUI flows
+# Daemon RPC and GUI flows
 
 ## Transport
 
 - One daemon per profile.
 - Unix domain socket: `<stateDir>/daemon.sock` (mode 0600).
+- The daemon matches typed `core::protocol::Request` values (serde-tagged by
+  `method`, with `params`) and encodes typed responses; the domain logic lives
+  in `core`. There is no string-request dispatch and no ad-hoc `Value` handling
+  on request paths.
 - Newline-delimited JSON-RPC 2.0: one JSON object per line, one response per
   request. Requests may carry `"id": string|number`; notifications have no id.
 - Server notifications use `"method": "event.<name>"` and `"params": {...}`.
@@ -28,7 +32,7 @@ inspection of other profiles.
 | Method | Params | Result |
 |---|---|---|
 | `version` | `{}` | `{version, commit, protocol}` |
-| `daemon.status` | `{}` | `{pid, profile, socket, startedAt, observing, session}` |
+| `daemon.status` | `{}` | `{pid, profile, socket, startedMs, uptimeMs, observing, session, lease, protocol}` |
 | `daemon.stop` | `{}` | `{stopping: true}` |
 | `status` | `{}` | `{profile, session, liveState, mode, availableModes, bindsEnabled, window, minecraftRoot, instanceId, observer, wallLockMs}` |
 | `profiles.list` | `{}` | `{profiles: [{name, path, isCurrent, valid}]}` |
@@ -40,17 +44,17 @@ inspection of other profiles.
 | `config.validate` | `{name?}` | `{valid, warnings, errors}` |
 | `config.validateValue` | `{value}` | `{valid, warnings, errors}` (validates an editor value without writing) |
 | `config.get` | `{name?, path?}` | `{value}` (`path` is dotted/JSON pointer) |
-| `config.set` | `{name?, path, value}` | `{value}` |
-| `config.replace` | `{name?, value}` | `{value}` (whole validated profile) |
+| `config.set` | `{name?, path, value}` | `{value, refresh?}` |
+| `config.replace` | `{name?, value}` | `{value, refresh?}` (whole validated profile) |
 | `instances.list` | `{}` | `{launcher, base, prefix, flatpak, instances: [{id, name, path, minecraftRoot, hasHermes}]}` (`launcher` is `prism`/`mcsr`; `prefix`/`flatpak` stay for Prism compatibility) |
 | `deps.check` | `{}` | `{required, optional, ok}` |
-| `session.start` | `{startTools?: bool, closePrism?: bool}` | `{session, warnings, bindsApplied, wrapperUpdated, autolaunch, monitorsApplied}` |
+| `session.start` | `{startTools?: bool, closePrism?: bool}` | `{session, warnings, bindsApplied, bindsErrors, wrapperUpdated, autolaunch, observeState, monitorsApplied}` |
 | `session.lease` | `{}` (connection is held open) | `{leased, owner, session}` |
-| `session.stop` | `{}` | `{session, warnings, monitorsRestored}` |
+| `session.stop` | `{}` | `{session, warnings, bindsRemoved, monitorsRestored}` |
 | `session.status` | `{}` | `{session}` |
 | `binds.list` | `{}` | `{toggleBinds, modeSwitch, custom}` |
 | `binds.set` | `{kind: "toggle"|"mode"|"custom", key, value?}` | `{binds}` |
-| `binds.remove` | `{kind, key}` | `{binds}` |
+| `binds.remove` | `{kind, key?}` | `{binds}` |
 | `binds.toggle` | `{enabled?}` | `{enabled, changed}` |
 | `binds.custom` | `{key}` | `{ran, key}` |
 | `wrapper.configure` | `{closeIfRunning?}` | `{updated}` |
@@ -73,7 +77,7 @@ inspection of other profiles.
 | `audio.status` / `audio.enable` / `audio.disable` | `{target?}` | `{enabled, target, sinks}` |
 | `worlds.delete` | `{regex, keep}` | `{deleted: [names]}` |
 | `log.tail` | `{file, lines?}` | `{lines}` |
-| `subscribe` | `{events: [name...]}` | `{subscribed}` |
+| `events.subscribe` | `{}` | `{subscribed: true}` (subscribes to all events; `state.watch` also enables the state stream) |
 
 ## Events
 
@@ -118,8 +122,8 @@ found, `-32602` invalid params, `-32603` internal. Domain codes:
 
 | code | kind | meaning |
 |---|---|---|
-| -32001 | `InvalidProfileName` | path-unsafe profile |
-| -32002 | `Config` | read/parse/validation failure |
+| -32001 | `InvalidProfileName`, `Invalid` | path-unsafe profile or invalid input |
+| -32002 | `Config`, `ProfileNotFound`, `MissingHome` | read/parse/validation failure or missing profile/home |
 | -32003 | `WindowNotFound` | no valid Hyprland client |
 | -32004 | `Hyprctl` | IPC failure |
 | -32005 | `Mode` | unknown/invalid mode or size |
@@ -129,7 +133,7 @@ found, `-32602` invalid params, `-32603` internal. Domain codes:
 | -32009 | `Audio` | PipeWire/pactl failure |
 | -32010 | `WorldCleanup` | invalid regex/keep |
 | -32011 | `Session` | lifecycle conflict |
-| -32012 | `Daemon` | transport/startup failure |
+| -32012 | `Daemon`, `Command`, `Io` | transport/startup, command or I/O failure |
 | -32013 | `Monitor` | invalid monitor layout / Hyprland monitor failure |
 
 No `unwrap`/`expect` on request paths; every fallible path returns `Error`.
@@ -137,8 +141,10 @@ No `unwrap`/`expect` on request paths; every fallible path returns `Error`.
 ## GUI flows (Iced native)
 
 The GUI is a native Rust binary (`crates/gui`, Iced) and calls the daemon
-through the socket client in `crates/core/src/client.rs`; screens hold only view
-state and never parse shell output. It is split into two windows:
+through the typed socket client in `crates/core/src/client.rs`. It is split into
+`app.rs` (shared state and routing), `main_screen.rs`, `settings.rs` with one
+module per tab under `settings/`, and `monitor_editor.rs` for the canvas; screens
+hold only view state and never parse shell output. It is split into two windows:
 
 - **Main window** — compact, deliberately not scrollable: profile selector,
   live session state (wall/loading/in-world, mode, binds, observer), Start and
@@ -182,10 +188,12 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      and optional `onDestroy` entries. Removing a raw entry also removes its
      generated PID onDestroy command.
 5. **Monitors tab**
-   - `monitors.get/set/apply/restore`: enable/disable, detected monitor list,
-     apply/restore now, and a JSON editor for the full monitors configuration.
-     The previous drag-and-drop canvas is not part of this GUI; use the JSON
-     editor for `startLayout`/`restoreLayout`.
+   - `monitors.get/set/apply/restore`: enable/disable, detected monitor list and
+     apply/restore now.
+   - A drag-and-drop canvas edits `startLayout`/`restoreLayout`: select a
+     monitor to set mode, position and scale, with snap-to-grid, “use current
+     positions” and reset-to-automatic actions. Changes stay in the editor until
+     Save. An advanced JSON view exposes the full `monitors` object.
 6. **Tools & Repos tab**
    - `jars.list` shows repository names/GitHub links and installed JARs. Open
      launches `xdg-open` (http(s) only) from the GUI.
