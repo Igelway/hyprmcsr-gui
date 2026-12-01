@@ -42,6 +42,8 @@ pub fn check(profile: &Profile) -> DependencyReport {
         ));
     }
 
+    // Only tools hyprmcsr itself invokes. Programs like kanata or OBS are
+    // user-configured start commands, not dependencies of this project.
     let optional = vec![
         optional_dep("java", "run-jar", "openjdk (Java 21+)"),
         optional_dep(
@@ -49,15 +51,7 @@ pub fn check(profile: &Profile) -> DependencyReport {
             "audio splitter and sink detection",
             "pipewire-pulse or pulseaudio-utils",
         ),
-        optional_dep("wpctl", "PipeWire device inspection", "wireplumber"),
         optional_dep("git", "self-update via git", "git"),
-        optional_dep("obs", "OBS integration", "obs-studio"),
-        optional_dep(
-            "obs-gamecapture",
-            "OBS game capture wrapper",
-            "obs-vkcapture",
-        ),
-        optional_dep("kanata", "input remapping examples", "kanata"),
     ];
 
     let ok = required.iter().all(|dep| dep.found);
@@ -125,5 +119,16 @@ mod tests {
     fn find_command_uses_path() {
         assert!(find_command("sh").is_some());
         assert!(find_command("definitely-not-a-real-binary-xyz").is_none());
+    }
+
+    #[test]
+    fn example_programs_are_not_dependencies() {
+        let report = check(&Profile::default());
+        let optional: Vec<&str> = report
+            .optional
+            .iter()
+            .map(|dep| dep.name.as_str())
+            .collect();
+        assert_eq!(optional, ["java", "pactl", "git"]);
     }
 }

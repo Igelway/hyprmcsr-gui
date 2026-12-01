@@ -1460,41 +1460,63 @@ fn system_tab(app: &App) -> Element<'_, Message> {
         .spacing(10),
     );
 
-    let mut deps_list = column![].spacing(4);
+    let deps_ok = app
+        .deps
+        .as_ref()
+        .and_then(|deps| deps.get("ok"))
+        .and_then(Value::as_bool);
+    let mut deps_list = column![].spacing(10);
     if let Some(deps) = &app.deps {
-        for group in ["required", "optional"] {
-            if let Some(items) = deps.get(group).and_then(Value::as_array) {
-                for item in items {
-                    let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
-                    let purpose = item.get("purpose").and_then(Value::as_str).unwrap_or("");
-                    let found = item.get("found").and_then(Value::as_bool).unwrap_or(false);
-                    let hint = item
-                        .get("install_hint")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let mark: Element<Message> = if found {
-                        t_ok("ok").into()
-                    } else {
-                        t_danger("missing").into()
-                    };
-                    let mut line = row![
-                        mark,
-                        text(name.to_string()).size(13),
-                        t_muted(format!("— {purpose}")).size(11),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center);
-                    if !found {
-                        line = line.push(t_warn(format!("install: {hint}")).size(11));
-                    }
-                    deps_list = deps_list.push(line);
-                }
+        for (group, label) in [("required", "Required"), ("optional", "Optional")] {
+            let Some(items) = deps.get(group).and_then(Value::as_array) else {
+                continue;
+            };
+            if items.is_empty() {
+                continue;
             }
+            let required = group == "required";
+            let mut rows = column![t_muted(label.to_string()).size(11)].spacing(4);
+            for item in items {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
+                let purpose = item.get("purpose").and_then(Value::as_str).unwrap_or("");
+                let found = item.get("found").and_then(Value::as_bool).unwrap_or(false);
+                let hint = item
+                    .get("install_hint")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let mark: Element<Message> = if found {
+                    t_ok("ok").into()
+                } else if required {
+                    t_danger("missing").into()
+                } else {
+                    t_muted("optional").into()
+                };
+                let mut line = row![
+                    mark,
+                    text(name.to_string()).size(13),
+                    t_muted(format!("— {purpose}")).size(11),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                if !found {
+                    line = line.push(t_muted(format!("install: {hint}")).size(11));
+                }
+                rows = rows.push(line);
+            }
+            deps_list = deps_list.push(rows);
         }
     } else {
         deps_list = deps_list.push(t_muted("Loading dependencies…"));
     }
-    let deps_card = card(column![text("Dependencies").size(17), deps_list].spacing(10));
+    let deps_summary: Element<Message> = match deps_ok {
+        Some(true) => t_ok("All required dependencies are available.")
+            .size(11)
+            .into(),
+        Some(false) => t_warn("Required dependencies are missing.").size(11).into(),
+        None => t_muted("Dependency status unavailable.").size(11).into(),
+    };
+    let deps_card =
+        card(column![text("Dependencies").size(17), deps_summary, deps_list].spacing(10));
 
     let version = app
         .version
