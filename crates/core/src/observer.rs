@@ -1,12 +1,14 @@
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use tracing::{debug, info, warn};
 
 use crate::binds;
@@ -57,6 +59,54 @@ pub struct EngineStatus {
     pub source_path: Option<String>,
 }
 
+/// Control messages for the debounced observer loop. Both variants make the
+/// loop re-check its watches and state; `Wake` is additionally sent when the
+/// `observing` gate changes so the loop can (un)register watches immediately.
+enum Signal {
+    Change,
+    Wake,
+}
+
+const DEBOUNCE: Duration = Duration::from_millis(250);
+/// Bounded control queue. When it is full a signal is already pending and the
+/// loop will re-read the latest state on that one, so dropping is safe.
+const SIGNAL_QUEUE: usize = 16;
+
+/// Cheap `stat` snapshot of everything a tick reads. notify's inotify backend
+/// also reports `IN_OPEN`, so a tick that opens `state.json` or `mods/` would
+/// otherwise trigger the next tick forever. Comparing this fingerprint first
+/// breaks that feedback loop without opening anything.
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    ino: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Fingerprint {
+    hermes: Option<Stamp>,
+    legacy: Option<Stamp>,
+    mods: Option<Stamp>,
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(Stamp {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+        ino: metadata.ino(),
+    })
+}
+
+fn fingerprint(root: &Path) -> Fingerprint {
+    Fingerprint {
+        hermes: stamp(&root.join("hermes/state.json")),
+        legacy: stamp(&root.join("wpstateout.txt")),
+        mods: stamp(&root.join("mods")),
+    }
+}
+
 pub struct Engine {
     pub paths: Paths,
     pub store: StateStore,
@@ -66,6 +116,9 @@ pub struct Engine {
     last_raw: Option<String>,
     source: Option<StateSource>,
     observing: bool,
+    fingerprint: Option<(PathBuf, Fingerprint)>,
+    root_cache: Option<(Option<Stamp>, Option<PathBuf>)>,
+    wake: Option<SyncSender<Signal>>,
 }
 
 impl Engine {
@@ -80,6 +133,9 @@ impl Engine {
             last_raw: None,
             source: None,
             observing: false,
+            fingerprint: None,
+            root_cache: None,
+            wake: None,
         }
     }
 
@@ -102,6 +158,13 @@ impl Engine {
             self.memory.reset();
             self.last_raw = None;
             self.source = None;
+            self.fingerprint = None;
+            self.root_cache = None;
+        }
+        // Let the observer loop re-evaluate its watches. A full queue already
+        // holds a pending signal, so a dropped wake-up cannot be lost.
+        if let Some(wake) = &self.wake {
+            let _ = wake.try_send(Signal::Wake);
         }
     }
 
@@ -121,6 +184,22 @@ impl Engine {
             .map(PathBuf::from))
     }
 
+    /// Like [`Engine::minecraft_root`], but reuses the cached value while the
+    /// state file's metadata is unchanged. The observer watches the state
+    /// directory, and reading the file would otherwise emit another `IN_OPEN`
+    /// event and keep the loop awake.
+    fn observed_root(&mut self) -> Result<Option<PathBuf>> {
+        let current = stamp(&self.store.path(state::MINECRAFT_ROOT));
+        if let Some((cached_stamp, cached_root)) = &self.root_cache {
+            if cached_stamp == &current {
+                return Ok(cached_root.clone());
+            }
+        }
+        let root = self.minecraft_root()?;
+        self.root_cache = Some((current, root.clone()));
+        Ok(root)
+    }
+
     pub fn env_base(&self) -> ChildEnv {
         let snapshot = self.store.snapshot().unwrap_or_default();
         ChildEnv::from_state(&self.paths, &snapshot)
@@ -133,12 +212,21 @@ impl Engine {
             warn!(%err, "could not reload profile, using cached config");
         }
 
-        let Some(root) = self.minecraft_root()? else {
+        let Some(root) = self.observed_root()? else {
             self.memory.reset();
             self.last_raw = None;
             self.source = None;
+            self.fingerprint = None;
             return Ok(None);
         };
+
+        let print = fingerprint(&root);
+        if let Some((last_root, last_print)) = &self.fingerprint {
+            if last_root == &root && last_print == &print {
+                return Ok(None);
+            }
+        }
+        self.fingerprint = Some((root.clone(), print));
 
         let source = match detect_source(&root) {
             SourceDetection::Ready(source) => source,
@@ -358,12 +446,16 @@ fn to_millis(time: SystemTime) -> Option<u128> {
 
 pub struct ObserverHandle {
     stop: Arc<AtomicBool>,
+    wake: SyncSender<Signal>,
     join: Option<JoinHandle<()>>,
 }
 
 impl ObserverHandle {
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // If this fails the bounded queue is full, so `recv` returns at once and
+        // the loop sees the stop flag on the next iteration.
+        let _ = self.wake.try_send(Signal::Wake);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -374,76 +466,178 @@ impl ObserverHandle {
     }
 }
 
-/// Inotify-backed loop. Watches the Minecraft root recursively so atomic
-/// replacements and the appearance of `hermes/state.json` are observed. A
-/// 500 ms timeout acts as a fallback when inotify is unavailable.
+/// The paths currently watched, so a root change or an appearing `hermes/` or
+/// `mods/` directory re-registers watches without leaking stale ones.
+#[derive(Default)]
+struct WatchSet {
+    root: Option<PathBuf>,
+    paths: Vec<PathBuf>,
+}
+
+impl WatchSet {
+    fn reconcile(
+        &mut self,
+        debouncer: &mut Debouncer<RecommendedWatcher>,
+        observing: bool,
+        desired: Option<&Path>,
+        control: &Path,
+    ) {
+        if !observing {
+            for path in self.paths.drain(..) {
+                let _ = debouncer.watcher().unwatch(&path);
+            }
+            self.root = None;
+            return;
+        }
+
+        if self.root.as_deref() != desired {
+            // Drop root-derived watches but keep the state directory: the
+            // observer still needs it to learn `minecraft_root`.
+            let mut remaining = Vec::with_capacity(self.paths.len());
+            for path in self.paths.drain(..) {
+                if path.as_path() == control {
+                    remaining.push(path);
+                } else {
+                    let _ = debouncer.watcher().unwatch(&path);
+                }
+            }
+            self.paths = remaining;
+            self.root = desired.map(Path::to_path_buf);
+        }
+
+        // Always watch the state directory while observing. The Prism wrapper
+        // writes `minecraft_root` only after launch (and session start clears
+        // the stale file), so without this watch the loop would never wake to
+        // learn the root and would stay inert for the whole session.
+        self.ensure(debouncer, control);
+
+        let Some(root) = desired else {
+            return;
+        };
+
+        // Drop watches whose directory disappeared (for example an instance
+        // switch that removes the old `hermes/` folder).
+        let mut kept = Vec::with_capacity(self.paths.len());
+        for path in self.paths.drain(..) {
+            if path.as_path() == control || path.exists() {
+                kept.push(path);
+            } else {
+                let _ = debouncer.watcher().unwatch(&path);
+            }
+        }
+        self.paths = kept;
+
+        // Non-recursive watches only: the instance root for `wpstateout.txt`
+        // and the creation of `hermes/`/`mods/`, plus the two subfolders
+        // themselves. Watching the whole tree recursively is what caused the
+        // event storm from `logs/` and `saves/`.
+        for path in [root.to_path_buf(), root.join("hermes"), root.join("mods")] {
+            self.ensure(debouncer, &path);
+        }
+    }
+
+    fn ensure(&mut self, debouncer: &mut Debouncer<RecommendedWatcher>, path: &Path) {
+        if !path.is_dir() || self.paths.iter().any(|existing| existing.as_path() == path) {
+            return;
+        }
+        match debouncer.watcher().watch(path, RecursiveMode::NonRecursive) {
+            Ok(()) => {
+                debug!(path = %path.display(), "watching path");
+                self.paths.push(path.to_path_buf());
+            }
+            Err(err) => warn!(path = %path.display(), %err, "could not watch path"),
+        }
+    }
+}
+
+/// Whether a debounced batch touches something the state machine cares about.
+/// `hermes/alive` heartbeats and other noisy files are ignored so they never
+/// trigger a full tick.
+fn is_relevant(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if name == "state.json" || name == "wpstateout.txt" || name == "minecraft_root" {
+        return true;
+    }
+    if name == "hermes" || name == "mods" {
+        return true;
+    }
+    // Anything directly inside `mods/` can change the Hermes-JAR situation.
+    path.parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some("mods")
+}
+
+/// Event-driven observer. Blocks on the debouncer channel instead of polling,
+/// and watches only the instance root plus `hermes/` and `mods/` non-recursively.
 pub fn spawn_observer<F>(engine: Arc<Mutex<Engine>>, mut on_event: F) -> ObserverHandle
 where
     F: FnMut(ObserverEvent) + Send + 'static,
 {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
+    let (wake, rx) = mpsc::sync_channel::<Signal>(SIGNAL_QUEUE);
+    let handle_wake = wake.clone();
     let join = thread::spawn(move || {
-        let mut watched_root: Option<PathBuf> = None;
-        let mut watcher: Option<RecommendedWatcher> = None;
-        let mut receiver: Option<Receiver<()>> = None;
+        let handler = wake.clone();
+        let mut debouncer = match new_debouncer(DEBOUNCE, move |res: DebounceEventResult| match res
+        {
+            Ok(events) => {
+                if events.iter().any(|event| is_relevant(&event.path)) {
+                    let _ = handler.try_send(Signal::Change);
+                }
+            }
+            Err(err) => {
+                debug!(%err, "file watcher error");
+                let _ = handler.try_send(Signal::Wake);
+            }
+        }) {
+            Ok(debouncer) => debouncer,
+            Err(err) => {
+                warn!(%err, "could not start file watcher");
+                return;
+            }
+        };
+
+        {
+            let mut engine = lock(&engine);
+            engine.wake = Some(wake.clone());
+        }
+        let mut watches = WatchSet::default();
+        // Reconcile once at startup (covers `hyprmcsr observe`, where observing
+        // is already enabled before the thread starts).
+        let _ = wake.try_send(Signal::Wake);
 
         while !stop_thread.load(Ordering::SeqCst) {
-            let root = {
-                let engine = lock(&engine);
-                engine.minecraft_root().ok().flatten()
+            let Ok(_signal) = rx.recv() else {
+                break;
             };
-
-            if root != watched_root {
-                let (tx, rx) = mpsc::channel();
-                let new_watcher =
-                    notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                        if result.is_ok() {
-                            let _ = tx.send(());
-                        }
-                    })
-                    .ok();
-                let mut new_watcher = new_watcher;
-                if let (Some(w), Some(root)) = (new_watcher.as_mut(), root.as_ref()) {
-                    if let Err(err) = w.watch(root, RecursiveMode::Recursive) {
-                        debug!(%err, root = %root.display(), "cannot watch state root");
-                    }
-                }
-                watcher = new_watcher;
-                receiver = Some(rx);
-                watched_root = root;
+            if stop_thread.load(Ordering::SeqCst) {
+                break;
             }
 
-            let tick = match receiver.as_ref() {
-                Some(rx) => match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(()) => true,
-                    Err(RecvTimeoutError::Timeout) => true,
-                    Err(RecvTimeoutError::Disconnected) => {
-                        receiver = None;
-                        true
-                    }
-                },
-                None => {
-                    thread::sleep(Duration::from_millis(500));
-                    true
-                }
+            let (observing, root, state_dir) = {
+                let mut engine = lock(&engine);
+                (
+                    engine.observing(),
+                    engine.observed_root().ok().flatten(),
+                    engine.store.dir().to_path_buf(),
+                )
             };
-
-            if !tick {
+            watches.reconcile(&mut debouncer, observing, root.as_deref(), &state_dir);
+            if !observing {
                 continue;
             }
 
             let event = {
                 let mut engine = lock(&engine);
-                if !engine.observing() {
-                    None
-                } else {
-                    match engine.tick(SystemTime::now()) {
-                        Ok(event) => event,
-                        Err(err) => {
-                            warn!(%err, "observer tick failed");
-                            None
-                        }
+                match engine.tick(SystemTime::now()) {
+                    Ok(event) => event,
+                    Err(err) => {
+                        warn!(%err, "observer tick failed");
+                        None
                     }
                 }
             };
@@ -451,11 +645,13 @@ where
                 on_event(event);
             }
         }
-        drop(watcher);
+        // Dropping the debouncer stops its worker threads.
+        drop(debouncer);
     });
 
     ObserverHandle {
         stop,
+        wake: handle_wake,
         join: Some(join),
     }
 }
@@ -558,5 +754,43 @@ mod tests {
             e.tick(SystemTime::now()).unwrap()
         };
         assert!(event.is_some());
+    }
+
+    #[test]
+    fn observer_sees_atomically_replaced_state_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let mc = dir.path().join("mc");
+        std::fs::create_dir_all(mc.join("hermes")).unwrap();
+        let state = mc.join("hermes/state.json");
+        std::fs::write(&state, r#"{"world":null,"screen":null}"#).unwrap();
+        {
+            let mut e = engine.lock().unwrap();
+            e.store.set_minecraft_root(mc.to_str().unwrap()).unwrap();
+            e.set_observing(true);
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = spawn_observer(engine, move |event| {
+            let _ = tx.send(event);
+        });
+
+        // Drain the startup tick so the next event can only come from a watch.
+        let initial = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("startup tick");
+        assert!(initial.actions.is_empty());
+
+        // Hermes replaces `state.json` via temp file + rename; the parent
+        // directory watch must still report the final name.
+        let tmp = mc.join("hermes/state.json.tmp");
+        std::fs::write(&tmp, r#"{"world":{"path":"/saves/a"},"screen":null}"#).unwrap();
+        std::fs::rename(&tmp, &state).unwrap();
+
+        let event = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("event after atomic state replacement");
+        assert!(event.actions.contains(&Action::ForceMode("normal".into())));
+        handle.stop();
     }
 }
