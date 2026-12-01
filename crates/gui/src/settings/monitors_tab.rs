@@ -5,7 +5,7 @@ use iced::widget::{
     text_editor, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill, Length, Task};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::app::{self, Shared};
 use crate::client::{self, RpcResult};
@@ -14,6 +14,7 @@ use crate::monitor_editor::{LayoutEditor, MonitorBox};
 use crate::settings::{self, Data, Reload};
 use crate::style;
 use crate::ui::{card, monitor_field, status_dot, t_accent, t_muted, t_ok, t_warn};
+use hyprmcsr_core::config::{MonitorLayout, MonitorOutput, Monitors};
 use hyprmcsr_core::protocol::Request;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,13 +31,6 @@ impl LayoutKind {
             LayoutKind::Restore => "Restore layout",
         }
     }
-
-    fn config_key(self) -> &'static str {
-        match self {
-            LayoutKind::Start => "startLayout",
-            LayoutKind::Restore => "restoreLayout",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -44,6 +38,7 @@ pub struct EditorOutput {
     pub mode: Option<String>,
     pub position: Option<String>,
     pub scale: Option<f64>,
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,7 +78,7 @@ impl Default for Editor {
 
 pub struct Tab {
     pub data: Option<MonitorData>,
-    pub config: Value,
+    pub config: Monitors,
     pub editor: Editor,
     pub json: text_editor::Content,
 }
@@ -92,7 +87,7 @@ impl Default for Tab {
     fn default() -> Self {
         Self {
             data: None,
-            config: Value::Null,
+            config: Monitors::defaults(),
             editor: Editor::default(),
             json: text_editor::Content::new(),
         }
@@ -176,27 +171,26 @@ fn parse_mode_size(value: &str) -> Option<(f64, f64)> {
     (width > 0.0 && height > 0.0).then_some((width, height))
 }
 
-fn strip_layout(layout: &BTreeMap<String, EditorOutput>) -> serde_json::Map<String, Value> {
-    let mut out = serde_json::Map::new();
+fn stripped_layout(layout: &BTreeMap<String, EditorOutput>) -> BTreeMap<String, MonitorOutput> {
+    let mut out = BTreeMap::new();
     for (name, entry) in layout {
-        let mut output = serde_json::Map::new();
-        if let Some(mode) = entry.mode.as_deref().and_then(|v| nonempty(v.to_string())) {
-            output.insert("mode".to_string(), json!(mode));
-        }
-        if let Some(position) = entry
-            .position
-            .as_deref()
-            .and_then(|v| nonempty(v.to_string()))
+        let output = MonitorOutput {
+            mode: entry.mode.as_deref().and_then(|v| nonempty(v.to_string())),
+            position: entry
+                .position
+                .as_deref()
+                .and_then(|v| nonempty(v.to_string())),
+            scale: entry.scale.filter(|v| v.is_finite() && *v > 0.0),
+            extra: entry.extra.clone(),
+        };
+        if output.mode.is_none()
+            && output.position.is_none()
+            && output.scale.is_none()
+            && output.extra.is_empty()
         {
-            output.insert("position".to_string(), json!(position));
-        }
-        if let Some(scale) = entry.scale.filter(|v| v.is_finite() && *v > 0.0) {
-            output.insert("scale".to_string(), json!(scale));
-        }
-        if output.is_empty() {
             continue;
         }
-        out.insert(name.clone(), Value::Object(output));
+        out.insert(name.clone(), output);
     }
     out
 }
@@ -213,38 +207,33 @@ fn outputs_from_layouts(
                     mode: nonempty(output.mode.clone()),
                     position: nonempty(output.position.clone()),
                     scale: Some(output.scale),
+                    extra: BTreeMap::new(),
                 },
             )
         })
         .collect()
 }
 
-fn outputs_from_config(config: &Value, key: &str) -> BTreeMap<String, EditorOutput> {
-    let mut out = BTreeMap::new();
-    let Some(outputs) = config
-        .get(key)
-        .and_then(|value| value.get("outputs"))
-        .and_then(Value::as_object)
-    else {
-        return out;
-    };
-    for (name, value) in outputs {
-        out.insert(
-            name.clone(),
-            EditorOutput {
-                mode: value
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-                position: value
-                    .get("position")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-                scale: value.get("scale").and_then(Value::as_f64),
-            },
-        );
-    }
-    out
+fn outputs_from_config_layout(layout: Option<&MonitorLayout>) -> BTreeMap<String, EditorOutput> {
+    layout
+        .map(|layout| {
+            layout
+                .outputs
+                .iter()
+                .map(|(name, output)| {
+                    (
+                        name.clone(),
+                        EditorOutput {
+                            mode: output.mode.clone(),
+                            position: output.position.clone(),
+                            scale: output.scale,
+                            extra: output.extra.clone(),
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn load_task(profile: &str) -> Task<app::Message> {
@@ -262,15 +251,19 @@ impl Tab {
 
     pub fn load(&mut self, data: MonitorData) {
         let saved = data.config.is_some();
-        let mut config = data.defaults.clone();
+        // Merge the saved override onto the defaults at the transport boundary,
+        // then keep the tab state typed as `Monitors`.
+        let mut merged = data.defaults.clone();
         if let (Some(base), Some(overrides)) = (
-            config.as_object_mut(),
+            merged.as_object_mut(),
             data.config.as_ref().and_then(Value::as_object),
         ) {
             for (key, value) in overrides {
                 base.insert(key.clone(), value.clone());
             }
         }
+        let mut config: Monitors =
+            serde_json::from_value(merged).unwrap_or_else(|_| Monitors::defaults());
 
         // Minecraft opens on the focused monitor, so make the session monitor
         // follow it instead of a stale default.
@@ -281,34 +274,22 @@ impl Tab {
             .iter()
             .find(|m| !m.disabled && m.focused)
             .or_else(|| connected.first().copied());
-        let configured_primary = config
-            .get("primary")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let configured_primary = config.primary.as_deref().unwrap_or_default().to_string();
         let primary_connected = connected.iter().any(|m| m.name == configured_primary);
         let single = connected.len() == 1;
         let mut hint = String::new();
         if let Some(active) = active {
             if !saved || !primary_connected {
-                data::set_path(&mut config, "primary", json!(active.name));
-                data::set_path(
-                    &mut config,
-                    "primaryPosition",
-                    json!(format!(
-                        "{}x{}",
-                        active.x.round() as i64,
-                        active.y.round() as i64
-                    )),
-                );
-                data::set_path(&mut config, "scale", json!(active.scale));
+                config.primary = Some(active.name.clone());
+                config.primary_position = Some(format!(
+                    "{}x{}",
+                    active.x.round() as i64,
+                    active.y.round() as i64
+                ));
+                config.scale = Some(active.scale);
                 if !saved {
-                    data::set_path(&mut config, "primaryStartMode", json!(active.mode.clone()));
-                    data::set_path(
-                        &mut config,
-                        "primaryRestoreMode",
-                        json!(active.mode.clone()),
-                    );
+                    config.primary_start_mode = Some(active.mode.clone());
+                    config.primary_restore_mode = Some(active.mode.clone());
                 }
                 hint = if saved {
                     format!(
@@ -324,37 +305,27 @@ impl Tab {
 
             if !saved {
                 match connected.iter().find(|m| m.name != active.name) {
-                    Some(other) => data::set_path(&mut config, "secondary", json!(other.name)),
+                    Some(other) => config.secondary = Some(other.name.clone()),
                     None => {
-                        data::set_path(&mut config, "secondary", json!("none"));
-                        data::set_path(&mut config, "alignSecondary", json!(false));
-                        data::set_path(&mut config, "restoreSecondary", json!(false));
+                        config.secondary = Some("none".to_string());
+                        config.align_secondary = Some(false);
+                        config.restore_secondary = Some(false);
                     }
                 }
             }
 
             if single {
-                let secondary = config
-                    .get("secondary")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if secondary == active.name {
-                    data::set_path(&mut config, "secondary", json!("none"));
+                if config.secondary() == active.name {
+                    config.secondary = Some("none".to_string());
                 }
-                data::set_path(&mut config, "alignSecondary", json!(false));
-                data::set_path(&mut config, "restoreSecondary", json!(false));
+                config.align_secondary = Some(false);
+                config.restore_secondary = Some(false);
             }
         }
 
         self.config = config;
         self.sync_monitor_json();
-        self.editor.form_scale = format!(
-            "{}",
-            self.config
-                .get("scale")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0)
-        );
+        self.editor.form_scale = format!("{}", self.config.scale());
         let layouts = data.layouts.clone().unwrap_or_default();
         self.editor.start = outputs_from_layouts(&layouts.start);
         self.editor.restore = outputs_from_layouts(&layouts.restore);
@@ -391,25 +362,41 @@ impl Tab {
     }
 
     fn sync_monitor_json(&mut self) {
-        self.json = text_editor::Content::with_text(&data::pretty(&self.config));
+        let value = serde_json::to_value(&self.config).unwrap_or_default();
+        self.json = text_editor::Content::with_text(&data::pretty(&value));
     }
 
     fn sync_monitor_layouts(&mut self) {
-        if !self.config.is_object() {
-            self.config = json!({});
-        }
-        for kind in [LayoutKind::Start, LayoutKind::Restore] {
-            let key = kind.config_key();
-            let stripped = {
-                let map = self.editor_map(kind);
-                strip_layout(map)
-            };
-            if stripped.is_empty() {
-                data::remove_path(&mut self.config, key);
-            } else {
-                data::set_path(&mut self.config, key, json!({ "outputs": stripped }));
-            }
-        }
+        let start = stripped_layout(&self.editor.start);
+        let restore = stripped_layout(&self.editor.restore);
+        let start_extra = self
+            .config
+            .start_layout
+            .as_ref()
+            .map(|layout| layout.extra.clone())
+            .unwrap_or_default();
+        let restore_extra = self
+            .config
+            .restore_layout
+            .as_ref()
+            .map(|layout| layout.extra.clone())
+            .unwrap_or_default();
+        self.config.start_layout = if start.is_empty() {
+            None
+        } else {
+            Some(MonitorLayout {
+                outputs: start,
+                extra: start_extra,
+            })
+        };
+        self.config.restore_layout = if restore.is_empty() {
+            None
+        } else {
+            Some(MonitorLayout {
+                outputs: restore,
+                extra: restore_extra,
+            })
+        };
         self.sync_monitor_json();
     }
 
@@ -531,17 +518,15 @@ impl Tab {
         label: &'static str,
         shared: &mut Shared,
     ) -> Task<app::Message> {
-        if !self.config.is_object() {
+        if self.data.is_none() {
             return shared.fail("Monitor configuration is not loaded.");
         }
-        let config = self.config.clone();
+        let config = serde_json::to_value(&self.config).ok();
         shared.busy = true;
         shared.error.clear();
         app::rpc_task(
             Some(shared.profile.clone()),
-            Request::MonitorsSet {
-                config: if config.is_null() { None } else { Some(config) },
-            },
+            Request::MonitorsSet { config },
             move |result| settings::done_message(label, Reload::Monitors, result),
         )
     }
@@ -555,12 +540,9 @@ impl Tab {
         match message {
             Message::Refresh => Task::done(app::Message::Refresh),
             Message::MonitorEnabled(value) => {
-                if !self.config.is_object() {
-                    self.config = json!({});
-                }
-                data::set_path(&mut self.config, "enabled", json!(value));
+                self.config.enabled = Some(value);
                 self.sync_monitor_json();
-                let config = self.config.clone();
+                let config = serde_json::to_value(&self.config).ok();
                 shared.busy = true;
                 shared.error.clear();
                 let label = if value {
@@ -570,25 +552,28 @@ impl Tab {
                 };
                 app::rpc_task(
                     Some(shared.profile.clone()),
-                    Request::MonitorsSet {
-                        config: if config.is_null() { None } else { Some(config) },
-                    },
+                    Request::MonitorsSet { config },
                     move |result| settings::done_message(label.clone(), Reload::Monitors, result),
                 )
             }
             Message::MonitorSetText { field, value } => {
-                if !self.config.is_object() {
-                    self.config = json!({});
+                match field.as_str() {
+                    "primary" => self.config.primary = Some(value),
+                    "secondary" => self.config.secondary = Some(value),
+                    "primaryStartMode" => self.config.primary_start_mode = Some(value),
+                    "primaryRestoreMode" => self.config.primary_restore_mode = Some(value),
+                    "primaryPosition" => self.config.primary_position = Some(value),
+                    _ => {}
                 }
-                data::set_path(&mut self.config, &field, json!(value));
                 self.sync_monitor_json();
                 Task::none()
             }
             Message::MonitorSetBool { field, value } => {
-                if !self.config.is_object() {
-                    self.config = json!({});
+                match field.as_str() {
+                    "alignSecondary" => self.config.align_secondary = Some(value),
+                    "restoreSecondary" => self.config.restore_secondary = Some(value),
+                    _ => {}
                 }
-                data::set_path(&mut self.config, &field, json!(value));
                 self.sync_monitor_json();
                 Task::none()
             }
@@ -596,10 +581,7 @@ impl Tab {
                 self.editor.form_scale = value.clone();
                 if let Ok(scale) = value.trim().parse::<f64>() {
                     if scale.is_finite() && scale > 0.0 {
-                        if !self.config.is_object() {
-                            self.config = json!({});
-                        }
-                        data::set_path(&mut self.config, "scale", json!(scale));
+                        self.config.scale = Some(scale);
                         self.sync_monitor_json();
                     }
                 }
@@ -711,6 +693,7 @@ impl Tab {
                                     monitor.y.round() as i64
                                 )),
                                 scale: Some(monitor.scale),
+                                extra: BTreeMap::new(),
                             },
                         )
                     })
@@ -733,8 +716,8 @@ impl Tab {
             Message::MonitorResetLayout => {
                 self.editor.start.clear();
                 self.editor.restore.clear();
-                data::remove_path(&mut self.config, "startLayout");
-                data::remove_path(&mut self.config, "restoreLayout");
+                self.config.start_layout = None;
+                self.config.restore_layout = None;
                 self.sync_monitor_json();
                 self.refresh_selected_inputs();
                 self.editor.message =
@@ -746,17 +729,19 @@ impl Tab {
                 Task::none()
             }
             Message::MonitorJsonApply => {
-                match serde_json::from_str::<Value>(&self.json.text()) {
-                    Ok(value) if value.is_object() => {
-                        self.config = value;
-                        self.editor.start = outputs_from_config(&self.config, "startLayout");
-                        self.editor.restore = outputs_from_config(&self.config, "restoreLayout");
+                match serde_json::from_str::<Monitors>(&self.json.text()) {
+                    Ok(config) => {
+                        self.config = config;
+                        self.editor.start =
+                            outputs_from_config_layout(self.config.start_layout.as_ref());
+                        self.editor.restore =
+                            outputs_from_config_layout(self.config.restore_layout.as_ref());
                         self.editor.message =
                             "JSON applied in the editor. Save to write it to the profile."
                                 .to_string();
                         self.refresh_selected_inputs();
                     }
-                    _ => {
+                    Err(_) => {
                         self.editor.message = "Invalid JSON: expected an object.".to_string();
                     }
                 }
@@ -766,10 +751,10 @@ impl Tab {
                 self.save_monitors_task("Monitor configuration saved.", shared)
             }
             Message::MonitorsApply => {
-                if !self.config.is_object() {
+                if self.data.is_none() {
                     return shared.fail("Monitor configuration is not loaded.");
                 }
-                let config = self.config.clone();
+                let config = serde_json::to_value(&self.config).ok();
                 let profile = shared.profile.clone();
                 shared.busy = true;
                 shared.error.clear();
@@ -778,9 +763,7 @@ impl Tab {
                         tokio::task::spawn_blocking(move || -> RpcResult {
                             client::call::<Value>(
                                 Some(profile.as_str()),
-                                Request::MonitorsSet {
-                                    config: if config.is_null() { None } else { Some(config) },
-                                },
+                                Request::MonitorsSet { config },
                             )?;
                             client::call::<Value>(Some(profile.as_str()), Request::MonitorsApply {})
                         })
@@ -808,11 +791,7 @@ impl Tab {
 
     pub fn view(&self, _data: &Data, _shared: &Shared) -> Element<'_, Message> {
         let data_ref = self.data.as_ref();
-        let enabled = self
-            .config
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let enabled = self.config.enabled.unwrap_or(false);
         let error = data_ref
             .and_then(|data| data.error.clone())
             .filter(|error| !error.is_empty());
@@ -892,12 +871,12 @@ impl Tab {
             .iter()
             .map(|monitor| monitor.name.clone())
             .collect();
-        let primary = data::get_str(&self.config, "primary");
-        let secondary = data::get_str(&self.config, "secondary");
+        let primary = self.config.primary.clone().unwrap_or_default();
+        let secondary = self.config.secondary.clone().unwrap_or_default();
         let primary_options = add_current(names.clone(), &primary);
         let secondary_options = add_current(names, &secondary);
-        let primary_start_mode = data::get_str(&self.config, "primaryStartMode");
-        let primary_restore_mode = data::get_str(&self.config, "primaryRestoreMode");
+        let primary_start_mode = self.config.primary_start_mode.clone().unwrap_or_default();
+        let primary_restore_mode = self.config.primary_restore_mode.clone().unwrap_or_default();
 
         let detected_modes: Vec<String> = monitors
             .iter()
@@ -1016,9 +995,9 @@ impl Tab {
             .spacing(10),
         );
 
-        let align_secondary = data::get_bool(&self.config, "alignSecondary", true);
-        let restore_secondary = data::get_bool(&self.config, "restoreSecondary", true);
-        let primary_position = data::get_str(&self.config, "primaryPosition");
+        let align_secondary = self.config.align_secondary.unwrap_or(true);
+        let restore_secondary = self.config.restore_secondary.unwrap_or(true);
+        let primary_position = self.config.primary_position.clone().unwrap_or_default();
         let form_scale = self.editor.form_scale.clone();
         let advanced_toggle = button(text(if self.editor.advanced {
             "Hide advanced options"

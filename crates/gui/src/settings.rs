@@ -2,13 +2,13 @@ use iced::widget::{
     button, column, container, horizontal_space, row, scrollable, text, text_editor,
 };
 use iced::{Alignment, Element, Fill, Task};
-use serde_json::Value;
 
 use crate::app::{self, Shared};
 use crate::client::RpcResult;
 use crate::data::{self, Binds, Instances, MonitorData, ProfileDetail};
 use crate::style;
 use crate::ui::{t_muted, t_warn};
+use hyprmcsr_core::config::Profile;
 use hyprmcsr_core::protocol::Request;
 
 pub mod advanced_tab;
@@ -93,7 +93,7 @@ impl ConfirmAction {
 
 /// Settings state shared by several tabs (the profile config and its warnings).
 pub struct Data {
-    pub config: Option<Value>,
+    pub config: Option<Profile>,
     pub warnings: Vec<String>,
     pub advanced_json: text_editor::Content,
     pub confirm: Option<(String, ConfirmAction)>,
@@ -113,7 +113,8 @@ impl Default for Data {
 impl Data {
     pub fn sync_advanced(&mut self) {
         if let Some(config) = &self.config {
-            self.advanced_json = text_editor::Content::with_text(&data::pretty(config));
+            let value = serde_json::to_value(config).unwrap_or_default();
+            self.advanced_json = text_editor::Content::with_text(&data::pretty(&value));
         }
     }
 }
@@ -243,7 +244,7 @@ pub(crate) fn done_message(
 
 pub(crate) fn save_config(
     shared: &mut Shared,
-    config: &Option<Value>,
+    config: &Option<Profile>,
     label: &str,
     reload: Reload,
 ) -> Task<app::Message> {
@@ -251,18 +252,18 @@ pub(crate) fn save_config(
         shared.error = "Stop the running session before editing the profile.".to_string();
         return Task::none();
     }
-    let Some(config) = config.clone() else {
+    let Some(config) = config else {
         return Task::none();
     };
+    // The wire format stays JSON, so this is the only place the typed profile
+    // is converted back into a `Value` for `config.replace`.
+    let value = serde_json::to_value(config).unwrap_or_default();
     shared.busy = true;
     shared.error.clear();
     let label = label.to_string();
     app::rpc_task(
         Some(shared.profile.clone()),
-        Request::ConfigReplace {
-            value: config,
-            name: None,
-        },
+        Request::ConfigReplace { value, name: None },
         move |result| done_message(label.clone(), reload, result),
     )
 }
@@ -354,9 +355,7 @@ impl Settings {
             Message::ConfigLoaded(result) => match result {
                 Ok(detail) => {
                     let detail = *detail;
-                    let mut config = serde_json::to_value(&detail.config).unwrap_or_default();
-                    data::ensure_profile_shape(&mut config);
-                    self.data.config = Some(config);
+                    self.data.config = Some(detail.config);
                     self.data.warnings = detail.warnings;
                     self.data.sync_advanced();
                     self.system_tab.sync_world_cleanup(&self.data.config);

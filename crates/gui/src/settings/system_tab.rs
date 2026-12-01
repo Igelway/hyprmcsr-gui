@@ -1,13 +1,13 @@
 use iced::widget::{button, column, container, row, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Task};
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::data;
 use crate::settings::{self, ConfirmAction, Data, Reload};
 use crate::style;
 use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
+use hyprmcsr_core::config::{Command, Profile};
 use hyprmcsr_core::protocol::Request;
 
 #[derive(Default)]
@@ -50,17 +50,16 @@ impl Message {
     }
 }
 
-fn find_world_cleanup(config: &Value) -> Option<(String, u64)> {
-    let entries = config.get("onDestroy")?.as_array()?;
+fn find_world_cleanup(profile: &Profile) -> Option<(String, u64)> {
     let re =
         Regex::new(r#"(?i)delete-old-worlds\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))\s+(\d+)"#)
             .ok()?;
-    for entry in entries {
-        let command = data::command_text(entry);
+    for command in &profile.on_destroy {
+        let command = command.exec();
         if !command.contains("$HYPRMCSR") && !command.to_lowercase().contains("hyprmcsr") {
             continue;
         }
-        if let Some(caps) = re.captures(&command) {
+        if let Some(caps) = re.captures(command) {
             let regex = caps
                 .get(1)
                 .or_else(|| caps.get(2))
@@ -102,11 +101,11 @@ impl Tab {
         self.log = lines;
     }
 
-    pub fn sync_world_cleanup(&mut self, config: &Option<Value>) {
-        let Some(config) = config else {
+    pub fn sync_world_cleanup(&mut self, config: &Option<Profile>) {
+        let Some(profile) = config else {
             return;
         };
-        if let Some((regex, keep)) = find_world_cleanup(config) {
+        if let Some((regex, keep)) = find_world_cleanup(profile) {
             self.world_cleanup_enabled = true;
             self.world_regex = regex;
             self.world_keep = keep.to_string();
@@ -183,24 +182,19 @@ impl Tab {
                 Task::none()
             }
             Message::WorldCleanupSave => {
-                let Some(mut config) = data.config.clone() else {
+                let Some(profile) = data.config.as_mut() else {
                     return Task::none();
                 };
-                if !config.get("onDestroy").is_some_and(Value::is_array) {
-                    data::set_path(&mut config, "onDestroy", json!([]));
+                profile.on_destroy.retain(|command| {
+                    let text = command.exec();
+                    !(text.contains("delete-old-worlds")
+                        && (text.contains("$HYPRMCSR") || text.to_lowercase().contains("hyprmcsr")))
+                });
+                if self.world_cleanup_enabled {
+                    profile
+                        .on_destroy
+                        .push(Command::Simple(self.world_cleanup_command()));
                 }
-                if let Some(entries) = config.get_mut("onDestroy").and_then(Value::as_array_mut) {
-                    entries.retain(|entry| {
-                        let text = data::command_text(entry);
-                        !(text.contains("delete-old-worlds")
-                            && (text.contains("$HYPRMCSR")
-                                || text.to_lowercase().contains("hyprmcsr")))
-                    });
-                    if self.world_cleanup_enabled {
-                        entries.push(json!(self.world_cleanup_command()));
-                    }
-                }
-                data.config = Some(config);
                 data.sync_advanced();
                 settings::save_config(
                     shared,

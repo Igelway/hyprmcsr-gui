@@ -1,13 +1,28 @@
 use iced::widget::{button, column, horizontal_space, row, text, text_input};
 use iced::{Alignment, Element, Length, Task};
-use serde_json::{json, Value};
 
 use crate::app::{self, Shared};
-use crate::data::{self, Binds};
+use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload};
 use crate::style;
 use crate::ui::{card, t_muted};
+use hyprmcsr_core::config::{ModeConfig, Sensitivity};
 use hyprmcsr_core::protocol::Request;
+
+fn sensitivity_text(sensitivity: Option<&Sensitivity>) -> String {
+    sensitivity
+        .map(Sensitivity::as_hypr_value)
+        .unwrap_or_default()
+}
+
+fn parse_sensitivity(value: &str) -> Sensitivity {
+    value
+        .parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+        .map(Sensitivity::Number)
+        .unwrap_or_else(|| Sensitivity::Text(value.to_string()))
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ModeForm {
@@ -77,34 +92,22 @@ impl Tab {
 
     pub fn rows(&self, data: &Data) -> Vec<ModeRow> {
         let mut rows = Vec::new();
-        let Some(config) = &data.config else {
+        let Some(profile) = &data.config else {
             return rows;
         };
-        if let Some(modes) = data::get_path(config, "modeSwitch.modes").and_then(Value::as_object) {
-            for (name, value) in modes {
-                let size = value
-                    .get("size")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let sensitivity = match value.get("sensitivity") {
-                    Some(Value::String(text)) => text.clone(),
-                    Some(Value::Number(number)) => number.to_string(),
-                    _ => String::new(),
-                };
-                let hotkey = self
-                    .binds
-                    .as_ref()
-                    .and_then(|binds| binds.mode_switch.get(name))
-                    .cloned()
-                    .unwrap_or_default();
-                rows.push(ModeRow {
-                    name: name.clone(),
-                    size,
-                    sensitivity,
-                    hotkey,
-                });
-            }
+        for (name, mode) in &profile.mode_switch.modes {
+            let hotkey = self
+                .binds
+                .as_ref()
+                .and_then(|binds| binds.mode_switch.get(name))
+                .cloned()
+                .unwrap_or_default();
+            rows.push(ModeRow {
+                name: name.clone(),
+                size: mode.size.clone().unwrap_or_default(),
+                sensitivity: sensitivity_text(mode.sensitivity.as_ref()),
+                hotkey,
+            });
         }
         rows.sort_by_key(|row| row.name.to_lowercase());
         rows
@@ -134,24 +137,15 @@ impl Tab {
                 Task::none()
             }
             Message::ModeEdit(name) => {
-                let value = data
+                let mode = data
                     .config
                     .as_ref()
-                    .and_then(|config| data::get_path(config, "modeSwitch.modes"))
-                    .and_then(|modes| modes.get(&name));
+                    .and_then(|profile| profile.mode_switch.modes.get(&name));
                 self.mode_form = ModeForm {
                     original: Some(name.clone()),
                     name: name.clone(),
-                    size: value
-                        .and_then(|value| value.get("size"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    sensitivity: match value.and_then(|value| value.get("sensitivity")) {
-                        Some(Value::String(text)) => text.clone(),
-                        Some(Value::Number(number)) => number.to_string(),
-                        _ => String::new(),
-                    },
+                    size: mode.and_then(|mode| mode.size.clone()).unwrap_or_default(),
+                    sensitivity: sensitivity_text(mode.and_then(|mode| mode.sensitivity.as_ref())),
                     hotkey: self
                         .binds
                         .as_ref()
@@ -176,55 +170,32 @@ impl Tab {
                 if !size.is_empty() && size != "fullscreen" && !settings::valid_size(&size) {
                     return shared.fail("Invalid size. Use WxH (e.g. 350x750) or fullscreen.");
                 }
-                let Some(mut config) = data.config.clone() else {
+                let Some(profile) = data.config.as_mut() else {
                     return shared.fail("Profile is not loaded yet.");
                 };
                 let original = self.mode_form.original.clone();
                 let sensitivity = self.mode_form.sensitivity.trim().to_string();
                 let hotkey = self.mode_form.hotkey.trim().to_string();
 
-                if !data::get_path(&config, "modeSwitch.modes").is_some_and(Value::is_object) {
-                    data::set_path(&mut config, "modeSwitch.modes", json!({}));
-                }
-                if !data::get_path(&config, "binds.modeSwitch").is_some_and(Value::is_object) {
-                    data::set_path(&mut config, "binds.modeSwitch", json!({}));
-                }
                 if let Some(original) = &original {
                     if original != &name {
-                        data::remove_path(&mut config, &format!("modeSwitch.modes.{original}"));
-                        data::remove_path(&mut config, &format!("binds.modeSwitch.{original}"));
+                        profile.mode_switch.modes.remove(original);
+                        profile.binds.mode_switch.remove(original);
                     }
                 }
-                let mode_path = format!("modeSwitch.modes.{name}");
-                let mut mode = data::get_path(&config, &mode_path)
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                if !mode.is_object() {
-                    mode = json!({});
-                }
-                if size.is_empty() {
-                    data::remove_path(&mut mode, "size");
-                } else {
-                    data::set_path(&mut mode, "size", json!(size));
-                }
-                if sensitivity.is_empty() {
-                    data::remove_path(&mut mode, "sensitivity");
-                } else if let Ok(number) = sensitivity.parse::<f64>() {
-                    data::set_path(&mut mode, "sensitivity", json!(number));
-                } else {
-                    data::set_path(&mut mode, "sensitivity", json!(sensitivity));
-                }
-                data::set_path(&mut config, &mode_path, mode);
+                let mode = profile
+                    .mode_switch
+                    .modes
+                    .entry(name.clone())
+                    .or_insert_with(ModeConfig::default);
+                mode.size = (!size.is_empty()).then_some(size);
+                mode.sensitivity =
+                    (!sensitivity.is_empty()).then(|| parse_sensitivity(&sensitivity));
                 if hotkey.is_empty() {
-                    data::remove_path(&mut config, &format!("binds.modeSwitch.{name}"));
+                    profile.binds.mode_switch.remove(&name);
                 } else {
-                    data::set_path(
-                        &mut config,
-                        &format!("binds.modeSwitch.{name}"),
-                        json!(hotkey),
-                    );
+                    profile.binds.mode_switch.insert(name, hotkey);
                 }
-                data.config = Some(config);
                 data.sync_advanced();
                 self.mode_form = ModeForm::default();
                 settings::save_config(shared, &data.config, "Mode saved.", Reload::Config)
@@ -238,12 +209,11 @@ impl Tab {
             }
             Message::ConfirmDeleteMode(name) => {
                 data.confirm = None;
-                let Some(mut config) = data.config.clone() else {
+                let Some(profile) = data.config.as_mut() else {
                     return Task::none();
                 };
-                data::remove_path(&mut config, &format!("modeSwitch.modes.{name}"));
-                data::remove_path(&mut config, &format!("binds.modeSwitch.{name}"));
-                data.config = Some(config);
+                profile.mode_switch.modes.remove(&name);
+                profile.binds.mode_switch.remove(&name);
                 data.sync_advanced();
                 if self.mode_form.original.as_deref() == Some(name.as_str()) {
                     self.mode_form = ModeForm::default();

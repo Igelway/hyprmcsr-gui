@@ -1,14 +1,13 @@
 use iced::widget::{button, column, horizontal_space, row, text, text_input, toggler};
 use iced::{Alignment, Element, Task};
 use regex::Regex;
-use serde_json::{json, Value};
 
 use crate::app::{self, Shared};
 use crate::client::RpcResult;
-use crate::data;
 use crate::settings::{self, Data, Reload};
 use crate::style;
 use crate::ui::{card, t_muted, t_ok};
+use hyprmcsr_core::config::Command;
 use hyprmcsr_core::protocol::Request;
 
 #[derive(Debug, Clone, Default)]
@@ -73,12 +72,10 @@ impl Tab {
         let mut rows: Vec<RunJarProgram> = Vec::new();
         let mut configured: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
-        if let Some(config) = &data.config {
-            if let Some(entries) = config.get("onStart").and_then(Value::as_array) {
-                for entry in entries {
-                    if let Some(name) = run_jar_name(&data::command_text(entry)) {
-                        configured.insert(name.to_lowercase(), name);
-                    }
+        if let Some(profile) = &data.config {
+            for command in &profile.on_start {
+                if let Some(name) = run_jar_name(command.exec()) {
+                    configured.insert(name.to_lowercase(), name);
                 }
             }
         }
@@ -106,23 +103,18 @@ impl Tab {
     }
 
     pub fn start_on_start_entries(&self, data: &Data) -> Vec<(usize, String)> {
-        let Some(config) = &data.config else {
+        let Some(profile) = &data.config else {
             return Vec::new();
         };
-        config
-            .get("onStart")
-            .and_then(Value::as_array)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, entry)| match entry {
-                        Value::String(text) => Some((index, text.clone())),
-                        _ => None,
-                    })
-                    .collect()
+        profile
+            .on_start
+            .iter()
+            .enumerate()
+            .filter_map(|(index, command)| match command {
+                Command::Simple(text) => Some((index, text.clone())),
+                Command::Conditional(_) => None,
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     pub fn update(
@@ -167,30 +159,20 @@ impl Tab {
             }
             Message::ProgramsPreviewed(result) => match result {
                 Ok(value) => {
-                    let Some(mut config) = data.config.clone() else {
+                    let Some(mut profile) = data.config.clone() else {
                         return shared.fail("Profile is not loaded yet.");
                     };
-                    if !config.get("onStart").is_some_and(Value::is_array) {
-                        data::set_path(&mut config, "onStart", json!([]));
-                    }
-                    if !config.get("onDestroy").is_some_and(Value::is_array) {
-                        data::set_path(&mut config, "onDestroy", json!([]));
-                    }
                     if let Some(plan) = value.get("onStart") {
-                        if let Some(entries) =
-                            config.get_mut("onStart").and_then(Value::as_array_mut)
-                        {
-                            entries.push(plan.clone());
+                        if let Ok(command) = serde_json::from_value::<Command>(plan.clone()) {
+                            profile.on_start.push(command);
                         }
                     }
                     if let Some(plan) = value.get("onDestroy").filter(|entry| !entry.is_null()) {
-                        if let Some(entries) =
-                            config.get_mut("onDestroy").and_then(Value::as_array_mut)
-                        {
-                            entries.push(plan.clone());
+                        if let Ok(command) = serde_json::from_value::<Command>(plan.clone()) {
+                            profile.on_destroy.push(command);
                         }
                     }
-                    data.config = Some(config);
+                    data.config = Some(profile);
                     data.sync_advanced();
                     self.program_form = ProgramForm {
                         remember_pid: true,
@@ -201,50 +183,35 @@ impl Tab {
                 Err(err) => shared.fail(format!("Add program failed: {err}")),
             },
             Message::ProgramRemove(index) => {
-                let Some(mut config) = data.config.clone() else {
+                let Some(mut profile) = data.config.clone() else {
                     return Task::none();
                 };
-                let mut removed_pid = None;
-                if let Some(entries) = config.get_mut("onStart").and_then(Value::as_array_mut) {
-                    if index < entries.len() {
-                        let removed = entries.remove(index);
-                        let re = Regex::new(r"\$STATE_DIR/([A-Za-z0-9._-]+)\.pid").ok();
-                        removed_pid = removed
-                            .as_str()
-                            .and_then(|text| re.and_then(|re| re.captures(text)))
-                            .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()));
-                    }
-                }
-                if let Some(pid) = removed_pid {
-                    if let Some(entries) = config.get_mut("onDestroy").and_then(Value::as_array_mut)
-                    {
-                        entries.retain(|entry| {
-                            !data::command_text(entry).contains(&format!("{pid}.pid"))
-                        });
-                    }
-                }
-                data.config = Some(config);
+                hyprmcsr_core::programs::remove(
+                    &mut profile.on_start,
+                    &mut profile.on_destroy,
+                    index,
+                );
+                data.config = Some(profile);
                 data.sync_advanced();
                 settings::save_config(shared, &data.config, "Program removed.", Reload::Config)
             }
             Message::RunJarToggle { name, enabled } => {
-                let Some(mut config) = data.config.clone() else {
+                let Some(mut profile) = data.config.clone() else {
                     return Task::none();
                 };
-                if !config.get("onStart").is_some_and(Value::is_array) {
-                    data::set_path(&mut config, "onStart", json!([]));
-                }
-                if let Some(entries) = config.get_mut("onStart").and_then(Value::as_array_mut) {
-                    let key = name.to_lowercase();
-                    entries.retain(|entry| match run_jar_name(&data::command_text(entry)) {
+                let key = name.to_lowercase();
+                profile
+                    .on_start
+                    .retain(|command| match run_jar_name(command.exec()) {
                         Some(existing) => existing.to_lowercase() != key,
                         None => true,
                     });
-                    if enabled {
-                        entries.push(json!(format!("$HYPRMCSR run-jar {name}")));
-                    }
+                if enabled {
+                    profile
+                        .on_start
+                        .push(Command::Simple(format!("$HYPRMCSR run-jar {name}")));
                 }
-                data.config = Some(config);
+                data.config = Some(profile);
                 data.sync_advanced();
                 let label = if enabled {
                     "run-jar program enabled."

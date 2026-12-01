@@ -3,14 +3,36 @@ use iced::widget::{
     toggler,
 };
 use iced::{Alignment, Element, Fill, Length, Task};
-use serde_json::json;
 
 use crate::app::{self, Shared};
-use crate::data::{self, InstanceEntry, Instances};
+use crate::data::{InstanceEntry, Instances};
 use crate::settings::{self, ConfirmAction, Data, Reload};
 use crate::style;
 use crate::ui::{badge, card, t_muted, t_ok, t_warn};
+use hyprmcsr_core::config::{
+    AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
+};
 use hyprmcsr_core::protocol::Request;
+
+fn mcsr_mut(profile: &mut Profile) -> &mut McsrLauncher {
+    profile
+        .minecraft
+        .mcsr_launcher
+        .get_or_insert_with(McsrLauncher::default)
+}
+
+fn prism_mut(profile: &mut Profile) -> &mut PrismLauncher {
+    profile
+        .minecraft
+        .prism_launcher
+        .get_or_insert_with(PrismLauncher::default)
+}
+
+fn auto_wrapper_mut(profile: &mut Profile) -> &mut AutoReplaceWrapper {
+    prism_mut(profile)
+        .auto_replace_wrapper_command
+        .get_or_insert_with(AutoReplaceWrapper::default)
+}
 
 #[derive(Default)]
 pub struct Tab {
@@ -36,14 +58,14 @@ pub enum Message {
     RequestDeleteProfile,
     ConfirmDeleteProfile,
 
-    ConfigBool {
-        path: String,
-        value: bool,
-    },
-    ConfigText {
-        path: String,
-        value: String,
-    },
+    ObserveEnabled(bool),
+    McsrBaseDir(String),
+    McsrLauncherPath(String),
+    McsrAutoLaunch(bool),
+    McsrManageWrapper(bool),
+    PrismFlatpak(bool),
+    PrismAutoLaunch(bool),
+    PrismAutoWrapper(bool),
     LauncherSelected(String),
     InstanceSelected(String),
     SaveProfile,
@@ -61,8 +83,14 @@ impl Message {
                 | Message::SetDefaultProfile
                 | Message::RequestDeleteProfile
                 | Message::ConfirmDeleteProfile
-                | Message::ConfigBool { .. }
-                | Message::ConfigText { .. }
+                | Message::ObserveEnabled(_)
+                | Message::McsrBaseDir(_)
+                | Message::McsrLauncherPath(_)
+                | Message::McsrAutoLaunch(_)
+                | Message::McsrManageWrapper(_)
+                | Message::PrismFlatpak(_)
+                | Message::PrismAutoLaunch(_)
+                | Message::PrismAutoWrapper(_)
                 | Message::LauncherSelected(_)
                 | Message::InstanceSelected(_)
                 | Message::SaveProfile
@@ -78,25 +106,34 @@ impl Tab {
     }
 
     pub fn launcher_backend(&self, data: &Data) -> String {
-        data.config
+        match data
+            .config
             .as_ref()
-            .map(|config| data::get_str(config, "minecraft.launcher"))
-            .filter(|value| value.eq_ignore_ascii_case("mcsr"))
-            .map(|_| "mcsr".to_string())
-            .unwrap_or_else(|| "prism".to_string())
+            .map(|config| config.minecraft.launcher())
+        {
+            Some(LauncherBackend::Mcsr) => "mcsr".to_string(),
+            _ => "prism".to_string(),
+        }
     }
 
     pub fn current_instance(&self, data: &Data) -> String {
-        let path = if self.launcher_backend(data) == "mcsr" {
-            "minecraft.mcsrLauncher.instanceId"
-        } else {
-            "minecraft.prismLauncher.instanceId"
+        let Some(profile) = data.config.as_ref() else {
+            return "(none)".to_string();
         };
-        data.config
-            .as_ref()
-            .map(|config| data::get_str(config, path))
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "(none)".to_string())
+        let instance = if self.launcher_backend(data) == "mcsr" {
+            profile
+                .minecraft
+                .mcsr_launcher
+                .as_ref()
+                .and_then(|launcher| launcher.instance_id())
+        } else {
+            profile
+                .minecraft
+                .prism_launcher
+                .as_ref()
+                .and_then(|launcher| launcher.instance_id.as_deref())
+        };
+        instance.unwrap_or("(none)").to_string()
     }
 
     pub fn instance_options(&self) -> Vec<String> {
@@ -222,43 +259,86 @@ impl Tab {
                     |result| settings::done_message("Profile deleted.", Reload::Settings, result),
                 )
             }
-            Message::ConfigBool { path, value } => {
-                if let Some(config) = data.config.as_mut() {
-                    data::set_path(config, &path, json!(value));
+            Message::ObserveEnabled(value) => {
+                if let Some(profile) = data.config.as_mut() {
+                    profile
+                        .minecraft
+                        .observe_state
+                        .get_or_insert_with(ObserveState::default)
+                        .enabled = Some(value);
                     data.sync_advanced();
                 }
                 Task::none()
             }
-            Message::ConfigText { path, value } => {
-                if let Some(config) = data.config.as_mut() {
-                    data::set_path(config, &path, json!(value));
+            Message::McsrBaseDir(value) => {
+                if let Some(profile) = data.config.as_mut() {
+                    mcsr_mut(profile).base_dir = Some(value);
+                    data.sync_advanced();
+                }
+                Task::none()
+            }
+            Message::McsrLauncherPath(value) => {
+                if let Some(profile) = data.config.as_mut() {
+                    mcsr_mut(profile).launcher = Some(value);
+                    data.sync_advanced();
+                }
+                Task::none()
+            }
+            Message::McsrAutoLaunch(value) => {
+                if let Some(profile) = data.config.as_mut() {
+                    mcsr_mut(profile).auto_launch = Some(value);
+                    data.sync_advanced();
+                }
+                Task::none()
+            }
+            Message::McsrManageWrapper(value) => {
+                if let Some(profile) = data.config.as_mut() {
+                    mcsr_mut(profile).manage_wrapper = Some(value);
+                    data.sync_advanced();
+                }
+                Task::none()
+            }
+            Message::PrismFlatpak(value) => {
+                if let Some(profile) = data.config.as_mut() {
+                    prism_mut(profile).flatpak = Some(value);
+                    data.sync_advanced();
+                }
+                Task::none()
+            }
+            Message::PrismAutoLaunch(value) => {
+                if let Some(profile) = data.config.as_mut() {
+                    prism_mut(profile).auto_launch = Some(value);
+                    data.sync_advanced();
+                }
+                Task::none()
+            }
+            Message::PrismAutoWrapper(value) => {
+                if let Some(profile) = data.config.as_mut() {
+                    auto_wrapper_mut(profile).enabled = Some(value);
                     data.sync_advanced();
                 }
                 Task::none()
             }
             Message::LauncherSelected(value) => {
-                if let Some(config) = data.config.as_mut() {
+                if let Some(profile) = data.config.as_mut() {
                     let backend = if value == "MCSR Launcher" {
                         "mcsr"
                     } else {
                         "prism"
                     };
-                    data::set_path(config, "minecraft.launcher", json!(backend));
+                    profile.minecraft.launcher = Some(backend.to_string());
                     data.sync_advanced();
                 }
                 Task::none()
             }
             Message::InstanceSelected(value) => {
-                let path = if self.launcher_backend(data) == "mcsr" {
-                    "minecraft.mcsrLauncher.instanceId"
-                } else {
-                    "minecraft.prismLauncher.instanceId"
-                };
-                if let Some(config) = data.config.as_mut() {
-                    if value == "(none)" {
-                        data::remove_path(config, path);
+                let backend = self.launcher_backend(data);
+                if let Some(profile) = data.config.as_mut() {
+                    let instance = if value == "(none)" { None } else { Some(value) };
+                    if backend == "mcsr" {
+                        mcsr_mut(profile).instance_id = instance;
                     } else {
-                        data::set_path(config, path, json!(value));
+                        prism_mut(profile).instance_id = instance;
                     }
                     data.sync_advanced();
                 }
@@ -343,11 +423,11 @@ impl Tab {
         );
 
         let config_card = match &data.config {
-            Some(config) => {
+            Some(profile) => {
                 let backend = self.launcher_backend(data);
                 let options = self.instance_options();
                 let current = self.current_instance(data);
-                let observe = data::get_bool(config, "minecraft.observeState.enabled", true);
+                let observe = profile.observe_state_enabled();
                 let launcher_labels =
                     vec!["PrismLauncher".to_string(), "MCSR Launcher".to_string()];
                 let launcher_label = if backend == "mcsr" {
@@ -372,29 +452,30 @@ impl Tab {
                     .align_y(Alignment::Center),
                     toggler(observe)
                         .label("Observe Hermes / Minecraft state")
-                        .on_toggle(|value| Message::ConfigBool {
-                            path: "minecraft.observeState.enabled".to_string(),
-                            value,
-                        }),
+                        .on_toggle(Message::ObserveEnabled),
                 ]
                 .spacing(10);
 
                 if backend == "mcsr" {
-                    let base = data::get_str(config, "minecraft.mcsrLauncher.baseDir");
-                    let launcher = data::get_str(config, "minecraft.mcsrLauncher.launcher");
-                    let auto_launch =
-                        data::get_bool(config, "minecraft.mcsrLauncher.autoLaunch", false);
-                    let wrapper =
-                        data::get_bool(config, "minecraft.mcsrLauncher.manageWrapper", false);
+                    let mcsr = profile.minecraft.mcsr_launcher.as_ref();
+                    let base = mcsr
+                        .and_then(|launcher| launcher.base_dir())
+                        .unwrap_or_default()
+                        .to_string();
+                    let launcher = mcsr
+                        .and_then(|launcher| launcher.launcher())
+                        .unwrap_or_default()
+                        .to_string();
+                    let auto_launch = mcsr.map(|launcher| launcher.auto_launch()).unwrap_or(false);
+                    let wrapper = mcsr
+                        .map(|launcher| launcher.manage_wrapper())
+                        .unwrap_or(false);
                     fields = fields
                         .push(
                             row![
                                 t_muted("Base folder"),
                                 text_input("Folder that contains launcher/", &base)
-                                    .on_input(|value| Message::ConfigText {
-                                        path: "minecraft.mcsrLauncher.baseDir".to_string(),
-                                        value,
-                                    })
+                                    .on_input(Message::McsrBaseDir)
                                     .width(Length::Fixed(420.0)),
                             ]
                             .spacing(10)
@@ -404,10 +485,7 @@ impl Tab {
                             row![
                                 t_muted("Launcher JAR / command"),
                                 text_input("MCSRLauncher.jar or java -jar …", &launcher)
-                                    .on_input(|value| Message::ConfigText {
-                                        path: "minecraft.mcsrLauncher.launcher".to_string(),
-                                        value,
-                                    })
+                                    .on_input(Message::McsrLauncherPath)
                                     .width(Length::Fixed(420.0)),
                             ]
                             .spacing(10)
@@ -425,18 +503,12 @@ impl Tab {
                         .push(
                             toggler(auto_launch)
                                 .label("Start the MCSR instance automatically with the session")
-                                .on_toggle(|value| Message::ConfigBool {
-                                    path: "minecraft.mcsrLauncher.autoLaunch".to_string(),
-                                    value,
-                                }),
+                                .on_toggle(Message::McsrAutoLaunch),
                         )
                         .push(
                             toggler(wrapper)
                                 .label("Configure the MCSR Launcher wrapper automatically")
-                                .on_toggle(|value| Message::ConfigBool {
-                                    path: "minecraft.mcsrLauncher.manageWrapper".to_string(),
-                                    value,
-                                }),
+                                .on_toggle(Message::McsrManageWrapper),
                         )
                         .push(
                             row![
@@ -450,14 +522,15 @@ impl Tab {
                             .spacing(8),
                         );
                 } else {
-                    let flatpak = data::get_bool(config, "minecraft.prismLauncher.flatpak", false);
-                    let auto_launch =
-                        data::get_bool(config, "minecraft.prismLauncher.autoLaunch", true);
-                    let wrapper = data::get_bool(
-                        config,
-                        "minecraft.prismLauncher.autoReplaceWrapperCommand.enabled",
-                        false,
-                    );
+                    let prism = profile.minecraft.prism_launcher.as_ref();
+                    let flatpak = prism.map(|launcher| launcher.flatpak()).unwrap_or(false);
+                    let auto_launch = prism
+                        .and_then(|launcher| launcher.auto_launch)
+                        .unwrap_or(true);
+                    let wrapper = prism
+                        .and_then(|launcher| launcher.auto_replace_wrapper_command.as_ref())
+                        .and_then(|wrapper| wrapper.enabled)
+                        .unwrap_or(false);
                     fields = fields
                         .push(
                             row![
@@ -471,28 +544,17 @@ impl Tab {
                         .push(
                             toggler(flatpak)
                                 .label("PrismLauncher is installed as a Flatpak")
-                                .on_toggle(|value| Message::ConfigBool {
-                                    path: "minecraft.prismLauncher.flatpak".to_string(),
-                                    value,
-                                }),
+                                .on_toggle(Message::PrismFlatpak),
                         )
                         .push(
                             toggler(auto_launch)
                                 .label("Start Minecraft automatically with the session")
-                                .on_toggle(|value| Message::ConfigBool {
-                                    path: "minecraft.prismLauncher.autoLaunch".to_string(),
-                                    value,
-                                }),
+                                .on_toggle(Message::PrismAutoLaunch),
                         )
                         .push(
                             toggler(wrapper)
                                 .label("Configure the PrismLauncher wrapper automatically")
-                                .on_toggle(|value| Message::ConfigBool {
-                                    path:
-                                        "minecraft.prismLauncher.autoReplaceWrapperCommand.enabled"
-                                            .to_string(),
-                                    value,
-                                }),
+                                .on_toggle(Message::PrismAutoWrapper),
                         )
                         .push(
                             row![

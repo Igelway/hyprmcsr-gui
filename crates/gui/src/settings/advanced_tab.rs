@@ -4,10 +4,10 @@ use serde_json::Value;
 
 use crate::app::{self, Shared};
 use crate::client::RpcResult;
-use crate::data;
 use crate::settings::{self, Data, Reload};
 use crate::style;
 use crate::ui::{card, t_muted, t_warn};
+use hyprmcsr_core::config::Profile;
 use hyprmcsr_core::protocol::Request;
 
 #[derive(Default)]
@@ -100,10 +100,9 @@ impl Tab {
                 Task::none()
             }
             Message::AdvancedSave => {
-                match serde_json::from_str::<Value>(&data.advanced_json.text()) {
-                    Ok(mut value) => {
-                        data::ensure_profile_shape(&mut value);
-                        data.config = Some(value);
+                match serde_json::from_str::<Profile>(&data.advanced_json.text()) {
+                    Ok(profile) => {
+                        data.config = Some(profile);
                         settings::save_config(
                             shared,
                             &data.config,
@@ -111,7 +110,7 @@ impl Tab {
                             Reload::Config,
                         )
                     }
-                    Err(err) => shared.fail(format!("Invalid JSON: {err}")),
+                    Err(err) => shared.fail(format!("Invalid profile JSON: {err}")),
                 }
             }
             Message::AdvancedReload => {
