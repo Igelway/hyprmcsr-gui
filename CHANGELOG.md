@@ -36,6 +36,14 @@
   launcher no longer makes the check fail.
 
 ### Fixed
+- Fullscreen mode centered the window in the usable area instead of anchoring
+  it at the monitor's top-left corner: with a top bar (waybar) the window's
+  top edge landed behind the bar and its bottom edge hung off-screen (fix
+  ported from the bash reference). Fullscreen now resizes to the full monitor
+  and moves to the monitor's origin so the bar simply overlays the window.
+  Sized modes keep being centered, and on Hyprland Lua IPC resize + placement
+  now run as a single eval, so the window no longer flickers through an
+  intermediate position between two dispatches.
 - Hyprland Lua IPC: floating/tiling used the invalid `float` actions
   `"set"`/`"unset"`, which Hyprland treats as a toggle. Repeated calls (for
   example when the Settings window opens) flipped the main window between
