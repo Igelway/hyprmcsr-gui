@@ -139,9 +139,23 @@ impl Data {
         }
     }
 
+    /// True while the advanced editor still matches the loaded profile, so a
+    /// subtree sync may refresh it without discarding unsaved edits.
+    fn advanced_in_sync(&self) -> bool {
+        let Some(config) = &self.config else {
+            return true;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&self.advanced_json.text())
+        else {
+            return false;
+        };
+        value == serde_json::to_value(config).unwrap_or_default()
+    }
+
     /// Copy the server's bind subtree into the loaded profile so later
     /// full-profile saves do not write the previously loaded binds back.
     fn apply_binds(&mut self, binds: &Binds) {
+        let advanced_in_sync = self.advanced_in_sync();
         let Some(profile) = self.config.as_mut() else {
             return;
         };
@@ -150,13 +164,16 @@ impl Data {
         if let Ok(custom) = serde_json::from_value(binds.custom.clone()) {
             profile.binds.custom = custom;
         }
-        self.sync_advanced();
+        if advanced_in_sync {
+            self.sync_advanced();
+        }
     }
 
     /// Copy the server's monitor config into the loaded profile for the same
     /// reason. A missing server config stays `None` so defaults are not
     /// persisted accidentally.
     fn apply_monitors(&mut self, value: Option<serde_json::Value>) {
+        let advanced_in_sync = self.advanced_in_sync();
         let Some(profile) = self.config.as_mut() else {
             return;
         };
@@ -168,7 +185,9 @@ impl Data {
             }
             _ => profile.monitors = None,
         }
-        self.sync_advanced();
+        if advanced_in_sync {
+            self.sync_advanced();
+        }
     }
 }
 
@@ -656,6 +675,7 @@ mod tests {
     use crate::app::Shared;
     use crate::data::{Binds, MonitorData};
     use hyprmcsr_core::config::Profile;
+    use iced::widget::text_editor;
     use serde_json::json;
 
     #[test]
@@ -699,5 +719,42 @@ mod tests {
         let payload = config_payload(&settings.data.config).expect("profile payload");
         assert_eq!(payload["monitors"]["primary"], json!("DP-2"));
         assert_eq!(payload["monitors"]["enabled"], json!(true));
+    }
+
+    #[test]
+    fn bind_reload_keeps_unsaved_advanced_edits() {
+        let mut settings = Settings::default();
+        settings.data.config = Some(Profile::default());
+        settings.data.sync_advanced();
+        settings.data.advanced_json =
+            text_editor::Content::with_text("{\n  \"marker\": \"unsaved\"\n}");
+        let unsaved = settings.data.advanced_json.text();
+        let mut shared = Shared::default();
+
+        let binds = Binds {
+            toggle_binds: Some(",F9".to_string()),
+            ..Binds::default()
+        };
+        let _ = settings.update(Message::BindsLoaded(Ok(binds)), &mut shared);
+
+        assert_eq!(settings.data.advanced_json.text(), unsaved);
+        let payload = config_payload(&settings.data.config).expect("profile payload");
+        assert_eq!(payload["binds"]["toggleBinds"], json!(",F9"));
+    }
+
+    #[test]
+    fn bind_reload_refreshes_advanced_json_when_unedited() {
+        let mut settings = Settings::default();
+        settings.data.config = Some(Profile::default());
+        settings.data.sync_advanced();
+        let mut shared = Shared::default();
+
+        let binds = Binds {
+            toggle_binds: Some(",F9".to_string()),
+            ..Binds::default()
+        };
+        let _ = settings.update(Message::BindsLoaded(Ok(binds)), &mut shared);
+
+        assert!(settings.data.advanced_json.text().contains(",F9"));
     }
 }
