@@ -80,6 +80,10 @@ pub fn pid_slug_from_command(command: &str) -> Option<String> {
 
 /// Removes one onStart entry and its generated onDestroy kill command.
 /// Returns the PID stem when the removed entry had one.
+///
+/// Only kill commands that reference the generated `$STATE_DIR/<pid>.pid` path
+/// are removed. Matching a bare `<pid>.pid` would also delete unrelated user
+/// commands that happen to share the same stem.
 pub fn remove(
     on_start: &mut Vec<Command>,
     on_destroy: &mut Vec<Command>,

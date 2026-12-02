@@ -1,9 +1,7 @@
-#![allow(dead_code)]
-
 use serde_json::Value;
 
-pub use hyprmcsr_core::monitors::ResolvedOutput;
-pub use hyprmcsr_core::protocol::{
+pub(crate) use hyprmcsr_core::monitors::ResolvedOutput;
+pub(crate) use hyprmcsr_core::protocol::{
     Binds, InstanceEntry, Instances, JarsInfo, MonitorData, MonitorInfo, ProfileDetail,
     ProfileEntry, Profiles, Status,
 };

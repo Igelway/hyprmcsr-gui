@@ -99,21 +99,19 @@ impl Tab {
                 }
                 Task::none()
             }
-            Message::AdvancedSave => {
-                match serde_json::from_str::<Profile>(&data.advanced_json.text()) {
-                    Ok(profile) => {
-                        data.begin_save();
-                        data.config = Some(profile);
-                        settings::save_config(
-                            shared,
-                            &data.config,
-                            "Profile JSON saved.",
-                            Reload::Config,
-                        )
-                    }
-                    Err(err) => shared.fail(format!("Invalid profile JSON: {err}")),
+            Message::AdvancedSave => match parse_advanced(&data.advanced_json.text()) {
+                Ok((value, profile)) => {
+                    data.begin_save();
+                    data.config = Some(profile);
+                    settings::save_config_value(
+                        shared,
+                        value,
+                        "Profile JSON saved.",
+                        Reload::Config,
+                    )
                 }
-            }
+                Err(err) => shared.fail(format!("Invalid profile JSON: {err}")),
+            },
             Message::AdvancedReload => {
                 data.sync_advanced();
                 settings::config_task(&shared.profile)
@@ -165,5 +163,41 @@ impl Tab {
             .spacing(8),
         );
         card(content)
+    }
+}
+
+/// Parses the editor once into the raw JSON that is written and a typed
+/// `Profile` used for the in-memory GUI state. The raw value is what gets sent,
+/// so `null` values and empty arrays the typed profile cannot represent survive.
+fn parse_advanced(text: &str) -> Result<(Value, Profile), serde_json::Error> {
+    let value = serde_json::from_str::<Value>(text)?;
+    let profile = serde_json::from_value::<Profile>(value.clone())?;
+    Ok((value, profile))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_advanced;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn advanced_payload_keeps_nulls_and_empty_arrays() {
+        let text = r#"{
+            "downloadRoot": "/tmp/x",
+            "onStart": [],
+            "monitors": null
+        }"#;
+
+        let (value, profile) = parse_advanced(text).expect("decode profile");
+
+        assert_eq!(value["downloadRoot"], json!("/tmp/x"));
+        assert_eq!(value["onStart"], json!([]));
+        assert_eq!(value["monitors"], Value::Null);
+        assert_eq!(profile.download_root.as_deref(), Some("/tmp/x"));
+    }
+
+    #[test]
+    fn advanced_payload_rejects_non_profile_json() {
+        assert!(parse_advanced(r#"{"onStart": "not-a-list"}"#).is_err());
     }
 }

@@ -531,8 +531,8 @@ impl Tab {
                     let prism = profile.minecraft.prism_launcher.as_ref();
                     let flatpak = prism.map(|launcher| launcher.flatpak()).unwrap_or(false);
                     let auto_launch = prism
-                        .and_then(|launcher| launcher.auto_launch)
-                        .unwrap_or(true);
+                        .map(|launcher| launcher.auto_launch())
+                        .unwrap_or(false);
                     let wrapper = prism
                         .and_then(|launcher| launcher.auto_replace_wrapper_command.as_ref())
                         .and_then(|wrapper| wrapper.enabled)

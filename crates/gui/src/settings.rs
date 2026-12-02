@@ -369,13 +369,24 @@ pub(crate) fn save_config(
     label: &str,
     reload: Reload,
 ) -> Task<app::Message> {
+    let Some(value) = config_payload(config) else {
+        return Task::none();
+    };
+    save_config_value(shared, value, label, reload)
+}
+
+/// Sends an already serialized profile payload. Used by the advanced editor so
+/// typed fields the GUI does not model (`null`, empty arrays) are preserved.
+pub(crate) fn save_config_value(
+    shared: &mut Shared,
+    value: serde_json::Value,
+    label: &str,
+    reload: Reload,
+) -> Task<app::Message> {
     if shared.locked() {
         shared.error = "Stop the running session before editing the profile.".to_string();
         return Task::none();
     }
-    let Some(value) = config_payload(config) else {
-        return Task::none();
-    };
     shared.busy = true;
     shared.error.clear();
     let label = label.to_string();
