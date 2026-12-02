@@ -2,7 +2,7 @@ name: Check
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_call:
 
@@ -37,7 +37,8 @@ jobs:
             libwayland-dev \
             libx11-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
             libxcb-shape0-dev libxcb-xkb-dev libxcb-render0-dev \
-            libxcb-composite0-dev libxcb-dri2-0-dev
+            libxcb-composite0-dev libxcb-dri2-0-dev \
+            pulseaudio-utils
 
       - name: Run checks
         run: just check
