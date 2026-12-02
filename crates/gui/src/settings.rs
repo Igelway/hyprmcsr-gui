@@ -241,7 +241,10 @@ pub enum Message {
     SwitchTab(SettingsTab),
     Refresh,
     Close,
-    ConfigLoaded(Result<Box<ProfileDetail>, String>),
+    ConfigLoaded {
+        profile: String,
+        result: Result<Box<ProfileDetail>, String>,
+    },
     InstancesLoaded(Result<Instances, String>),
     BindsLoaded(Result<Binds, String>),
     MonitorsLoaded(Result<MonitorData, String>),
@@ -266,12 +269,18 @@ pub enum Message {
 }
 
 pub(crate) fn config_task(profile: &str) -> Task<app::Message> {
+    let requested = profile.to_string();
     app::rpc_task(
         None,
         Request::ProfilesGet {
-            name: profile.to_string(),
+            name: requested.clone(),
         },
-        |result| app::Message::Settings(Message::ConfigLoaded(result)),
+        move |result| {
+            app::Message::Settings(Message::ConfigLoaded {
+                profile: requested.clone(),
+                result,
+            })
+        },
     )
 }
 
@@ -465,18 +474,25 @@ impl Settings {
                 Task::batch([app::core_tasks(&shared.profile), tasks(&shared.profile)])
             }
             Message::Close => Task::done(app::Message::CloseSettings),
-            Message::ConfigLoaded(result) => match result {
-                Ok(detail) => {
-                    let detail = *detail;
-                    self.data.config = Some(detail.config);
-                    self.data.warnings = detail.warnings;
-                    self.data.sync_advanced();
-                    self.system_tab.sync_world_cleanup(&self.data.config);
-                    shared.busy = false;
-                    Task::none()
+            Message::ConfigLoaded { profile, result } => {
+                // A slow `profiles.get` for a profile that is no longer selected
+                // must not touch the editor or clear the busy state.
+                if profile != shared.profile {
+                    return Task::none();
                 }
-                Err(err) => shared.fail(format!("profile: {err}")),
-            },
+                match result {
+                    Ok(detail) => {
+                        let detail = *detail;
+                        self.data.config = Some(detail.config);
+                        self.data.warnings = detail.warnings;
+                        self.data.sync_advanced();
+                        self.system_tab.sync_world_cleanup(&self.data.config);
+                        shared.busy = false;
+                        Task::none()
+                    }
+                    Err(err) => shared.fail(format!("profile: {err}")),
+                }
+            }
             Message::InstancesLoaded(result) => match result {
                 Ok(instances) => {
                     self.profile_tab.load(instances);
@@ -710,7 +726,7 @@ fn confirm_bar(prompt: &str, action: &ConfirmAction) -> Element<'static, Message
 mod tests {
     use super::{config_payload, Message, ProfileRefresh, Reload, Settings};
     use crate::app::Shared;
-    use crate::data::{Binds, MonitorData};
+    use crate::data::{Binds, MonitorData, ProfileDetail};
     use hyprmcsr_core::config::{Command, ModeConfig, Profile};
     use iced::widget::text_editor;
     use serde_json::{json, Value};
@@ -1078,6 +1094,104 @@ mod tests {
             old
         );
         assert_eq!(settings.data.advanced_json.text(), old_editor);
+    }
+
+    fn detail_with(config: Profile, warnings: Vec<String>) -> Box<ProfileDetail> {
+        Box::new(ProfileDetail {
+            name: "tagged".to_string(),
+            path: String::new(),
+            config,
+            warnings,
+        })
+    }
+
+    #[test]
+    fn stale_config_response_leaves_editor_untouched() {
+        let mut settings = settings_with(profile_with_mode());
+        settings.data.warnings = vec!["current warning".to_string()];
+        let old_config =
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value");
+        let old_editor = settings.data.advanced_json.text();
+        let mut shared = Shared {
+            profile: "b".to_string(),
+            ..Shared::default()
+        };
+
+        let stale = Profile {
+            download_root: Some("/tmp/stale".to_string()),
+            ..Profile::default()
+        };
+        let _ = settings.update(
+            Message::ConfigLoaded {
+                profile: "a".to_string(),
+                result: Ok(detail_with(stale, vec!["stale warning".to_string()])),
+            },
+            &mut shared,
+        );
+
+        assert_eq!(
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value"),
+            old_config
+        );
+        assert_eq!(settings.data.warnings, vec!["current warning".to_string()]);
+        assert_eq!(settings.data.advanced_json.text(), old_editor);
+        assert!(!settings.data.advanced_json.text().contains("/tmp/stale"));
+    }
+
+    #[test]
+    fn stale_config_response_does_not_clear_busy() {
+        let mut settings = Settings::default();
+        let mut shared = Shared {
+            profile: "b".to_string(),
+            busy: true,
+            ..Shared::default()
+        };
+
+        let _ = settings.update(
+            Message::ConfigLoaded {
+                profile: "a".to_string(),
+                result: Ok(detail_with(Profile::default(), Vec::new())),
+            },
+            &mut shared,
+        );
+
+        assert!(shared.busy);
+    }
+
+    #[test]
+    fn current_profile_config_response_applies_and_resyncs() {
+        let mut settings = settings_with(profile_with_mode());
+        let mut shared = Shared {
+            profile: "b".to_string(),
+            busy: true,
+            ..Shared::default()
+        };
+
+        let next = Profile {
+            download_root: Some("/tmp/current".to_string()),
+            ..Profile::default()
+        };
+        let _ = settings.update(
+            Message::ConfigLoaded {
+                profile: "b".to_string(),
+                result: Ok(detail_with(next, vec!["fresh warning".to_string()])),
+            },
+            &mut shared,
+        );
+
+        assert_eq!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .expect("profile")
+                .download_root
+                .as_deref(),
+            Some("/tmp/current")
+        );
+        assert_eq!(settings.data.warnings, vec!["fresh warning".to_string()]);
+        assert!(settings.data.advanced_json.text().contains("/tmp/current"));
+        assert!(!shared.busy);
     }
 
     #[test]
