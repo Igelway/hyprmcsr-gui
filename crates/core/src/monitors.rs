@@ -385,9 +385,11 @@ pub fn set(
         ),
         _ => None,
     };
+    if let Some(monitors) = &monitors {
+        validate_monitors(monitors)?;
+    }
     let mut profile = engine.profile().clone();
     profile.monitors = monitors;
-    config::validate_profile(&profile)?;
     config::save_profile(&engine.paths, &profile)?;
     engine.set_profile(profile);
     Ok(MonitorsSetReport {

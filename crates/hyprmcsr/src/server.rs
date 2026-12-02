@@ -149,6 +149,15 @@ impl From<serde_json::Error> for RpcError {
     }
 }
 
+/// `monitors.set` only replaces the `monitors` value, so a semantic validation
+/// failure there is an invalid parameter, not a whole-config failure.
+fn monitor_set_error(error: Error) -> RpcError {
+    match error {
+        Error::Config(message) => RpcError::invalid_params(message),
+        error => RpcError::from(error),
+    }
+}
+
 #[derive(Debug, serde::Deserialize)]
 struct WireRequest {
     method: String,
@@ -826,7 +835,8 @@ fn dispatch(
         }
         Request::MonitorsSet { config } => {
             let mut engine = lock(&shared.engine);
-            let report = monitors::set(&mut engine, session_running, config)?;
+            let report =
+                monitors::set(&mut engine, session_running, config).map_err(monitor_set_error)?;
             Ok(serde_json::to_value(report)?)
         }
         Request::MonitorsApply {} => {
