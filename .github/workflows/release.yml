@@ -9,7 +9,11 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
   release:
+    needs: check
     runs-on: ubuntu-24.04
     env:
       APPIMAGE_EXTRACT_AND_RUN: "1"

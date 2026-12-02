@@ -409,7 +409,13 @@ mod tests {
         .unwrap();
         assert!(outcome.executed);
         assert!(!marker.exists());
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(marker.exists());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            marker.exists(),
+            "detached command did not create the marker"
+        );
     }
 }
