@@ -3,12 +3,11 @@ use iced::{Element, Fill, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::client::RpcResult;
 use crate::settings::{self, Data, Reload};
 use crate::style;
 use crate::ui::{card, t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
-use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::protocol::{Request, ValidateReport};
 
 #[derive(Default)]
 pub struct Tab;
@@ -17,7 +16,7 @@ pub struct Tab;
 pub enum Message {
     AdvancedAction(text_editor::Action),
     AdvancedValidate,
-    ValidateDone(RpcResult),
+    ValidateDone(Result<ValidateReport, String>),
     AdvancedSave,
     AdvancedReload,
 }
@@ -60,20 +59,9 @@ impl Tab {
             Message::ValidateDone(result) => {
                 shared.busy = false;
                 match result {
-                    Ok(value) => {
-                        let valid = value.get("valid").and_then(Value::as_bool).unwrap_or(false);
-                        if valid {
-                            let warnings = value
-                                .get("warnings")
-                                .and_then(Value::as_array)
-                                .map(|items| {
-                                    items
-                                        .iter()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join(" · ")
-                                })
-                                .unwrap_or_default();
+                    Ok(report) => {
+                        if report.valid {
+                            let warnings = report.warnings.join(" · ");
                             shared.notice = if warnings.is_empty() {
                                 "JSON is valid.".to_string()
                             } else {
@@ -81,18 +69,7 @@ impl Tab {
                             };
                             shared.error.clear();
                         } else {
-                            let errors = value
-                                .get("errors")
-                                .and_then(Value::as_array)
-                                .map(|items| {
-                                    items
-                                        .iter()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join(" · ")
-                                })
-                                .unwrap_or_default();
-                            shared.error = format!("Invalid: {errors}");
+                            shared.error = format!("Invalid: {}", report.errors.join(" · "));
                         }
                     }
                     Err(err) => shared.error = format!("Validate failed: {err}"),
@@ -177,8 +154,41 @@ fn parse_advanced(text: &str) -> Result<(Value, Profile), serde_json::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_advanced;
+    use super::{parse_advanced, Message, Tab};
+    use crate::app::Shared;
+    use crate::settings::Data;
+    use hyprmcsr_core::protocol::ValidateReport;
     use serde_json::{json, Value};
+
+    #[test]
+    fn typed_validate_report_updates_notice_and_error() {
+        let mut tab = Tab;
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::ValidateDone(Ok(ValidateReport {
+                valid: true,
+                warnings: vec!["careful".to_string()],
+                errors: Vec::new(),
+            })),
+            &mut data,
+            &mut shared,
+        );
+        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.notice.contains("careful"), "{}", shared.notice);
+
+        let _ = tab.update(
+            Message::ValidateDone(Ok(ValidateReport {
+                valid: false,
+                warnings: Vec::new(),
+                errors: vec!["broken".to_string()],
+            })),
+            &mut data,
+            &mut shared,
+        );
+        assert!(shared.error.contains("broken"), "{}", shared.error);
+    }
 
     #[test]
     fn advanced_payload_keeps_nulls_and_empty_arrays() {

@@ -3,12 +3,11 @@ use iced::{Alignment, Element, Task};
 use regex::Regex;
 
 use crate::app::{self, Shared};
-use crate::client::RpcResult;
 use crate::settings::{self, Data, Reload};
 use crate::style;
 use crate::ui::{card, t_muted, t_ok};
 use hyprmcsr_core::config::Command;
-use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::protocol::{ProgramsPreviewReport, Request};
 
 #[derive(Debug, Clone, Default)]
 pub struct ProgramForm {
@@ -35,7 +34,7 @@ pub enum Message {
     ProgramCommand(String),
     ProgramRememberPid(bool),
     ProgramAdd,
-    ProgramsPreviewed(RpcResult),
+    ProgramsPreviewed(Result<ProgramsPreviewReport, String>),
     ProgramRemove(usize),
     RunJarToggle { name: String, enabled: bool },
 }
@@ -158,19 +157,13 @@ impl Tab {
                 )
             }
             Message::ProgramsPreviewed(result) => match result {
-                Ok(value) => {
+                Ok(plan) => {
                     let Some(mut profile) = data.config.clone() else {
                         return shared.fail("Profile is not loaded yet.");
                     };
-                    if let Some(plan) = value.get("onStart") {
-                        if let Ok(command) = serde_json::from_value::<Command>(plan.clone()) {
-                            profile.on_start.push(command);
-                        }
-                    }
-                    if let Some(plan) = value.get("onDestroy").filter(|entry| !entry.is_null()) {
-                        if let Ok(command) = serde_json::from_value::<Command>(plan.clone()) {
-                            profile.on_destroy.push(command);
-                        }
+                    profile.on_start.push(Command::Simple(plan.on_start));
+                    if let Some(command) = plan.on_destroy {
+                        profile.on_destroy.push(Command::Simple(command));
                     }
                     data.begin_save();
                     data.config = Some(profile);
@@ -360,5 +353,40 @@ impl Tab {
         column![runjar_card, entries_card, add_card]
             .spacing(14)
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Message, Tab};
+    use crate::app::Shared;
+    use crate::settings::Data;
+    use hyprmcsr_core::config::Profile;
+    use hyprmcsr_core::protocol::ProgramsPreviewReport;
+
+    #[test]
+    fn typed_preview_plan_appends_generated_commands() {
+        let mut tab = Tab::default();
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let plan = ProgramsPreviewReport {
+            name: "kanata".to_string(),
+            on_start: "kanata & echo $! > \"$STATE_DIR/kanata.pid\"".to_string(),
+            on_destroy: Some(
+                "kill \"$(cat \"$STATE_DIR/kanata.pid\")\" >/dev/null 2>&1 || true".to_string(),
+            ),
+        };
+        let _ = tab.update(Message::ProgramsPreviewed(Ok(plan)), &mut data, &mut shared);
+
+        let profile = data.config.as_ref().expect("profile");
+        assert_eq!(profile.on_start.len(), 1);
+        assert!(profile.on_start[0].exec().starts_with("kanata"));
+        assert_eq!(profile.on_destroy.len(), 1);
+        assert!(profile.on_destroy[0].exec().starts_with("kill"));
+        assert!(shared.busy);
     }
 }

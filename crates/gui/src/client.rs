@@ -2,14 +2,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Marker used by RPCs whose reply body is not used. It accepts any JSON value,
+/// so the shared task can ignore the payload without falling back to `Value`.
+pub struct Ignored;
+
+impl<'de> Deserialize<'de> for Ignored {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        IgnoredAny::deserialize(deserializer)?;
+        Ok(Ignored)
+    }
+}
 
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::protocol::Request;
-
-pub type RpcResult = Result<Value, String>;
 
 /// Calls a daemon RPC for the given profile, starting the per-profile daemon
 /// through the `hyprmcsr` CLI when the socket is not answering yet.
