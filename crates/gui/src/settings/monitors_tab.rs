@@ -540,6 +540,9 @@ impl Tab {
         match message {
             Message::Refresh => Task::done(app::Message::Refresh),
             Message::MonitorEnabled(value) => {
+                if self.data.is_none() {
+                    return shared.fail("Monitor configuration is not loaded.");
+                }
                 self.config.enabled = Some(value);
                 self.sync_monitor_json();
                 let config = serde_json::to_value(&self.config).ok();
@@ -741,8 +744,8 @@ impl Tab {
                                 .to_string();
                         self.refresh_selected_inputs();
                     }
-                    Err(_) => {
-                        self.editor.message = "Invalid JSON: expected an object.".to_string();
+                    Err(err) => {
+                        self.editor.message = format!("Invalid monitor JSON: {err}");
                     }
                 }
                 Task::none()
@@ -1246,4 +1249,51 @@ fn add_current(mut options: Vec<String>, current: &str) -> Vec<String> {
         options.push(current.to_string());
     }
     options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Message, Tab};
+    use crate::app::Shared;
+    use crate::settings::Data;
+    use iced::widget::text_editor;
+
+    #[test]
+    fn monitor_toggle_is_refused_before_config_loads() {
+        let mut tab = Tab::default();
+        let before = tab.config.enabled;
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::MonitorEnabled(true), &mut data, &mut shared);
+
+        assert_eq!(tab.config.enabled, before);
+        assert_eq!(
+            shared.error, "Monitor configuration is not loaded.",
+            "{}",
+            shared.error
+        );
+        assert!(!shared.busy);
+    }
+
+    #[test]
+    fn monitor_json_apply_reports_the_typed_error() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        tab.json = text_editor::Content::with_text(r#"{"scale": "1"}"#);
+
+        let _ = tab.update(Message::MonitorJsonApply, &mut data, &mut shared);
+
+        assert!(
+            tab.editor.message.contains("Invalid monitor JSON"),
+            "{}",
+            tab.editor.message
+        );
+        assert!(
+            tab.editor.message.contains("invalid type"),
+            "{}",
+            tab.editor.message
+        );
+    }
 }

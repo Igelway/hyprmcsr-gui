@@ -2,9 +2,8 @@ use std::time::Duration;
 
 use iced::{window, Task, Theme};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
-use crate::client::{self, GuiSettings, RpcResult};
+use crate::client::{self, GuiSettings};
 use crate::data::{self, JarsInfo, ProfileEntry, Status};
 use crate::main_screen;
 use crate::settings;
@@ -55,7 +54,6 @@ pub enum Message {
 
     ProfilesLoaded(Result<data::Profiles, String>),
     StatusLoaded(Result<Status, String>),
-    StateLoaded(RpcResult),
     JarsLoaded(Result<JarsInfo, String>),
     SetFloatWindow(bool),
     SetStopDaemonOnExit(bool),
@@ -69,7 +67,6 @@ pub struct App {
     pub main_id: Option<window::Id>,
     pub settings_id: Option<window::Id>,
     pub shared: Shared,
-    pub state: Option<Value>,
     pub main: main_screen::Main,
     pub settings: settings::Settings,
 }
@@ -105,14 +102,6 @@ pub(crate) fn status_task(profile: &str) -> Task<Message> {
     )
 }
 
-pub(crate) fn state_task(profile: &str) -> Task<Message> {
-    rpc_task(
-        Some(profile.to_string()),
-        Request::StateGet {},
-        Message::StateLoaded,
-    )
-}
-
 pub(crate) fn jars_task(profile: &str) -> Task<Message> {
     rpc_task(
         Some(profile.to_string()),
@@ -122,7 +111,7 @@ pub(crate) fn jars_task(profile: &str) -> Task<Message> {
 }
 
 pub(crate) fn core_tasks(profile: &str) -> Task<Message> {
-    Task::batch([status_task(profile), state_task(profile)])
+    status_task(profile)
 }
 
 impl App {
@@ -149,7 +138,6 @@ impl App {
             open.map(Message::WindowOpened),
             profiles_task(),
             status_task(&app.shared.profile),
-            state_task(&app.shared.profile),
             jars_task(&app.shared.profile),
         ]);
         (app, task)
@@ -273,12 +261,6 @@ impl App {
                 }
                 Err(err) => self.shared.fail(format!("status: {err}")),
             },
-            Message::StateLoaded(result) => {
-                if let Ok(value) = result {
-                    self.state = Some(value);
-                }
-                Task::none()
-            }
             Message::JarsLoaded(result) => match result {
                 Ok(jars) => {
                     self.shared.jars = Some(jars);
