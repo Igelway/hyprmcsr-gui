@@ -177,20 +177,26 @@ impl Tab {
                 let sensitivity = self.mode_form.sensitivity.trim().to_string();
                 let hotkey = self.mode_form.hotkey.trim().to_string();
 
-                if let Some(original) = &original {
-                    if original != &name {
-                        profile.mode_switch.modes.remove(original);
-                        profile.binds.mode_switch.remove(original);
-                    }
+                let editing_same = original.as_deref() == Some(name.as_str());
+                if !editing_same && profile.mode_switch.modes.contains_key(&name) {
+                    return shared.fail(format!("A mode named “{name}” already exists."));
                 }
-                let mode = profile
-                    .mode_switch
-                    .modes
-                    .entry(name.clone())
-                    .or_insert_with(ModeConfig::default);
+                let mut mode = match original.as_deref() {
+                    Some(original) if original != name.as_str() => {
+                        profile.binds.mode_switch.remove(original);
+                        profile
+                            .mode_switch
+                            .modes
+                            .remove(original)
+                            .unwrap_or_default()
+                    }
+                    Some(_) => profile.mode_switch.modes.remove(&name).unwrap_or_default(),
+                    None => ModeConfig::default(),
+                };
                 mode.size = (!size.is_empty()).then_some(size);
                 mode.sensitivity =
                     (!sensitivity.is_empty()).then(|| parse_sensitivity(&sensitivity));
+                profile.mode_switch.modes.insert(name.clone(), mode);
                 if hotkey.is_empty() {
                     profile.binds.mode_switch.remove(&name);
                 } else {
@@ -391,5 +397,260 @@ impl Tab {
         );
 
         column![modes_card, form, toggle].spacing(14).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Message, Tab};
+    use crate::app::Shared;
+    use crate::settings::Data;
+    use hyprmcsr_core::config::{Command, ModeConfig, ModeSwitch, Profile, Sensitivity};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn profile_with_modes(modes: &[(&str, ModeConfig)], hotkeys: &[(&str, &str)]) -> Profile {
+        let modes: BTreeMap<String, ModeConfig> = modes
+            .iter()
+            .map(|(name, mode)| (name.to_string(), mode.clone()))
+            .collect();
+        let hotkeys: BTreeMap<String, String> = hotkeys
+            .iter()
+            .map(|(name, hotkey)| (name.to_string(), hotkey.to_string()))
+            .collect();
+        Profile {
+            mode_switch: ModeSwitch {
+                modes,
+                ..ModeSwitch::default()
+            },
+            binds: hyprmcsr_core::config::Binds {
+                mode_switch: hotkeys,
+                ..Default::default()
+            },
+            ..Profile::default()
+        }
+    }
+
+    fn load_mode_hotkey(tab: &mut Tab, name: &str, hotkey: &str) {
+        let mut binds = crate::data::Binds::default();
+        binds
+            .mode_switch
+            .insert(name.to_string(), hotkey.to_string());
+        tab.load_binds(binds);
+    }
+
+    fn begin_edit(tab: &mut Tab, name: &str, data: &mut Data, shared: &mut Shared) {
+        load_mode_hotkey(tab, name, ",H");
+        let _ = tab.update(Message::ModeEdit(name.to_string()), data, shared);
+        assert_eq!(tab.mode_form.original.as_deref(), Some(name));
+    }
+
+    #[test]
+    fn rename_preserves_mode_config_and_moves_hotkey() {
+        let mode = ModeConfig {
+            size: Some("350x750".to_string()),
+            sensitivity: Some(Sensitivity::Text("-0.5".to_string())),
+            on_enter: vec![Command::Simple("enter".to_string())],
+            on_exit: vec![Command::Simple("exit".to_string())],
+            extra: BTreeMap::from([("fov".to_string(), json!(90))]),
+        };
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("tall", mode)], &[("tall", ",H")])),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        begin_edit(&mut tab, "tall", &mut data, &mut shared);
+        let _ = tab.update(
+            Message::ModeName("wide".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.busy, "a successful save starts config.replace");
+        let profile = data.config.as_ref().expect("profile");
+        assert!(!profile.mode_switch.modes.contains_key("tall"));
+        let moved = profile
+            .mode_switch
+            .modes
+            .get("wide")
+            .expect("renamed mode exists");
+        assert_eq!(moved.size.as_deref(), Some("350x750"));
+        assert_eq!(
+            moved.sensitivity.as_ref().map(Sensitivity::as_hypr_value),
+            Some("-0.5".to_string())
+        );
+        assert_eq!(moved.on_enter.len(), 1);
+        assert_eq!(moved.on_enter[0].exec(), "enter");
+        assert_eq!(moved.on_exit.len(), 1);
+        assert_eq!(moved.on_exit[0].exec(), "exit");
+        assert_eq!(moved.extra.get("fov"), Some(&json!(90)));
+        assert!(!profile.binds.mode_switch.contains_key("tall"));
+        assert_eq!(
+            profile.binds.mode_switch.get("wide").map(String::as_str),
+            Some(",H")
+        );
+    }
+
+    #[test]
+    fn rename_onto_existing_mode_is_refused_without_mutation() {
+        let target = ModeConfig {
+            size: Some("1920x420".to_string()),
+            on_enter: vec![Command::Simple("target enter".to_string())],
+            ..ModeConfig::default()
+        };
+        let source = ModeConfig {
+            size: Some("350x750".to_string()),
+            on_exit: vec![Command::Simple("source exit".to_string())],
+            ..ModeConfig::default()
+        };
+        let mut data = Data {
+            config: Some(profile_with_modes(
+                &[("tall", source), ("wide", target)],
+                &[("tall", ",H"), ("wide", ",Z")],
+            )),
+            ..Data::default()
+        };
+        let before = serde_json::to_value(data.config.as_ref().expect("profile"))
+            .expect("serialize profile");
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        begin_edit(&mut tab, "tall", &mut data, &mut shared);
+        let _ = tab.update(
+            Message::ModeName("wide".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error.contains("already exists"), "{}", shared.error);
+        assert!(!shared.busy, "no config.replace is started");
+        let after = serde_json::to_value(data.config.as_ref().expect("profile"))
+            .expect("serialize profile");
+        assert_eq!(after, before);
+        let profile = data.config.as_ref().expect("profile");
+        assert_eq!(
+            profile.mode_switch.modes["tall"].size.as_deref(),
+            Some("350x750")
+        );
+        assert_eq!(
+            profile.mode_switch.modes["wide"].size.as_deref(),
+            Some("1920x420")
+        );
+        assert_eq!(
+            profile.mode_switch.modes["wide"].on_enter[0].exec(),
+            "target enter"
+        );
+    }
+
+    #[test]
+    fn new_mode_with_existing_name_is_refused() {
+        let existing = ModeConfig {
+            size: Some("350x750".to_string()),
+            ..ModeConfig::default()
+        };
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("tall", existing)], &[("tall", ",H")])),
+            ..Data::default()
+        };
+        let before = serde_json::to_value(data.config.as_ref().expect("profile"))
+            .expect("serialize profile");
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        let _ = tab.update(
+            Message::ModeName("tall".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error.contains("already exists"), "{}", shared.error);
+        assert!(!shared.busy, "no config.replace is started");
+        let after = serde_json::to_value(data.config.as_ref().expect("profile"))
+            .expect("serialize profile");
+        assert_eq!(after, before);
+        assert_eq!(tab.mode_form.name, "tall", "failed save keeps the form");
+    }
+
+    #[test]
+    fn new_mode_creates_default_config() {
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        let _ = tab.update(
+            Message::ModeName("tall".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::ModeSize("350x750".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::ModeHotkey(",H".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.busy);
+        let profile = data.config.as_ref().expect("profile");
+        let mode = profile
+            .mode_switch
+            .modes
+            .get("tall")
+            .expect("new mode exists");
+        assert_eq!(mode.size.as_deref(), Some("350x750"));
+        assert!(mode.on_enter.is_empty());
+        assert!(mode.on_exit.is_empty());
+        assert!(mode.extra.is_empty());
+        assert_eq!(
+            profile.binds.mode_switch.get("tall").map(String::as_str),
+            Some(",H")
+        );
+    }
+
+    #[test]
+    fn editing_without_rename_keeps_existing_fields() {
+        let mode = ModeConfig {
+            size: Some("350x750".to_string()),
+            on_enter: vec![Command::Simple("enter".to_string())],
+            ..ModeConfig::default()
+        };
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("tall", mode)], &[("tall", ",H")])),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        begin_edit(&mut tab, "tall", &mut data, &mut shared);
+        let _ = tab.update(
+            Message::ModeSize("400x800".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error.is_empty(), "{}", shared.error);
+        let profile = data.config.as_ref().expect("profile");
+        let mode = profile.mode_switch.modes.get("tall").expect("mode exists");
+        assert_eq!(mode.size.as_deref(), Some("400x800"));
+        assert_eq!(mode.on_enter.len(), 1);
+        assert_eq!(
+            profile.binds.mode_switch.get("tall").map(String::as_str),
+            Some(",H")
+        );
     }
 }
