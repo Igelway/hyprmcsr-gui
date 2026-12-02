@@ -213,11 +213,40 @@ pub enum Request {
     Unknown,
 }
 
+/// Session lifecycle state. The serde names are the wire strings the daemon has
+/// always emitted, so the public shape is unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionStatus {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+}
+
+impl SessionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionStatus::Stopped => "stopped",
+            SessionStatus::Starting => "starting",
+            SessionStatus::Running => "running",
+            SessionStatus::Stopping => "stopping",
+        }
+    }
+}
+
+impl std::fmt::Display for SessionStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     #[serde(default)]
-    pub status: String,
+    pub status: SessionStatus,
     #[serde(default)]
     pub started_ms: Option<u64>,
 }
@@ -325,16 +354,15 @@ pub struct Status {
 
 impl Status {
     pub fn running(&self) -> bool {
-        self.session.status == "running"
+        self.session.status == SessionStatus::Running
     }
 
-    pub fn session_label(&self) -> &str {
-        match self.session.status.as_str() {
-            "" | "stopped" => "Stopped",
-            "starting" => "Starting",
-            "running" => "Running",
-            "stopping" => "Stopping",
-            other => other,
+    pub fn session_label(&self) -> &'static str {
+        match self.session.status {
+            SessionStatus::Stopped => "Stopped",
+            SessionStatus::Starting => "Starting",
+            SessionStatus::Running => "Running",
+            SessionStatus::Stopping => "Stopping",
         }
     }
 }
@@ -764,5 +792,153 @@ mod tests {
         assert_eq!(value["legacy"], "wall\n");
         assert_eq!(value["wallLockActive"], true);
         assert_eq!(value["modifiedMs"], 42);
+    }
+
+    fn round_trip<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> Value {
+        let wire = serde_json::to_value(value).expect("serialize report");
+        let decoded: T = serde_json::from_value(wire.clone()).expect("deserialize report");
+        assert_eq!(
+            serde_json::to_value(decoded).expect("reserialize report"),
+            wire,
+            "report did not round-trip"
+        );
+        wire
+    }
+
+    #[test]
+    fn session_status_keeps_the_wire_strings() {
+        for (status, wire) in [
+            (SessionStatus::Stopped, "stopped"),
+            (SessionStatus::Starting, "starting"),
+            (SessionStatus::Running, "running"),
+            (SessionStatus::Stopping, "stopping"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(status).unwrap(),
+                Value::String(wire.into())
+            );
+            let decoded: SessionStatus =
+                serde_json::from_value(Value::String(wire.into())).unwrap();
+            assert_eq!(decoded, status);
+            assert_eq!(status.as_str(), wire);
+        }
+        assert_eq!(SessionStatus::default(), SessionStatus::Stopped);
+    }
+
+    #[test]
+    fn session_reports_round_trip() {
+        let session = SessionInfo {
+            status: SessionStatus::Running,
+            started_ms: Some(1234),
+        };
+        assert_eq!(round_trip(&session)["status"], "running");
+
+        let info = round_trip(&LeaseReport {
+            leased: true,
+            owner: 7,
+            session: session.clone(),
+        });
+        assert_eq!(info["leased"], true);
+        assert_eq!(info["session"]["status"], "running");
+
+        let start = round_trip(&SessionStartReport {
+            session: session.clone(),
+            warnings: vec!["warn".into()],
+            binds_applied: 3,
+            binds_errors: Vec::new(),
+            wrapper_updated: 1,
+            autolaunch: Some("prism".into()),
+            observe_state: true,
+            monitors_applied: 2,
+        });
+        assert_eq!(start["bindsApplied"], 3);
+        assert_eq!(start["autolaunch"], "prism");
+
+        let stop = round_trip(&SessionStopReport {
+            session: SessionInfo::default(),
+            warnings: Vec::new(),
+            binds_removed: 3,
+            monitors_restored: 2,
+        });
+        assert_eq!(stop["session"]["status"], "stopped");
+        assert_eq!(stop["monitorsRestored"], 2);
+
+        let status = round_trip(&SessionStatusReport {
+            session: session.clone(),
+        });
+        assert_eq!(status["session"]["status"], "running");
+    }
+
+    #[test]
+    fn daemon_mode_bind_and_state_reports_round_trip() {
+        let daemon = round_trip(&DaemonStatus {
+            pid: 1,
+            profile: "p".into(),
+            socket: "/tmp/s".into(),
+            started_ms: 10,
+            uptime_ms: 20,
+            observing: true,
+            session: SessionInfo {
+                status: SessionStatus::Running,
+                started_ms: Some(11),
+            },
+            lease: true,
+            protocol: 1,
+        });
+        assert_eq!(daemon["session"]["status"], "running");
+        assert_eq!(daemon["protocol"], 1);
+
+        let mode = round_trip(&ModeGetReport {
+            mode: "tall".into(),
+            available: vec!["normal".into(), "tall".into()],
+        });
+        assert_eq!(mode["mode"], "tall");
+
+        let set = round_trip(&ModeSetReport {
+            previous: "normal".into(),
+            mode: "tall".into(),
+            changed: true,
+            blocked: None,
+        });
+        assert_eq!(set["blocked"], Value::Null);
+
+        let apply = round_trip(&ModeApplyReport {
+            applied: true,
+            previous: "normal".into(),
+            mode: "tall".into(),
+            changed: true,
+        });
+        assert_eq!(apply["applied"], true);
+
+        let toggle = round_trip(&BindsToggleReport {
+            enabled: true,
+            changed: true,
+        });
+        assert_eq!(toggle["enabled"], true);
+        let custom = round_trip(&BindsCustomReport {
+            ran: true,
+            key: ",F1".into(),
+        });
+        assert_eq!(custom["key"], ",F1");
+
+        let subscribed = round_trip(&SubscribedReport { subscribed: true });
+        assert_eq!(subscribed["subscribed"], true);
+        let observer = round_trip(&ObserverReport { observing: false });
+        assert_eq!(observer["observing"], false);
+    }
+
+    #[test]
+    fn config_and_worlds_reports_round_trip() {
+        let config = round_trip(&ConfigValue {
+            value: serde_json::json!({ "enabled": true }),
+            refresh: None,
+        });
+        assert_eq!(config["value"]["enabled"], true);
+        assert!(config.get("refresh").is_none());
+
+        let worlds = round_trip(&WorldsDeleteReport {
+            deleted: vec!["old".into()],
+        });
+        assert_eq!(worlds["deleted"][0], "old");
     }
 }

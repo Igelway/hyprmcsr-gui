@@ -4,12 +4,14 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
-use crate::client::RpcResult;
+use crate::client::Ignored;
 use crate::data::{self, Binds, Instances, MonitorData, ProfileDetail};
 use crate::style;
 use crate::ui::{t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
-use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::protocol::{
+    AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
+};
 
 pub mod advanced_tab;
 pub mod modes_tab;
@@ -248,14 +250,14 @@ pub enum Message {
     InstancesLoaded(Result<Instances, String>),
     BindsLoaded(Result<Binds, String>),
     MonitorsLoaded(Result<MonitorData, String>),
-    DepsLoaded(RpcResult),
-    AudioLoaded(RpcResult),
-    VersionLoaded(RpcResult),
-    LogLoaded(RpcResult),
+    DepsLoaded(Result<DependencyCheckReport, String>),
+    AudioLoaded(Result<AudioStatusReport, String>),
+    VersionLoaded(Result<VersionReport, String>),
+    LogLoaded(Result<LogTailReport, String>),
     Done {
         label: String,
         reload: Reload,
-        result: RpcResult,
+        result: Result<(), String>,
     },
     ConfirmCancel,
 
@@ -346,12 +348,12 @@ pub fn tasks(profile: &str) -> Task<app::Message> {
 pub(crate) fn done_message(
     label: impl Into<String>,
     reload: Reload,
-    result: RpcResult,
+    result: Result<Ignored, String>,
 ) -> app::Message {
     app::Message::Settings(Message::Done {
         label: label.into(),
         reload,
-        result,
+        result: result.map(|_| ()),
     })
 }
 
@@ -740,7 +742,7 @@ mod tests {
     use crate::data::{Binds, MonitorData, ProfileDetail};
     use hyprmcsr_core::config::{Command, ModeConfig, Profile};
     use iced::widget::text_editor;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     fn profile_with_mode() -> Profile {
         let mut profile = Profile::default();
@@ -766,7 +768,7 @@ mod tests {
         settings
     }
 
-    fn done(label: &str, result: Result<Value, String>) -> Message {
+    fn done(label: &str, result: Result<(), String>) -> Message {
         Message::Done {
             label: label.to_string(),
             reload: Reload::Config,
@@ -930,7 +932,7 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.update(done("Mode saved.", Ok(json!(null))), &mut shared);
+        let _ = settings.update(done("Mode saved.", Ok(())), &mut shared);
 
         assert!(shared.error.is_empty(), "{}", shared.error);
         assert_eq!(
@@ -1001,7 +1003,7 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.update(done("Program removed.", Ok(json!(null))), &mut shared);
+        let _ = settings.update(done("Program removed.", Ok(())), &mut shared);
 
         assert!(shared.error.is_empty(), "{}", shared.error);
         let profile = settings.data.config.as_ref().expect("profile");
@@ -1221,7 +1223,7 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.update(done("Profile JSON saved.", Ok(json!(null))), &mut shared);
+        let _ = settings.update(done("Profile JSON saved.", Ok(())), &mut shared);
 
         assert!(shared.error.is_empty(), "{}", shared.error);
         assert_eq!(

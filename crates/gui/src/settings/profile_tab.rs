@@ -12,7 +12,7 @@ use crate::ui::{badge, card, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{
     AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
 };
-use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::protocol::{ProfilePath, Request};
 
 /// Raw text values for the MCSR inputs. The core accessors trim and drop empty
 /// values for validation and launching; the editor must show exactly what the
@@ -63,7 +63,7 @@ pub enum Message {
     CreateProfile,
     ProfileCreated {
         name: String,
-        result: crate::client::RpcResult,
+        result: Result<ProfilePath, String>,
     },
     DuplicateName(String),
     DuplicateProfile,

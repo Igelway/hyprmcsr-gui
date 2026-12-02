@@ -8,7 +8,7 @@ use iced::{Alignment, Element, Fill, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::client::{self, RpcResult};
+use crate::client::{self, Ignored};
 use crate::data::{self, MonitorData};
 use crate::monitor_editor::{LayoutEditor, MonitorBox};
 use crate::settings::{self, Data, Reload};
@@ -763,12 +763,15 @@ impl Tab {
                 shared.error.clear();
                 Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || -> RpcResult {
-                            client::call::<Value>(
+                        tokio::task::spawn_blocking(move || {
+                            client::call::<Ignored>(
                                 Some(profile.as_str()),
                                 Request::MonitorsSet { config },
                             )?;
-                            client::call::<Value>(Some(profile.as_str()), Request::MonitorsApply {})
+                            client::call::<Ignored>(
+                                Some(profile.as_str()),
+                                Request::MonitorsApply {},
+                            )
                         })
                         .await
                         .unwrap_or_else(|err| Err(format!("worker failed: {err}")))

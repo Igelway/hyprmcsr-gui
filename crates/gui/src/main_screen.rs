@@ -1,12 +1,10 @@
 use iced::widget::{button, column, container, horizontal_space, pick_list, row, text, Column};
 use iced::{Alignment, Element, Fill, Length, Task};
-use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::client::RpcResult;
 use crate::style;
 use crate::ui::{card, status_dot, t_muted, t_warn};
-use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::protocol::{JarsRunReport, Request, SessionStartReport, SessionStopReport};
 
 #[derive(Debug, Clone, Default)]
 pub struct Main;
@@ -17,9 +15,15 @@ pub enum Message {
     SelectProfile(String),
     StartSession,
     StopSession,
-    SessionDone { start: bool, result: RpcResult },
+    SessionDone {
+        start: bool,
+        result: Result<(), String>,
+    },
     RunJar(String),
-    RunJarDone { name: String, result: RpcResult },
+    RunJarDone {
+        name: String,
+        result: Result<JarsRunReport, String>,
+    },
 }
 
 impl Main {
@@ -43,7 +47,7 @@ impl Main {
                 shared.busy = true;
                 shared.error.clear();
                 shared.notice.clear();
-                app::rpc_task(
+                app::rpc_task::<SessionStartReport, _>(
                     Some(shared.profile.clone()),
                     Request::SessionStart {
                         start_tools: Some(true),
@@ -52,7 +56,7 @@ impl Main {
                     |result| {
                         app::Message::Main(Message::SessionDone {
                             start: true,
-                            result,
+                            result: result.map(|_| ()),
                         })
                     },
                 )
@@ -61,13 +65,13 @@ impl Main {
                 shared.busy = true;
                 shared.error.clear();
                 shared.notice.clear();
-                app::rpc_task(
+                app::rpc_task::<SessionStopReport, _>(
                     Some(shared.profile.clone()),
                     Request::SessionStop {},
                     |result| {
                         app::Message::Main(Message::SessionDone {
                             start: false,
-                            result,
+                            result: result.map(|_| ()),
                         })
                     },
                 )
@@ -113,12 +117,8 @@ impl Main {
             Message::RunJarDone { name, result } => {
                 shared.busy = false;
                 match result {
-                    Ok(value) => {
-                        let pid = value.get("pid").and_then(Value::as_u64);
-                        shared.notice = match pid {
-                            Some(pid) => format!("Started {name} (pid {pid})."),
-                            None => format!("Started {name}."),
-                        };
+                    Ok(report) => {
+                        shared.notice = format!("Started {name} (pid {}).", report.pid);
                         shared.error.clear();
                         app::jars_task(&shared.profile)
                     }

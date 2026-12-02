@@ -4,7 +4,7 @@ use crate::binds;
 use crate::config::{self, Profile};
 use crate::error::{Error, Result};
 use crate::observer::Engine;
-use crate::protocol::{BindRefresh, ConfigValue};
+use crate::protocol::ConfigValue;
 use crate::session;
 
 pub fn set(
@@ -28,7 +28,7 @@ pub fn set(
         engine.set_profile(profile);
     }
     let refresh = if binds_related(path) {
-        Some(refresh(engine, session_running, installed_binds))
+        Some(binds::refresh(engine, session_running, installed_binds))
     } else {
         None
     };
@@ -62,22 +62,8 @@ pub fn replace(
         });
     }
     engine.set_profile(profile);
-    let refresh = Some(refresh(engine, session_running, installed_binds));
+    let refresh = Some(binds::refresh(engine, session_running, installed_binds));
     Ok(ConfigValue { value, refresh })
-}
-
-fn refresh(
-    engine: &Engine,
-    session_running: bool,
-    installed_binds: &mut Vec<String>,
-) -> BindRefresh {
-    binds::refresh_installed(engine, session_running, installed_binds).unwrap_or_else(|err| {
-        BindRefresh {
-            refreshed: false,
-            error: Some(err.to_string()),
-            ..BindRefresh::default()
-        }
-    })
 }
 
 fn is_active(profile: &str, name: Option<&str>) -> bool {

@@ -11,8 +11,9 @@ use serde_json::{json, Value};
 use hyprmcsr_core::config::{self, Profile};
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::protocol::{
-    DaemonStatus, Profiles, Request, SessionStartReport, SessionStatusReport, StateGetReport,
-    Status, VersionInfo,
+    BindsToggleReport, ConfigValue, DaemonStatus, ModeGetReport, Profiles, Request,
+    SessionStartReport, SessionStatus, SessionStatusReport, StateGetReport, Status,
+    SubscribedReport, VersionInfo, WorldsDeleteReport,
 };
 use hyprmcsr_core::state::StateStore;
 
@@ -73,7 +74,7 @@ fn daemon_serves_rpc_and_stops_cleanly() {
     )
     .expect("status rpc");
     assert_eq!(status.profile, "test");
-    assert_eq!(status.session.status, "stopped");
+    assert_eq!(status.session.status, SessionStatus::Stopped);
 
     let profiles = hyprmcsr_core::client::request::<Profiles>(
         &socket,
@@ -137,7 +138,7 @@ fn lease_close_destroys_session_when_auto_destroy_is_on() {
         Duration::from_secs(5),
     )
     .expect("session status");
-    assert_eq!(status.session.status, "running");
+    assert_eq!(status.session.status, SessionStatus::Running);
 
     {
         let _lease = hyprmcsr_core::client::acquire_lease(&socket, Duration::from_secs(5))
@@ -160,7 +161,7 @@ fn lease_close_destroys_session_when_auto_destroy_is_on() {
             Duration::from_secs(5),
         )
         .expect("session status");
-        if status.session.status == "stopped" {
+        if status.session.status == SessionStatus::Stopped {
             stopped = true;
             break;
         }
@@ -444,6 +445,69 @@ fn live_state_and_state_watch_expose_legacy_fields() {
     assert_eq!(params["legacy"], "wall", "{params}");
     assert_eq!(params["wallLockActive"], true, "{params}");
     assert!(params["modifiedMs"].is_number(), "{params}");
+
+    stop_daemon(&socket, handle);
+}
+
+#[test]
+fn typed_reports_decode_from_socket() {
+    let (dir, paths) = fixture();
+    let mc = dir.path().join("mc");
+    std::fs::create_dir_all(mc.join("saves")).unwrap();
+    StateStore::from_paths(&paths)
+        .set_minecraft_root(mc.to_str().unwrap())
+        .unwrap();
+    let (socket, handle) = start_daemon(&paths);
+
+    let mode = hyprmcsr_core::client::request::<ModeGetReport>(
+        &socket,
+        &Request::ModeGet {},
+        Duration::from_secs(5),
+    )
+    .expect("mode.get rpc");
+    assert!(!mode.available.is_empty(), "{mode:?}");
+
+    let toggle = hyprmcsr_core::client::request::<BindsToggleReport>(
+        &socket,
+        &Request::BindsToggle {
+            enabled: Some(true),
+        },
+        Duration::from_secs(5),
+    )
+    .expect("binds.toggle rpc");
+    assert!(toggle.enabled);
+
+    let config = hyprmcsr_core::client::request::<ConfigValue>(
+        &socket,
+        &Request::ConfigGet {
+            name: None,
+            path: Some("binds".to_string()),
+        },
+        Duration::from_secs(5),
+    )
+    .expect("config.get rpc");
+    assert!(config.value.is_object(), "{config:?}");
+    assert!(config.refresh.is_none());
+
+    let subscribed = hyprmcsr_core::client::request::<SubscribedReport>(
+        &socket,
+        &Request::StateWatch {},
+        Duration::from_secs(5),
+    )
+    .expect("state.watch rpc");
+    assert!(subscribed.subscribed);
+
+    let worlds = hyprmcsr_core::client::request::<WorldsDeleteReport>(
+        &socket,
+        &Request::WorldsDelete {
+            regex: "^does-not-exist$".to_string(),
+            keep: 0,
+            minecraft_root: None,
+        },
+        Duration::from_secs(5),
+    )
+    .expect("worlds.delete rpc");
+    assert!(worlds.deleted.is_empty(), "{worlds:?}");
 
     stop_daemon(&socket, handle);
 }

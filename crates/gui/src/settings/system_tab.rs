@@ -1,20 +1,21 @@
 use iced::widget::{button, column, container, row, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Task};
 use regex::Regex;
-use serde_json::Value;
 
 use crate::app::{self, Shared};
 use crate::settings::{self, ConfirmAction, Data, Reload};
 use crate::style;
 use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{Command, Profile};
-use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::protocol::{
+    AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
+};
 
 #[derive(Default)]
 pub struct Tab {
-    pub deps: Option<Value>,
-    pub audio: Option<Value>,
-    pub version: Option<Value>,
+    pub deps: Option<DependencyCheckReport>,
+    pub audio: Option<AudioStatusReport>,
+    pub version: Option<VersionReport>,
     pub log: String,
     pub audio_target: String,
     pub world_regex: String,
@@ -78,28 +79,17 @@ fn find_world_cleanup(profile: &Profile) -> Option<(String, u64)> {
 }
 
 impl Tab {
-    pub fn load_audio(&mut self, value: Value) {
-        if let Some(target) = value.get("target").and_then(Value::as_str) {
+    pub fn load_audio(&mut self, status: AudioStatusReport) {
+        if let Some(target) = status.target.as_deref() {
             if self.audio_target.is_empty() {
                 self.audio_target = target.to_string();
             }
         }
-        self.audio = Some(value);
+        self.audio = Some(status);
     }
 
-    pub fn load_log(&mut self, value: &Value) {
-        let lines = value
-            .get("lines")
-            .and_then(Value::as_array)
-            .map(|lines| {
-                lines
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        self.log = lines;
+    pub fn load_log(&mut self, report: &LogTailReport) {
+        self.log = report.lines.join("\n");
     }
 
     pub fn sync_world_cleanup(&mut self, config: &Option<Profile>) {
@@ -272,24 +262,12 @@ impl Tab {
         );
 
         let audio = self.audio.as_ref();
-        let audio_enabled = audio
-            .and_then(|value| value.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let audio_enabled = audio.map(|value| value.enabled).unwrap_or(false);
         let audio_target = audio
-            .and_then(|value| value.get("target"))
-            .and_then(Value::as_str)
+            .and_then(|value| value.target.as_deref())
             .unwrap_or("");
         let sinks = audio
-            .and_then(|value| value.get("sinks"))
-            .and_then(Value::as_array)
-            .map(|sinks| {
-                sinks
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
+            .map(|value| value.sinks.join(", "))
             .unwrap_or_default();
         let audio_card = card(
             column![
@@ -368,31 +346,19 @@ impl Tab {
             .spacing(10),
         );
 
-        let deps_ok = self
-            .deps
-            .as_ref()
-            .and_then(|deps| deps.get("ok"))
-            .and_then(Value::as_bool);
+        let deps_ok = self.deps.as_ref().map(|deps| deps.ok);
         let mut deps_list = column![].spacing(10);
         if let Some(deps) = &self.deps {
-            for (group, label) in [("required", "Required"), ("optional", "Optional")] {
-                let Some(items) = deps.get(group).and_then(Value::as_array) else {
-                    continue;
-                };
+            for (items, label, required) in [
+                (&deps.required, "Required", true),
+                (&deps.optional, "Optional", false),
+            ] {
                 if items.is_empty() {
                     continue;
                 }
-                let required = group == "required";
                 let mut rows = column![t_muted(label.to_string()).size(11)].spacing(4);
                 for item in items {
-                    let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
-                    let purpose = item.get("purpose").and_then(Value::as_str).unwrap_or("");
-                    let found = item.get("found").and_then(Value::as_bool).unwrap_or(false);
-                    let hint = item
-                        .get("install_hint")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let mark: Element<Message> = if found {
+                    let mark: Element<Message> = if item.found {
                         t_ok("ok").into()
                     } else if required {
                         t_danger("missing").into()
@@ -401,13 +367,14 @@ impl Tab {
                     };
                     let mut line = row![
                         mark,
-                        text(name.to_string()).size(13),
-                        t_muted(format!("— {purpose}")).size(11),
+                        text(item.name.clone()).size(13),
+                        t_muted(format!("— {}", item.purpose)).size(11),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center);
-                    if !found {
-                        line = line.push(t_muted(format!("install: {hint}")).size(11));
+                    if !item.found {
+                        line =
+                            line.push(t_muted(format!("install: {}", item.install_hint)).size(11));
                     }
                     rows = rows.push(line);
                 }
@@ -429,14 +396,12 @@ impl Tab {
         let version = self
             .version
             .as_ref()
-            .and_then(|value| value.get("version"))
-            .and_then(Value::as_str)
+            .map(|value| value.version.as_str())
             .unwrap_or("unknown");
         let commit = self
             .version
             .as_ref()
-            .and_then(|value| value.get("commit"))
-            .and_then(Value::as_str)
+            .and_then(|value| value.commit.as_deref())
             .unwrap_or("no Git commit");
         let log_text = if self.log.is_empty() {
             "No log available.".to_string()
@@ -466,5 +431,31 @@ impl Tab {
         ]
         .spacing(14)
         .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tab;
+    use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport};
+
+    #[test]
+    fn typed_audio_and_log_reports_load() {
+        let mut tab = Tab::default();
+        tab.load_audio(AudioStatusReport {
+            enabled: true,
+            target: Some("sink".to_string()),
+            path: "/tmp/split.conf".to_string(),
+            sinks: vec!["sink".to_string()],
+            default_sink: None,
+            pactl_available: true,
+        });
+        assert_eq!(tab.audio_target, "sink");
+        assert!(tab.audio.as_ref().expect("audio").enabled);
+
+        tab.load_log(&LogTailReport {
+            lines: vec!["first".to_string(), "second".to_string()],
+        });
+        assert_eq!(tab.log, "first\nsecond");
     }
 }

@@ -16,7 +16,12 @@ use hyprmcsr_core::config::{self, Profile};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::observer::{spawn_observer, Engine, ObserverHandle};
 use hyprmcsr_core::paths::{self, Paths};
-use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::protocol::{
+    AudioStatusReport, BindsCustomReport, BindsToggleReport, ConfigValue, DaemonStatus,
+    DependencyCheckReport, LeaseReport, ModeApplyReport, ModeGetReport, ModeSetReport,
+    ObserverReport, ProgramsPreviewReport, Request, SessionInfo, SessionStartReport, SessionStatus,
+    SessionStatusReport, SessionStopReport, SubscribedReport, VersionReport, WorldsDeleteReport,
+};
 use hyprmcsr_core::state::StateStore;
 use hyprmcsr_core::{
     audio, binds, deps, instances, jars, log, modes, monitors, profiles, programs, repositories,
@@ -33,46 +38,16 @@ struct Shared {
     lease: Arc<Mutex<Option<u64>>>,
     installed_binds: Arc<Mutex<Vec<String>>>,
     started: Instant,
-    started_ms: u128,
+    started_ms: u64,
 }
 
 static CONNECTION_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Debug, Clone)]
-struct SessionInfo {
-    status: &'static str,
-    started_ms: Option<u128>,
-}
-
-impl Default for SessionInfo {
-    fn default() -> Self {
-        Self {
-            status: "stopped",
-            started_ms: None,
-        }
-    }
-}
 
 impl Shared {
     fn emit(&self, method: &str, params: Value) {
         let _ = self
             .events
             .send(json!({ "method": method, "params": params }));
-    }
-
-    fn session_json(&self) -> Value {
-        let session = lock(&self.session).clone();
-        json!({ "status": session.status, "startedMs": session.started_ms })
-    }
-
-    fn session_info(&self) -> hyprmcsr_core::protocol::SessionInfo {
-        let session = lock(&self.session).clone();
-        hyprmcsr_core::protocol::SessionInfo {
-            status: session.status.to_string(),
-            started_ms: session
-                .started_ms
-                .map(|value| value.min(u64::MAX as u128) as u64),
-        }
     }
 }
 
@@ -310,7 +285,7 @@ async fn shutdown(shared: &Shared, observer: ObserverHandle, pid: u32, socket: &
         engine.set_observing(false);
     }
     observer.stop();
-    let running = lock(&shared.session).status == "running";
+    let running = lock(&shared.session).status == SessionStatus::Running;
     if running {
         let mut engine = lock(&shared.engine);
         if engine.reload_profile().is_ok() {
@@ -321,7 +296,7 @@ async fn shutdown(shared: &Shared, observer: ObserverHandle, pid: u32, socket: &
                 warn!(%err, "could not destroy session on shutdown");
             }
         }
-        lock(&shared.session).status = "stopped";
+        lock(&shared.session).status = SessionStatus::Stopped;
     }
     let _ = fs::remove_file(socket);
     if let Ok(raw) = fs::read_to_string(shared.paths.pid_path()) {
@@ -494,7 +469,7 @@ async fn release_lease(shared: &Shared, connection_id: u64) {
 }
 
 fn lease_closed(shared: &Shared) {
-    if lock(&shared.session).status != "running" {
+    if lock(&shared.session).status != SessionStatus::Running {
         return;
     }
     let mut engine = lock(&shared.engine);
@@ -527,7 +502,7 @@ fn lease_closed(shared: &Shared) {
     lock(&shared.installed_binds).clear();
     {
         let mut session = lock(&shared.session);
-        session.status = "stopped";
+        session.status = SessionStatus::Stopped;
         session.started_ms = None;
     }
     shared.emit(
@@ -547,24 +522,30 @@ fn dispatch(
     if let Ok(profile) = config::load_profile(&shared.paths) {
         lock(&shared.engine).set_profile(profile);
     }
-    let session_running = lock(&shared.session).status == "running";
+    let session_running = lock(&shared.session).status == SessionStatus::Running;
     match request {
         Request::Unknown => Err(RpcError::method_not_found("method not found")),
-        Request::Version {} => Ok(serde_json::to_value(version::information())?),
-        Request::DaemonStatus {} => Ok(json!({
-            "pid": std::process::id(),
-            "profile": shared.paths.profile,
-            "socket": shared.paths.socket_path().display().to_string(),
-            "startedMs": shared.started_ms,
-            "uptimeMs": shared.started.elapsed().as_millis(),
-            "observing": lock(&shared.engine).observing(),
-            "session": shared.session_json(),
-            "lease": lock(&shared.lease).is_some(),
-            "protocol": version::PROTOCOL,
-        })),
+        Request::Version {} => {
+            let report: VersionReport = version::information();
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::DaemonStatus {} => {
+            let report = DaemonStatus {
+                pid: std::process::id(),
+                profile: shared.paths.profile.clone(),
+                socket: shared.paths.socket_path().display().to_string(),
+                started_ms: shared.started_ms,
+                uptime_ms: shared.started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                observing: lock(&shared.engine).observing(),
+                session: lock(&shared.session).clone(),
+                lease: lock(&shared.lease).is_some(),
+                protocol: version::PROTOCOL,
+            };
+            Ok(serde_json::to_value(report)?)
+        }
         Request::DaemonStop {} => Ok(json!({ "stopping": true })),
         Request::Status {} => {
-            let session = shared.session_info();
+            let session = lock(&shared.session).clone();
             let engine = lock(&shared.engine);
             Ok(serde_json::to_value(status::collect(&engine, session)?)?)
         }
@@ -602,8 +583,11 @@ fn dispatch(
             Ok(serde_json::to_value(config::validate_value(&value))?)
         }
         Request::ConfigGet { name, path } => {
-            let value = config::get_value(&shared.paths, name.as_deref(), path.as_deref())?;
-            Ok(json!({ "value": value }))
+            let report = ConfigValue {
+                value: config::get_value(&shared.paths, name.as_deref(), path.as_deref())?,
+                refresh: None,
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::ConfigSet { path, value, name } => {
             let mut engine = lock(&shared.engine);
@@ -639,7 +623,8 @@ fn dispatch(
         }
         Request::DepsCheck {} => {
             let engine = lock(&shared.engine);
-            Ok(serde_json::to_value(deps::check(engine.profile()))?)
+            let report: DependencyCheckReport = deps::check(engine.profile());
+            Ok(serde_json::to_value(report)?)
         }
         Request::SessionStart {
             start_tools,
@@ -648,7 +633,7 @@ fn dispatch(
             let mut engine = lock(&shared.engine);
             let mut installed = lock(&shared.installed_binds);
             let mut session = lock(&shared.session);
-            if session.status == "running" {
+            if session.status == SessionStatus::Running {
                 return Err(RpcError::from(Error::Session(
                     "a session is already running".to_string(),
                 )));
@@ -658,13 +643,10 @@ fn dispatch(
                 start_tools: start_tools.unwrap_or(true),
                 close_prism: close_prism.unwrap_or(false),
             };
-            let report = session::start_session(&mut engine, false, &mut installed, &options)?;
-            session.status = "running";
+            let started = session::start_session(&mut engine, false, &mut installed, &options)?;
+            session.status = SessionStatus::Running;
             session.started_ms = Some(now_millis());
-            let session_value = json!({
-                "status": session.status,
-                "startedMs": session.started_ms,
-            });
+            let info = session.clone();
             drop(session);
             drop(installed);
             drop(engine);
@@ -672,39 +654,39 @@ fn dispatch(
                 "event.session",
                 json!({ "state": "running", "profile": shared.paths.profile }),
             );
-            Ok(json!({
-                "session": session_value,
-                "warnings": report.warnings,
-                "bindsApplied": report.binds_applied,
-                "bindsErrors": report.binds_errors,
-                "wrapperUpdated": report.wrapper_updated,
-                "autolaunch": report.autolaunch,
-                "observeState": report.observe_state,
-                "monitorsApplied": report.monitors_applied,
-            }))
+            let report = SessionStartReport {
+                session: info,
+                warnings: started.warnings,
+                binds_applied: started.binds_applied,
+                binds_errors: started.binds_errors,
+                wrapper_updated: started.wrapper_updated,
+                autolaunch: started.autolaunch,
+                observe_state: started.observe_state,
+                monitors_applied: started.monitors_applied,
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::SessionStop {} => {
             let mut engine = lock(&shared.engine);
             let mut installed = lock(&shared.installed_binds);
-            let report = session::stop_session(&mut engine, &mut installed)?;
-            let mut session = lock(&shared.session);
-            session.status = "stopped";
-            session.started_ms = None;
-            let session_value = json!({
-                "status": session.status,
-                "startedMs": session.started_ms,
-            });
+            let stopped = session::stop_session(&mut engine, &mut installed)?;
+            let session = {
+                let mut session = lock(&shared.session);
+                session.status = SessionStatus::Stopped;
+                session.started_ms = None;
+                session.clone()
+            };
             *lock(&shared.lease) = None;
-            drop(session);
             drop(installed);
             drop(engine);
             shared.emit("event.session", json!({ "state": "stopped" }));
-            Ok(json!({
-                "session": session_value,
-                "warnings": report.warnings,
-                "bindsRemoved": report.binds_removed,
-                "monitorsRestored": report.monitors_restored,
-            }))
+            let report = SessionStopReport {
+                session,
+                warnings: stopped.warnings,
+                binds_removed: stopped.binds_removed,
+                monitors_restored: stopped.monitors_restored,
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::SessionLease {} => {
             info!(connection_id, "session lease acquired");
@@ -714,13 +696,19 @@ fn dispatch(
                 )));
             }
             *lock(&shared.lease) = Some(connection_id);
-            Ok(json!({
-                "leased": true,
-                "owner": connection_id,
-                "session": shared.session_json(),
-            }))
+            let report = LeaseReport {
+                leased: true,
+                owner: connection_id,
+                session: lock(&shared.session).clone(),
+            };
+            Ok(serde_json::to_value(report)?)
         }
-        Request::SessionStatus {} => Ok(json!({ "session": shared.session_json() })),
+        Request::SessionStatus {} => {
+            let report = SessionStatusReport {
+                session: lock(&shared.session).clone(),
+            };
+            Ok(serde_json::to_value(report)?)
+        }
         Request::BindsList {} => {
             let engine = lock(&shared.engine);
             Ok(serde_json::to_value(binds::summary(engine.profile()))?)
@@ -764,17 +752,27 @@ fn dispatch(
                 "event.binds",
                 json!({ "enabled": outcome.enabled, "reason": "toggle" }),
             );
-            Ok(json!({ "enabled": outcome.enabled, "changed": outcome.changed }))
+            let report = BindsToggleReport {
+                enabled: outcome.enabled,
+                changed: outcome.changed,
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::BindsCustom { key } => {
             let mut engine = lock(&shared.engine);
-            let ran = engine.custom_bind(&key).map_err(RpcError::from)?;
-            Ok(json!({ "ran": ran, "key": key }))
+            let report = BindsCustomReport {
+                ran: engine.custom_bind(&key).map_err(RpcError::from)?,
+                key,
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::ModeGet {} => {
             let engine = lock(&shared.engine);
-            let mode = engine.store.current_mode().map_err(RpcError::from)?;
-            Ok(json!({ "mode": mode, "available": modes::available_modes(engine.profile()) }))
+            let report = ModeGetReport {
+                mode: engine.store.current_mode().map_err(RpcError::from)?,
+                available: modes::available_modes(engine.profile()),
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::ModeSet {
             mode: requested,
@@ -791,12 +789,13 @@ fn dispatch(
                     json!({ "previous": outcome.previous, "mode": outcome.next, "forced": force }),
                 );
             }
-            Ok(json!({
-                "previous": outcome.previous,
-                "mode": outcome.next,
-                "changed": outcome.changed,
-                "blocked": outcome.blocked,
-            }))
+            let report = ModeSetReport {
+                previous: outcome.previous,
+                mode: outcome.next,
+                changed: outcome.changed,
+                blocked: outcome.blocked,
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::ModeApply { mode: requested } => {
             let mut engine = lock(&shared.engine);
@@ -807,27 +806,30 @@ fn dispatch(
                 "event.mode",
                 json!({ "previous": outcome.previous, "mode": outcome.next, "forced": true }),
             );
-            Ok(json!({
-                "applied": true,
-                "previous": outcome.previous,
-                "mode": outcome.next,
-                "changed": outcome.changed,
-            }))
+            let report = ModeApplyReport {
+                applied: true,
+                previous: outcome.previous,
+                mode: outcome.next,
+                changed: outcome.changed,
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::StateGet {} => {
             let engine = lock(&shared.engine);
             Ok(serde_json::to_value(status::state(&engine)?)?)
         }
-        Request::StateWatch {} | Request::EventsSubscribe {} => Ok(json!({ "subscribed": true })),
+        Request::StateWatch {} | Request::EventsSubscribe {} => {
+            Ok(serde_json::to_value(SubscribedReport { subscribed: true })?)
+        }
         Request::ObserverStart {} => {
             let mut engine = lock(&shared.engine);
             session::start_observer(&mut engine)?;
-            Ok(json!({ "observing": true }))
+            Ok(serde_json::to_value(ObserverReport { observing: true })?)
         }
         Request::ObserverStop {} => {
             let mut engine = lock(&shared.engine);
             session::stop_observer(&mut engine)?;
-            Ok(json!({ "observing": false }))
+            Ok(serde_json::to_value(ObserverReport { observing: false })?)
         }
         Request::MonitorsGet {} => {
             let engine = lock(&shared.engine);
@@ -858,8 +860,8 @@ fn dispatch(
         } => {
             let name = name.unwrap_or_default();
             let remember_pid = remember_pid.unwrap_or(false);
-            let plan = programs::preview(&name, &command, remember_pid)?;
-            Ok(serde_json::to_value(plan)?)
+            let report: ProgramsPreviewReport = programs::preview(&name, &command, remember_pid)?;
+            Ok(serde_json::to_value(report)?)
         }
         Request::RepositoriesAdd { name, repository } => Ok(serde_json::to_value(
             repositories::add(&shared.paths, &name, &repository)?,
@@ -897,12 +899,18 @@ fn dispatch(
             )?;
             Ok(serde_json::to_value(report)?)
         }
-        Request::AudioStatus {} => Ok(serde_json::to_value(audio::status(&shared.paths.env)?)?),
-        Request::AudioEnable { target } => Ok(serde_json::to_value(audio::enable(
-            &shared.paths.env,
-            target.as_deref(),
-        )?)?),
-        Request::AudioDisable {} => Ok(serde_json::to_value(audio::disable(&shared.paths.env)?)?),
+        Request::AudioStatus {} => {
+            let report: AudioStatusReport = audio::status(&shared.paths.env)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::AudioEnable { target } => {
+            let report: AudioStatusReport = audio::enable(&shared.paths.env, target.as_deref())?;
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::AudioDisable {} => {
+            let report: AudioStatusReport = audio::disable(&shared.paths.env)?;
+            Ok(serde_json::to_value(report)?)
+        }
         Request::WrapperConfigure {
             close_if_running: close,
         } => {
@@ -916,15 +924,17 @@ fn dispatch(
             minecraft_root,
         } => {
             let snapshot = EngineSnapshot::capture(&shared.engine);
-            let deleted = worlds::delete(
-                &snapshot.paths,
-                &snapshot.profile,
-                &snapshot.store,
-                &pattern,
-                keep as usize,
-                minecraft_root.as_deref(),
-            )?;
-            Ok(json!({ "deleted": deleted }))
+            let report = WorldsDeleteReport {
+                deleted: worlds::delete(
+                    &snapshot.paths,
+                    &snapshot.profile,
+                    &snapshot.store,
+                    &pattern,
+                    keep as usize,
+                    minecraft_root.as_deref(),
+                )?,
+            };
+            Ok(serde_json::to_value(report)?)
         }
         Request::LogTail { file, lines } => Ok(serde_json::to_value(log::tail(
             &shared.paths,
@@ -940,10 +950,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn now_millis() -> u128 {
+fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
+        .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
         .unwrap_or(0)
 }
 
