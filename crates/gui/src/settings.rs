@@ -66,6 +66,27 @@ pub enum Reload {
     Settings,
 }
 
+/// Which part of the profile a reload refreshes. `Binds`/`Monitors` update only
+/// their server-owned subtree so unsaved edits in other tabs survive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileRefresh {
+    None,
+    Config,
+    Binds,
+    Monitors,
+}
+
+impl Reload {
+    fn profile_refresh(self) -> ProfileRefresh {
+        match self {
+            Reload::Config => ProfileRefresh::Config,
+            Reload::Binds => ProfileRefresh::Binds,
+            Reload::Monitors => ProfileRefresh::Monitors,
+            Reload::None | Reload::Jars | Reload::Audio | Reload::Settings => ProfileRefresh::None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ConfirmAction {
     Profile,
@@ -116,6 +137,38 @@ impl Data {
             let value = serde_json::to_value(config).unwrap_or_default();
             self.advanced_json = text_editor::Content::with_text(&data::pretty(&value));
         }
+    }
+
+    /// Copy the server's bind subtree into the loaded profile so later
+    /// full-profile saves do not write the previously loaded binds back.
+    fn apply_binds(&mut self, binds: &Binds) {
+        let Some(profile) = self.config.as_mut() else {
+            return;
+        };
+        profile.binds.toggle_binds = binds.toggle_binds.clone();
+        profile.binds.mode_switch = binds.mode_switch.clone();
+        if let Ok(custom) = serde_json::from_value(binds.custom.clone()) {
+            profile.binds.custom = custom;
+        }
+        self.sync_advanced();
+    }
+
+    /// Copy the server's monitor config into the loaded profile for the same
+    /// reason. A missing server config stays `None` so defaults are not
+    /// persisted accidentally.
+    fn apply_monitors(&mut self, value: Option<serde_json::Value>) {
+        let Some(profile) = self.config.as_mut() else {
+            return;
+        };
+        match value {
+            Some(value) if !value.is_null() => {
+                if let Ok(monitors) = serde_json::from_value(value) {
+                    profile.monitors = Some(monitors);
+                }
+            }
+            _ => profile.monitors = None,
+        }
+        self.sync_advanced();
     }
 }
 
@@ -242,6 +295,14 @@ pub(crate) fn done_message(
     })
 }
 
+pub(crate) fn config_payload(config: &Option<Profile>) -> Option<serde_json::Value> {
+    // The wire format stays JSON, so this is the only place the typed profile
+    // is converted back into a `Value` for `config.replace`.
+    config
+        .as_ref()
+        .map(|profile| serde_json::to_value(profile).unwrap_or_default())
+}
+
 pub(crate) fn save_config(
     shared: &mut Shared,
     config: &Option<Profile>,
@@ -252,12 +313,9 @@ pub(crate) fn save_config(
         shared.error = "Stop the running session before editing the profile.".to_string();
         return Task::none();
     }
-    let Some(config) = config else {
+    let Some(value) = config_payload(config) else {
         return Task::none();
     };
-    // The wire format stays JSON, so this is the only place the typed profile
-    // is converted back into a `Value` for `config.replace`.
-    let value = serde_json::to_value(config).unwrap_or_default();
     shared.busy = true;
     shared.error.clear();
     let label = label.to_string();
@@ -315,23 +373,26 @@ impl Settings {
 
     fn reload_for(&self, reload: Reload, shared: &Shared) -> Task<app::Message> {
         let profile = shared.profile.as_str();
-        match reload {
+        let profile_task = match reload.profile_refresh() {
+            ProfileRefresh::Config => config_task(profile),
+            ProfileRefresh::Binds => binds_task(profile),
+            ProfileRefresh::Monitors => monitors_tab::load_task(profile),
+            ProfileRefresh::None => Task::none(),
+        };
+        let extra = match reload {
             Reload::None => Task::none(),
-            Reload::Config => Task::batch([
-                config_task(profile),
-                binds_task(profile),
-                app::status_task(profile),
-            ]),
-            Reload::Binds => Task::batch([binds_task(profile), app::status_task(profile)]),
+            Reload::Config => Task::batch([binds_task(profile), app::status_task(profile)]),
+            Reload::Binds => app::status_task(profile),
             Reload::Jars => app::jars_task(profile),
-            Reload::Monitors => monitors_tab::load_task(profile),
+            Reload::Monitors => Task::none(),
             Reload::Audio => audio_task(profile),
             Reload::Settings => Task::batch([
                 app::core_tasks(profile),
                 tasks(profile),
                 app::profiles_task(),
             ]),
-        }
+        };
+        Task::batch([profile_task, extra])
     }
 
     pub fn update(&mut self, message: Message, shared: &mut Shared) -> Task<app::Message> {
@@ -373,6 +434,7 @@ impl Settings {
             },
             Message::BindsLoaded(result) => match result {
                 Ok(binds) => {
+                    self.data.apply_binds(&binds);
                     self.modes_tab.load_binds(binds);
                     Task::none()
                 }
@@ -380,6 +442,7 @@ impl Settings {
             },
             Message::MonitorsLoaded(result) => match result {
                 Ok(data) => {
+                    self.data.apply_monitors(data.config.clone());
                     self.monitors_tab.load(data);
                     Task::none()
                 }
@@ -585,4 +648,56 @@ fn confirm_bar(prompt: &str, action: &ConfirmAction) -> Element<'static, Message
     .width(Fill)
     .style(style::banner_lock)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{config_payload, Message, ProfileRefresh, Reload, Settings};
+    use crate::app::Shared;
+    use crate::data::{Binds, MonitorData};
+    use hyprmcsr_core::config::Profile;
+    use serde_json::json;
+
+    #[test]
+    fn bind_and_monitor_reloads_refresh_the_profile() {
+        assert_eq!(Reload::Config.profile_refresh(), ProfileRefresh::Config);
+        assert_eq!(Reload::Binds.profile_refresh(), ProfileRefresh::Binds);
+        assert_eq!(Reload::Monitors.profile_refresh(), ProfileRefresh::Monitors);
+        for reload in [Reload::None, Reload::Jars, Reload::Audio, Reload::Settings] {
+            assert_eq!(reload.profile_refresh(), ProfileRefresh::None);
+        }
+    }
+
+    #[test]
+    fn bind_reload_reaches_a_later_full_profile_save() {
+        let mut settings = Settings::default();
+        settings.data.config = Some(Profile::default());
+        let mut shared = Shared::default();
+
+        let binds = Binds {
+            toggle_binds: Some(",F9".to_string()),
+            ..Binds::default()
+        };
+        let _ = settings.update(Message::BindsLoaded(Ok(binds)), &mut shared);
+
+        let payload = config_payload(&settings.data.config).expect("profile payload");
+        assert_eq!(payload["binds"]["toggleBinds"], json!(",F9"));
+    }
+
+    #[test]
+    fn monitor_reload_reaches_a_later_full_profile_save() {
+        let mut settings = Settings::default();
+        settings.data.config = Some(Profile::default());
+        let mut shared = Shared::default();
+
+        let data = MonitorData {
+            config: Some(json!({ "enabled": true, "primary": "DP-2" })),
+            ..MonitorData::default()
+        };
+        let _ = settings.update(Message::MonitorsLoaded(Ok(data)), &mut shared);
+
+        let payload = config_payload(&settings.data.config).expect("profile payload");
+        assert_eq!(payload["monitors"]["primary"], json!("DP-2"));
+        assert_eq!(payload["monitors"]["enabled"], json!(true));
+    }
 }
