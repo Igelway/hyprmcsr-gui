@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
+use hyprmcsr_core::commands::ChildEnv;
 use hyprmcsr_core::config::{self, McsrLauncher, Profile, Sensitivity};
 use hyprmcsr_core::hyprland::Hyprland;
+use hyprmcsr_core::modes;
 use hyprmcsr_core::observer::Engine;
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::state::StateStore;
@@ -141,6 +143,16 @@ exit 0
     }
 }
 
+fn set_monitor_scale(fixture: &Fixture, scale: f64) {
+    fs::write(
+        fixture._dir.path().join("monitors.json"),
+        format!(
+            r#"[{{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":{scale}}}]"#
+        ),
+    )
+    .unwrap();
+}
+
 fn hermes_state(root: &Path, raw: &str) {
     fs::create_dir_all(root.join("hermes")).unwrap();
     fs::write(root.join("hermes/state.json"), raw).unwrap();
@@ -148,6 +160,105 @@ fn hermes_state(root: &Path, raw: &str) {
 
 fn tick(engine: &mut Engine) -> Option<hyprmcsr_core::observer::ObserverEvent> {
     engine.tick(SystemTime::now()).unwrap()
+}
+
+#[test]
+fn mode_switch_refuses_boat_eye_on_scaled_monitor() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    set_monitor_scale(&fixture, 1.25);
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("tall").unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+
+    let err = modes::switch_mode(&hypr, &store, &profile, "boat-eye", true, &env)
+        .expect_err("384x16384 at scale 1.25 must be refused");
+    let message = err.to_string();
+    assert!(message.contains("384x16384"), "{message}");
+    assert!(message.contains("1.25"), "{message}");
+    assert_eq!(store.current_mode().unwrap(), "tall");
+
+    let calls = fs::read_to_string(&fixture.calls).unwrap_or_default();
+    assert!(!calls.contains("resizewindowpixel"), "{calls}");
+    assert!(!calls.contains("focuswindow"), "{calls}");
+}
+
+#[test]
+fn mode_switch_allows_tall_on_scaled_monitor() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    set_monitor_scale(&fixture, 1.25);
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("normal").unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "tall", true, &env).unwrap();
+    assert_eq!(outcome.next, "tall");
+    assert_eq!(store.current_mode().unwrap(), "tall");
+
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert!(
+        calls.contains("resizewindowpixel exact 350 750,address:0x1"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn mode_switch_allows_boat_eye_at_scale_one() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    set_monitor_scale(&fixture, 1.0);
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("normal").unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "boat-eye", true, &env).unwrap();
+    assert_eq!(outcome.next, "boat-eye");
+    assert_eq!(store.current_mode().unwrap(), "boat-eye");
+
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert!(
+        calls.contains("resizewindowpixel exact 384 16384,address:0x1"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn fullscreen_mode_still_uses_logical_size() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        profile.mode_switch.default.size = Some("fullscreen".into());
+    });
+    set_monitor_scale(&fixture, 1.25);
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("tall").unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "normal", true, &env).unwrap();
+    assert_eq!(outcome.next, "normal");
+    assert_eq!(store.current_mode().unwrap(), "normal");
+
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert!(
+        calls.contains("resizewindowpixel exact 1536 864,address:0x1"),
+        "{calls}"
+    );
 }
 
 #[test]
