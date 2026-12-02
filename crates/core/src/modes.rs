@@ -9,6 +9,8 @@ use crate::hyprland::{Hyprland, WindowPlacement};
 use crate::state::StateStore;
 use crate::state_machine::{binds_allowed_reason, read_live, wall_lock_from_env};
 
+const MAX_PHYSICAL_SIZE: f64 = 16384.0;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeOutcome {
     pub previous: String,
@@ -158,6 +160,16 @@ fn switch_impl(
         )
     };
 
+    if size != "fullscreen" {
+        let monitor_id = client.monitor.as_deref().ok_or_else(|| {
+            Error::Mode("cannot determine the monitor of the Minecraft window".to_string())
+        })?;
+        let monitor = hypr
+            .monitor_by_id_or_name(monitor_id)?
+            .ok_or_else(|| Error::Mode(format!("monitor {monitor_id:?} not found")))?;
+        validate_scaled_size(size, width, height, monitor.scale)?;
+    }
+
     let sensitivity = target
         .sensitivity
         .as_ref()
@@ -206,6 +218,33 @@ fn switch_impl(
         next,
         blocked: None,
     })
+}
+
+/// Rejects a window size that the monitor scale would turn into more than
+/// 16384 physical pixels or a non-integer logical size. Minecraft renders in
+/// physical pixels under XWayland, so such a resize crashes the game instead
+/// of merely looking wrong.
+fn validate_scaled_size(size: &str, width: u32, height: u32, scale: f64) -> Result<()> {
+    let scale = if scale == 0.0 { 1.0 } else { scale };
+    let physical_width = width as f64 * scale;
+    let physical_height = height as f64 * scale;
+    if physical_width > MAX_PHYSICAL_SIZE || physical_height > MAX_PHYSICAL_SIZE {
+        return Err(Error::Mode(format!(
+            "size {size} at monitor scale {scale} is {physical_width}x{physical_height} physical pixels, above the {MAX_PHYSICAL_SIZE} limit"
+        )));
+    }
+    let logical_width = width as f64 / scale;
+    let logical_height = height as f64 / scale;
+    if !is_whole(logical_width) || !is_whole(logical_height) {
+        return Err(Error::Mode(format!(
+            "size {size} at monitor scale {scale} has a non-integer logical size of {logical_width}x{logical_height}"
+        )));
+    }
+    Ok(())
+}
+
+fn is_whole(value: f64) -> bool {
+    (value - value.round()).abs() < 1e-9
 }
 
 #[derive(Debug, Clone, Default)]
