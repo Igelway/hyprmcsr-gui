@@ -186,9 +186,11 @@ impl Tab {
                 Task::none()
             }
             Message::WorldCleanupSave => {
-                let Some(profile) = data.config.as_mut() else {
+                if data.config.is_none() {
                     return Task::none();
-                };
+                }
+                data.begin_save();
+                let profile = data.config.as_mut().expect("profile checked above");
                 profile.on_destroy.retain(|command| {
                     let text = command.exec();
                     !(text.contains("delete-old-worlds")

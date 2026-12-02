@@ -112,12 +112,19 @@ impl ConfirmAction {
     }
 }
 
+/// The loaded profile at the moment a tab starts building a save. A rejected
+/// `config.replace` restores this so the rejected edit is not left on screen.
+struct SaveSnapshot {
+    config: Option<Profile>,
+}
+
 /// Settings state shared by several tabs (the profile config and its warnings).
 pub struct Data {
     pub config: Option<Profile>,
     pub warnings: Vec<String>,
     pub advanced_json: text_editor::Content,
     pub confirm: Option<(String, ConfirmAction)>,
+    pending_save: Option<SaveSnapshot>,
 }
 
 impl Default for Data {
@@ -127,11 +134,36 @@ impl Default for Data {
             warnings: Vec::new(),
             advanced_json: text_editor::Content::new(),
             confirm: None,
+            pending_save: None,
         }
     }
 }
 
 impl Data {
+    /// Remember the current profile before a tab mutates it for a save. Called
+    /// immediately before the mutation so a failed RPC can roll back exactly
+    /// the edit that was attempted.
+    pub fn begin_save(&mut self) {
+        self.pending_save = Some(SaveSnapshot {
+            config: self.config.clone(),
+        });
+    }
+
+    /// The save succeeded: the edited config is now the server state.
+    pub fn clear_save(&mut self) {
+        self.pending_save = None;
+    }
+
+    /// The save was rejected: restore the profile from before the attempt and
+    /// resync the advanced editor so the old state stays visible.
+    pub fn restore_save(&mut self) {
+        let Some(snapshot) = self.pending_save.take() else {
+            return;
+        };
+        self.config = snapshot.config;
+        self.sync_advanced();
+    }
+
     pub fn sync_advanced(&mut self) {
         if let Some(config) = &self.config {
             let value = serde_json::to_value(config).unwrap_or_default();
@@ -385,6 +417,7 @@ impl Settings {
         self.data.warnings.clear();
         self.data.advanced_json = text_editor::Content::new();
         self.data.confirm = None;
+        self.data.clear_save();
         self.modes_tab.binds = None;
         self.modes_tab.mode_form = modes_tab::ModeForm::default();
         self.monitors_tab.reset();
@@ -499,11 +532,15 @@ impl Settings {
                 shared.busy = false;
                 match result {
                     Ok(_) => {
+                        self.data.clear_save();
                         shared.notice = label;
                         shared.error.clear();
                         self.reload_for(reload, shared)
                     }
-                    Err(err) => shared.fail(format!("{label} failed: {err}")),
+                    Err(err) => {
+                        self.data.restore_save();
+                        shared.fail(format!("{label} failed: {err}"))
+                    }
                 }
             }
             Message::ConfirmCancel => {
@@ -674,9 +711,58 @@ mod tests {
     use super::{config_payload, Message, ProfileRefresh, Reload, Settings};
     use crate::app::Shared;
     use crate::data::{Binds, MonitorData};
-    use hyprmcsr_core::config::Profile;
+    use hyprmcsr_core::config::{Command, ModeConfig, Profile};
     use iced::widget::text_editor;
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    fn profile_with_mode() -> Profile {
+        let mut profile = Profile::default();
+        profile.mode_switch.modes.insert(
+            "tall".to_string(),
+            ModeConfig {
+                size: Some("350x750".to_string()),
+                on_enter: vec![Command::Simple("enter".to_string())],
+                ..ModeConfig::default()
+            },
+        );
+        profile
+            .binds
+            .mode_switch
+            .insert("tall".to_string(), ",H".to_string());
+        profile
+    }
+
+    fn settings_with(profile: Profile) -> Settings {
+        let mut settings = Settings::default();
+        settings.data.config = Some(profile);
+        settings.data.sync_advanced();
+        settings
+    }
+
+    fn done(label: &str, result: Result<Value, String>) -> Message {
+        Message::Done {
+            label: label.to_string(),
+            reload: Reload::Config,
+            result,
+        }
+    }
+
+    fn begin_mode_edit(settings: &mut Settings, shared: &mut Shared) {
+        settings.modes_tab.load_binds(Binds {
+            mode_switch: std::collections::BTreeMap::from([("tall".to_string(), ",H".to_string())]),
+            ..Binds::default()
+        });
+        let _ = settings.modes_tab.update(
+            super::modes_tab::Message::ModeEdit("tall".to_string()),
+            &mut settings.data,
+            shared,
+        );
+        let _ = settings.modes_tab.update(
+            super::modes_tab::Message::ModeSize("400x800".to_string()),
+            &mut settings.data,
+            shared,
+        );
+    }
 
     #[test]
     fn bind_and_monitor_reloads_refresh_the_profile() {
@@ -756,5 +842,277 @@ mod tests {
         let _ = settings.update(Message::BindsLoaded(Ok(binds)), &mut shared);
 
         assert!(settings.data.advanced_json.text().contains(",F9"));
+    }
+
+    #[test]
+    fn failed_mode_save_restores_profile_and_editor() {
+        let mut settings = settings_with(profile_with_mode());
+        let old =
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value");
+        let old_editor = settings.data.advanced_json.text();
+        let mut shared = Shared::default();
+
+        begin_mode_edit(&mut settings, &mut shared);
+        let _ = settings.modes_tab.update(
+            super::modes_tab::Message::ModeSave,
+            &mut settings.data,
+            &mut shared,
+        );
+        assert!(shared.busy, "{}", shared.error);
+        assert_eq!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .expect("profile")
+                .mode_switch
+                .modes["tall"]
+                .size
+                .as_deref(),
+            Some("400x800")
+        );
+
+        let _ = settings.update(
+            done("Mode saved.", Err("rejected".to_string())),
+            &mut shared,
+        );
+
+        assert!(!shared.busy);
+        assert!(shared.error.contains("rejected"), "{}", shared.error);
+        assert_eq!(
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value"),
+            old
+        );
+        assert_eq!(settings.data.advanced_json.text(), old_editor);
+        let payload = config_payload(&settings.data.config).expect("payload");
+        assert_eq!(
+            payload["modeSwitch"]["modes"]["tall"]["size"],
+            json!("350x750"),
+            "a later save must not resend the rejected mode"
+        );
+    }
+
+    #[test]
+    fn successful_mode_save_applies_and_clears_pending() {
+        let mut settings = settings_with(profile_with_mode());
+        let mut shared = Shared::default();
+
+        begin_mode_edit(&mut settings, &mut shared);
+        let _ = settings.modes_tab.update(
+            super::modes_tab::Message::ModeSave,
+            &mut settings.data,
+            &mut shared,
+        );
+        let _ = settings.update(done("Mode saved.", Ok(json!(null))), &mut shared);
+
+        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert_eq!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .expect("profile")
+                .mode_switch
+                .modes["tall"]
+                .size
+                .as_deref(),
+            Some("400x800")
+        );
+        assert!(settings.data.pending_save.is_none());
+    }
+
+    fn profile_with_program() -> Profile {
+        Profile {
+            on_start: vec![
+                Command::Simple("kanata & echo $! > \"$STATE_DIR/kanata.pid\"".to_string()),
+                Command::Simple("obs".to_string()),
+            ],
+            on_destroy: vec![Command::Simple(
+                "kill \"$(cat \"$STATE_DIR/kanata.pid\")\" >/dev/null 2>&1 || true".to_string(),
+            )],
+            ..Profile::default()
+        }
+    }
+
+    #[test]
+    fn failed_program_remove_restores_start_and_destroy_lists() {
+        let mut settings = settings_with(profile_with_program());
+        let old =
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value");
+        let mut shared = Shared::default();
+
+        let _ = settings.programs_tab.update(
+            super::programs_tab::Message::ProgramRemove(0),
+            &mut settings.data,
+            &mut shared,
+        );
+        assert!(shared.busy, "{}", shared.error);
+        let edited = settings.data.config.as_ref().expect("profile");
+        assert_eq!(edited.on_start.len(), 1);
+        assert!(edited.on_destroy.is_empty());
+
+        let _ = settings.update(
+            done("Program removed.", Err("rejected".to_string())),
+            &mut shared,
+        );
+
+        assert!(!shared.busy);
+        assert!(shared.error.contains("rejected"), "{}", shared.error);
+        assert_eq!(
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value"),
+            old
+        );
+    }
+
+    #[test]
+    fn successful_program_remove_applies() {
+        let mut settings = settings_with(profile_with_program());
+        let mut shared = Shared::default();
+
+        let _ = settings.programs_tab.update(
+            super::programs_tab::Message::ProgramRemove(0),
+            &mut settings.data,
+            &mut shared,
+        );
+        let _ = settings.update(done("Program removed.", Ok(json!(null))), &mut shared);
+
+        assert!(shared.error.is_empty(), "{}", shared.error);
+        let profile = settings.data.config.as_ref().expect("profile");
+        assert_eq!(profile.on_start.len(), 1);
+        assert_eq!(profile.on_start[0].exec(), "obs");
+        assert!(profile.on_destroy.is_empty());
+        assert!(settings.data.pending_save.is_none());
+    }
+
+    #[test]
+    fn failed_world_cleanup_save_restores_on_destroy() {
+        let mut settings = settings_with(Profile {
+            on_destroy: vec![Command::Simple(
+                "$HYPRMCSR delete-old-worlds \"Old .*\" 50".to_string(),
+            )],
+            ..Profile::default()
+        });
+        settings
+            .system_tab
+            .sync_world_cleanup(&settings.data.config);
+        let old_editor = settings.data.advanced_json.text();
+        let mut shared = Shared::default();
+
+        let _ = settings.system_tab.update(
+            super::system_tab::Message::WorldRegex("Random Speedrun .*".to_string()),
+            &mut settings.data,
+            &mut shared,
+        );
+        let _ = settings.system_tab.update(
+            super::system_tab::Message::WorldKeep("10".to_string()),
+            &mut settings.data,
+            &mut shared,
+        );
+        let _ = settings.system_tab.update(
+            super::system_tab::Message::WorldCleanupSave,
+            &mut settings.data,
+            &mut shared,
+        );
+        assert!(shared.busy, "{}", shared.error);
+        assert!(
+            settings.data.config.as_ref().expect("profile").on_destroy[0]
+                .exec()
+                .contains("Random Speedrun")
+        );
+
+        let _ = settings.update(
+            done("World cleanup settings saved.", Err("rejected".to_string())),
+            &mut shared,
+        );
+
+        assert!(!shared.busy);
+        assert!(shared.error.contains("rejected"), "{}", shared.error);
+        let restored = settings.data.config.as_ref().expect("profile");
+        assert_eq!(restored.on_destroy.len(), 1);
+        assert_eq!(
+            restored.on_destroy[0].exec(),
+            "$HYPRMCSR delete-old-worlds \"Old .*\" 50"
+        );
+        assert_eq!(settings.data.advanced_json.text(), old_editor);
+    }
+
+    #[test]
+    fn failed_advanced_save_restores_config_and_editor() {
+        let mut settings = settings_with(Profile::default());
+        let old =
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value");
+        let old_editor = settings.data.advanced_json.text();
+        let mut shared = Shared::default();
+
+        let mut next = old.clone();
+        next["downloadRoot"] = json!("/tmp/from-editor");
+        let attempted = serde_json::to_string_pretty(&next).expect("json");
+        settings.data.advanced_json = text_editor::Content::with_text(&attempted);
+
+        let _ = settings.advanced_tab.update(
+            super::advanced_tab::Message::AdvancedSave,
+            &mut settings.data,
+            &mut shared,
+        );
+        assert!(shared.busy, "{}", shared.error);
+        assert_eq!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .expect("profile")
+                .download_root
+                .as_deref(),
+            Some("/tmp/from-editor")
+        );
+
+        let _ = settings.update(
+            done("Profile JSON saved.", Err("rejected".to_string())),
+            &mut shared,
+        );
+
+        assert!(!shared.busy);
+        assert!(shared.error.contains("rejected"), "{}", shared.error);
+        assert_eq!(
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value"),
+            old
+        );
+        assert_eq!(settings.data.advanced_json.text(), old_editor);
+    }
+
+    #[test]
+    fn successful_advanced_save_applies_editor_content() {
+        let mut settings = settings_with(Profile::default());
+        let mut shared = Shared::default();
+
+        let mut next =
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value");
+        next["downloadRoot"] = json!("/tmp/from-editor");
+        let attempted = serde_json::to_string_pretty(&next).expect("json");
+        settings.data.advanced_json = text_editor::Content::with_text(&attempted);
+
+        let _ = settings.advanced_tab.update(
+            super::advanced_tab::Message::AdvancedSave,
+            &mut settings.data,
+            &mut shared,
+        );
+        let _ = settings.update(done("Profile JSON saved.", Ok(json!(null))), &mut shared);
+
+        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert_eq!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .expect("profile")
+                .download_root
+                .as_deref(),
+            Some("/tmp/from-editor")
+        );
+        assert_eq!(
+            settings.data.advanced_json.text().trim_end(),
+            attempted.trim_end()
+        );
+        assert!(settings.data.pending_save.is_none());
     }
 }
