@@ -318,6 +318,45 @@ fn bind_validation_errors_are_invalid_params() {
 }
 
 #[test]
+fn monitor_validation_errors_are_invalid_params_only_for_monitors_set() {
+    let (_dir, paths) = fixture();
+    let (socket, handle) = start_daemon(&paths);
+
+    // The same invalid monitors value: config validation reports it,
+    // monitors.set treats it as an invalid parameter.
+    let validate = send_raw(
+        &socket,
+        r#"{"jsonrpc":"2.0","id":13,"method":"config.validateValue","params":{"value":{"monitors":{"primary":"DP 1"}}}}"#,
+    );
+    assert!(validate.get("error").is_none(), "{validate}");
+    assert_eq!(validate["result"]["valid"], false, "{validate}");
+
+    let bad_name = send_raw(
+        &socket,
+        r#"{"jsonrpc":"2.0","id":14,"method":"monitors.set","params":{"config":{"primary":"DP 1","secondary":"HDMI-A-1"}}}"#,
+    );
+    assert_eq!(bad_name["error"]["code"], -32602);
+    assert_eq!(bad_name["error"]["data"]["kind"], "invalid_params");
+
+    let bad_mode = send_raw(
+        &socket,
+        r#"{"jsonrpc":"2.0","id":15,"method":"monitors.set","params":{"config":{"primaryStartMode":"nope"}}}"#,
+    );
+    assert_eq!(bad_mode["error"]["code"], -32602);
+    assert_eq!(bad_mode["error"]["data"]["kind"], "invalid_params");
+
+    // config.replace validates a whole profile and stays a Config error.
+    let replace = send_raw(
+        &socket,
+        r#"{"jsonrpc":"2.0","id":16,"method":"config.replace","params":{"value":{"monitors":{"primary":"DP 1"}}}}"#,
+    );
+    assert_eq!(replace["error"]["code"], -32002);
+    assert_eq!(replace["error"]["data"]["kind"], "Config");
+
+    stop_daemon(&socket, handle);
+}
+
+#[test]
 fn config_validate_with_unknown_profile_reports_invalid() {
     let (_dir, paths) = fixture();
     let (socket, handle) = start_daemon(&paths);

@@ -66,7 +66,7 @@ inspection of other profiles.
 | `observer.start` / `observer.stop` | `{}` | `{observing}` |
 | `programs.preview` | `{name?, command, rememberPid?}` | `{name, onStart, onDestroy}` (Kanata PID pattern, no write) |
 | `monitors.get` | `{}` | `{config, defaults, enabled, monitors, layouts, saved, error}` (each monitor includes `availableModes`) |
-| `monitors.set` | `{config}` | `{config}` (whole validated `monitors` object or `null`) |
+| `monitors.set` | `{config}` | `{config}` (whole validated `monitors` object or `null`; semantic errors are `-32602`/`invalid_params`) |
 | `monitors.apply` | `{}` | `{enabled, applied, warnings}` (session-start layout) |
 | `monitors.restore` | `{}` | `{enabled, applied, warnings}` (restore layout) |
 | `repositories.add` | `{name, repository}` | `{repositories}` (validated, atomic write) |
@@ -121,8 +121,11 @@ Standard codes: `-32700` parse, `-32600` invalid request, `-32601` method not
 found, `-32602` invalid params, `-32603` internal. Standard errors carry a
 short `data.kind` (`parse_error`, `invalid_request`, `method_not_found`,
 `invalid_params`, `internal_error`). Parameter validation errors such as an
-unknown `binds.set` kind, a missing bind value or an invalid `monitors.set`
-config use `-32602` with `data.kind: "invalid_params"`. Domain codes:
+unknown `binds.set` kind, a missing bind value or a semantically invalid
+`monitors.set` config use `-32602` with `data.kind: "invalid_params"`.
+`config.replace` still validates the whole profile and reports failures as
+`-32002`/`Config`; `config.validate`/`config.validateValue` report problems as
+`{valid: false, errors}` instead of an RPC error. Domain codes:
 
 | code | kind | meaning |
 |---|---|---|
