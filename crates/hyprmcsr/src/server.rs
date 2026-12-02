@@ -9,7 +9,7 @@ use fs2::FileExt;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{broadcast, mpsc, Notify};
+use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 use tracing::{debug, info, warn};
 
 use hyprmcsr_core::config::{self, Profile};
@@ -348,20 +348,27 @@ async fn handle_connection(
     connection_id: u64,
 ) -> std::io::Result<()> {
     let (read_half, write_half) = stream.into_split();
-    let (tx, rx) = mpsc::unbounded_channel::<String>();
+    let (tx, rx) = mpsc::unbounded_channel::<(String, Option<oneshot::Sender<()>>)>();
     let write_tx = tx.clone();
 
     let writer = tokio::spawn(async move {
         let mut writer = write_half;
         let mut rx = rx;
-        while let Some(line) = rx.recv().await {
-            if writer.write_all(line.as_bytes()).await.is_err() {
+        while let Some((line, ack)) = rx.recv().await {
+            let written = async {
+                writer.write_all(line.as_bytes()).await?;
+                if !line.ends_with('\n') {
+                    writer.write_all(b"\n").await?;
+                }
+                writer.flush().await
+            }
+            .await;
+            if let Some(ack) = ack {
+                let _ = ack.send(());
+            }
+            if written.is_err() {
                 break;
             }
-            if !line.ends_with('\n') && writer.write_all(b"\n").await.is_err() {
-                break;
-            }
-            let _ = writer.flush().await;
         }
     });
 
@@ -376,7 +383,7 @@ async fn handle_connection(
                         "method": value["method"],
                         "params": value["params"],
                     });
-                    if event_tx.send(notification.to_string()).is_err() {
+                    if event_tx.send((notification.to_string(), None)).is_err() {
                         break;
                     }
                 }
@@ -409,6 +416,7 @@ async fn handle_connection(
                 match parse_request(value) {
                     Err(err) => error_response(id, err),
                     Ok(request) => {
+                        let is_stop = matches!(&request, Request::DaemonStop {});
                         let shared_for_task = shared.clone();
                         let result = tokio::task::spawn_blocking(move || {
                             dispatch(&shared_for_task, connection_id, request)
@@ -417,15 +425,34 @@ async fn handle_connection(
                         .unwrap_or_else(|err| {
                             Err(RpcError::internal(format!("task failed: {err}")))
                         });
-                        match result {
+                        let response = match result {
                             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                             Err(err) => error_response(id, err),
+                        };
+                        // A stop reply must reach the client before the runtime
+                        // is dropped, otherwise `daemon stop` sees an EOF.
+                        let (ack, ack_rx) = if is_stop {
+                            let (ack, rx) = oneshot::channel();
+                            (Some(ack), Some(rx))
+                        } else {
+                            (None, None)
+                        };
+                        if write_tx.send((response.to_string(), ack)).is_err() {
+                            if is_stop {
+                                shared.shutdown.notify_one();
+                            }
+                            break;
                         }
+                        if let Some(ack_rx) = ack_rx {
+                            let _ = ack_rx.await;
+                            shared.shutdown.notify_one();
+                        }
+                        continue;
                     }
                 }
             }
         };
-        if write_tx.send(response.to_string()).is_err() {
+        if write_tx.send((response.to_string(), None)).is_err() {
             break;
         }
     }
@@ -526,10 +553,7 @@ fn dispatch(
             "lease": lock(&shared.lease).is_some(),
             "protocol": version::PROTOCOL,
         })),
-        Request::DaemonStop {} => {
-            shared.shutdown.notify_waiters();
-            Ok(json!({ "stopping": true }))
-        }
+        Request::DaemonStop {} => Ok(json!({ "stopping": true })),
         Request::Status {} => {
             let session = shared.session_info();
             let engine = lock(&shared.engine);
