@@ -24,24 +24,33 @@ packaged alone.
 
 ## Automated release
 
-Releases are tag-driven: the git tag is the version source. The `justfile`
-holds the short recipes:
+Releases are tag-driven: the git tag is the only version source. Cargo keeps
+the placeholder version `0.0.0`; `just release` never edits it. Binaries embed
+`git describe --tags --dirty` (falling back to `CARGO_PKG_VERSION`), so a
+tagged build reports the tag and an edited worktree adds `-dirty`. The
+`justfile` holds the short recipes:
 
 ```bash
 just check            # fmt --check, clippy -D warnings, cargo test
 just build            # release build of CLI, daemon and GUI
 just package          # ./packaging/package.sh (.deb and AppImage)
-just release 0.2.0    # clean tree + checks + annotated tag v0.2.0 + push
+just changelog 0.3.0  # regenerate CHANGELOG.md for the upcoming tag
+just release 0.3.0    # clean tree + current changelog + checks + tag
+just verify-version   # rebuild after touching a source file and check -dirty
 ```
 
-`just release` refuses a dirty worktree and an existing tag, runs `just check`,
-then creates the annotated tag and pushes it. Pushing the tag starts
-`.github/workflows/release.yml`, which builds the packages and attaches them to
-a GitHub release. Release notes are generated with `git-cliff` from the
-Conventional Commits between tags (`cliff.toml`).
+`just release` refuses a dirty worktree and an existing tag. It runs
+`just check`, regenerates `CHANGELOG.md` with `git-cliff --tag vX.Y.Z` and
+aborts if the file changed, so the generated changelog belongs to the same
+commit as the tag; commit it and rerun. It then creates the annotated tag and
+pushes it. Pushing the tag starts `.github/workflows/release.yml`, which builds
+the packages and attaches them to a GitHub release. Both `CHANGELOG.md` and the
+release notes are generated with `git-cliff` from the Conventional Commits
+between tags (`cliff.toml`); there are no hand-written entries.
 
-`just changelog` regenerates `CHANGELOG.md` from the tags with `git-cliff`
-(requires `git-cliff` to be installed). `scripts/release.sh` has been removed.
+`just changelog` (without a version) regenerates `CHANGELOG.md` from the
+existing tags. Both recipes require `git-cliff` to be installed.
+`scripts/release.sh` has been removed.
 
 ## Release checklist (manual)
 
@@ -57,7 +66,8 @@ Conventional Commits between tags (`cliff.toml`).
 - [ ] Verify that profile switching/editing is disabled while a session runs.
 - [ ] Verify the floating-window option keeps the windows out of the tiling
       layout.
-- [ ] Run `just changelog` (or rely on the generated release notes).
+- [ ] Run `just changelog X.Y.Z`, review and commit the regenerated
+      `CHANGELOG.md`, then `just release X.Y.Z`.
 
 ## Notes
 
