@@ -1,148 +1,419 @@
-//! hyprmcsr-viewer: obs-vkcapture compatible viewer. Accepts the game's DMA-BUFs over the vkcapture socket,
-//! imports them via EGL and shows a centred crop with nearest-neighbour zoom (e.g. Boat Eye 32x2).
-use std::ffi::{c_void, CString};
+//! hyprmcsr-viewer: low-latency mode viewer. Captures the centred region of the
+//! monitor the game window lives on via wlr-screencopy (shm, damage-driven) and
+//! shows it with nearest-neighbour zoom (e.g. Boat Eye 32x2) on another monitor.
+//! It does not touch the obs-vkcapture socket, so OBS can record alongside it.
+use std::ffi::CString;
 use std::num::NonZeroU32;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixListener};
-use std::time::Instant;
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use glutin::config::ConfigTemplateBuilder;
 use glutin::context::{
     ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, Version,
 };
-use glutin::display::{AsRawDisplay, GetGlDisplay, GlDisplay, RawDisplay};
+use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
 use glutin_winit::DisplayBuilder;
-use nix::sys::socket::{recvmsg, send, ControlMessageOwned, MsgFlags};
+use memmap2::MmapMut;
 use raw_window_handle::HasWindowHandle;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Fullscreen, Window, WindowId};
+use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
+use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1;
+use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
+/// A captured frame, shared with the GL thread. The map stays valid until the
+/// capture thread reuses the buffer, which happens only after this frame was
+/// acknowledged.
 struct Frame {
-    fds: Vec<OwnedFd>,
+    map: Arc<MmapMut>,
     w: i32,
     h: i32,
-    fourcc: u32,
-    strides: [i32; 4],
-    offsets: [i32; 4],
-    modifier: u64,
-    flip: bool,
 }
 
-// ---------- vkcapture-Server ----------
-fn server(proxy: EventLoopProxy<Frame>, uuid: [u8; 16]) {
-    let addr = SocketAddr::from_abstract_name(b"/com/obsproject/vkcapture").unwrap();
-    let listener = match UnixListener::bind_addr(&addr) {
-        Ok(l) => l,
-        Err(err) => {
-            eprintln!(
-                "cannot bind @/com/obsproject/vkcapture ({err}); is OBS or another viewer running?"
-            );
-            std::process::exit(1);
+// ---------- capture thread ----------
+
+struct Buffer {
+    wl: wl_buffer::WlBuffer,
+    pool: wl_shm_pool::WlShmPool,
+    map: Arc<MmapMut>,
+    w: i32,
+    h: i32,
+    format: wl_shm::Format,
+}
+
+#[derive(Clone, Copy)]
+struct PendingBuffer {
+    format: wl_shm::Format,
+    width: i32,
+    height: i32,
+    stride: i32,
+}
+
+#[derive(Clone)]
+struct OutputState {
+    proxy: wl_output::WlOutput,
+    name: Option<String>,
+    size: Option<(i32, i32)>,
+    scale: i32,
+}
+
+struct CaptureState {
+    shm: Option<wl_shm::WlShm>,
+    manager: Option<ZwlrScreencopyManagerV1>,
+    outputs: Vec<OutputState>,
+    pending: Option<PendingBuffer>,
+    buffer_done: bool,
+    ready: bool,
+    failed: bool,
+}
+
+impl CaptureState {
+    fn new() -> Self {
+        Self {
+            shm: None,
+            manager: None,
+            outputs: Vec::new(),
+            pending: None,
+            buffer_done: false,
+            ready: false,
+            failed: false,
         }
-    };
-    eprintln!("lausche auf @/com/obsproject/vkcapture");
-    for conn in listener.incoming() {
-        let Ok(conn) = conn else { continue };
-        let fd = conn.as_raw_fd();
-        let mut hdr = [0u8; 128];
-        let Ok(n) = nix::unistd::read(&conn, &mut hdr) else {
-            continue;
+    }
+
+    fn output_by_name(&self, name: &str) -> Option<&OutputState> {
+        self.outputs.iter().find(|o| o.name.as_deref() == Some(name))
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for CaptureState {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _data: &(),
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let wl_registry::Event::Global { name, interface, version } = event else {
+            return;
         };
-        if n < 49 {
-            continue;
-        }
-        let exe = String::from_utf8_lossy(hdr[1..49].split(|b| *b == 0).next().unwrap());
-        eprintln!("client: {exe}");
-        let mut ctrl = [0u8; 32];
-        ctrl[0] = 1; // capturing
-        ctrl[4..20].copy_from_slice(&uuid);
-        if send(fd, &ctrl, MsgFlags::empty()).is_err() {
-            continue;
-        }
-        loop {
-            let mut buf = [0u8; 128];
-            let mut iov = [std::io::IoSliceMut::new(&mut buf)];
-            let mut cmsg = nix::cmsg_space!([RawFd; 4]);
-            let Ok(msg) = recvmsg::<()>(fd, &mut iov, Some(&mut cmsg), MsgFlags::empty()) else {
-                break;
-            };
-            let nbytes = msg.bytes;
-            if nbytes == 0 {
-                eprintln!("client weg");
-                break;
+        match &interface[..] {
+            "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+            "wl_output" if version >= 4 => {
+                let out = registry.bind::<wl_output::WlOutput, _, _>(name, 4, qh, ());
+                state.outputs.push(OutputState {
+                    proxy: out,
+                    name: None,
+                    size: None,
+                    scale: 1,
+                });
             }
-            let mut fds = vec![];
-            for c in msg.cmsgs().unwrap() {
-                if let ControlMessageOwned::ScmRights(v) = c {
-                    fds.extend(v.into_iter().map(|f| unsafe { OwnedFd::from_raw_fd(f) }));
-                }
+            "zwlr_screencopy_manager_v1" => {
+                state.manager = Some(registry.bind(name, version.min(3), qh, ()));
             }
-            if buf[0] != 11 || nbytes != 128 {
-                continue;
-            }
-            let i32at = |o: usize| i32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
-            let f = Frame {
-                fds,
-                w: i32at(2),
-                h: i32at(6),
-                fourcc: i32at(10) as u32,
-                strides: [i32at(14), i32at(18), i32at(22), i32at(26)],
-                offsets: [i32at(30), i32at(34), i32at(38), i32at(42)],
-                modifier: u64::from_le_bytes(buf[46..54].try_into().unwrap()),
-                flip: buf[58] != 0,
-            };
-            eprintln!(
-                "texture {}x{} fourcc={:#x} mod={:#x} fds={} flip={}",
-                f.w,
-                f.h,
-                f.fourcc,
-                f.modifier,
-                f.fds.len(),
-                f.flip
-            );
-            if proxy.send_event(f).is_err() {
-                return;
-            }
+            _ => {}
         }
     }
 }
 
-// ---------- EGL-Import ----------
-type CreateImage = unsafe extern "C" fn(
-    *const c_void,
-    *const c_void,
-    u32,
-    *const c_void,
-    *const i32,
-) -> *const c_void;
-type DestroyImage = unsafe extern "C" fn(*const c_void, *const c_void) -> u32;
-type TargetTex = unsafe extern "C" fn(u32, *const c_void);
+delegate_noop!(CaptureState: ignore wl_shm::WlShm);
+delegate_noop!(CaptureState: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(CaptureState: ignore wl_buffer::WlBuffer);
+delegate_noop!(CaptureState: ignore ZwlrScreencopyManagerV1);
+
+impl Dispatch<wl_output::WlOutput, ()> for CaptureState {
+    fn event(
+        state: &mut Self,
+        output: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let entry = match state.outputs.iter_mut().find(|o| o.proxy == *output) {
+            Some(e) => e,
+            None => return,
+        };
+        match event {
+            wl_output::Event::Name { name } => entry.name = Some(name),
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => entry.size = Some((width, height)),
+            wl_output::Event::Scale { factor } => entry.scale = factor,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, ()> for CaptureState {
+    fn event(
+        state: &mut Self,
+        _proxy: &zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1,
+        event: zwlr_screencopy_frame_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_screencopy_frame_v1::Event::Buffer { format, width, height, stride } => {
+                let format = match format {
+                    WEnum::Value(f) => f,
+                    WEnum::Unknown(raw) => {
+                        eprintln!("unsupported shm format {raw:#x}");
+                        state.failed = true;
+                        return;
+                    }
+                };
+                state.pending = Some(PendingBuffer {
+                    format,
+                    width: width as i32,
+                    height: height as i32,
+                    stride: stride as i32,
+                });
+            }
+            zwlr_screencopy_frame_v1::Event::BufferDone => state.buffer_done = true,
+            zwlr_screencopy_frame_v1::Event::Ready { .. } => state.ready = true,
+            zwlr_screencopy_frame_v1::Event::Failed => state.failed = true,
+            zwlr_screencopy_frame_v1::Event::Damage { .. } => {}
+            _ => {}
+        }
+    }
+}
+
+fn memfd(name: &str) -> std::io::Result<std::fs::File> {
+    let c = CString::new(name).unwrap();
+    let fd = unsafe { libc::memfd_create(c.as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+fn make_buffer(
+    shm: &wl_shm::WlShm,
+    p: PendingBuffer,
+    qh: &QueueHandle<CaptureState>,
+) -> std::io::Result<Buffer> {
+    // Hyprland sends tightly packed rows (minStride); anything else would need
+    // UNPACK_ROW handling that GLES2 does not provide.
+    assert_eq!(p.stride, p.width * 4, "unexpected capture stride");
+    let size = (p.stride * p.height) as usize;
+    let file = memfd("hyprmcsr-viewer")?;
+    file.set_len(size as u64)?;
+    let map = Arc::new(unsafe { MmapMut::map_mut(&file)? });
+    let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
+    let wl = pool.create_buffer(0, p.width, p.height, p.stride, p.format, qh, ());
+    Ok(Buffer {
+        wl,
+        pool,
+        map,
+        w: p.width,
+        h: p.height,
+        format: p.format,
+    })
+}
+
+/// Capture loop: wait for the crop size from the GL thread, then repeatedly
+/// capture the centred region of the output. The first capture of every region
+/// uses plain `copy` (always yields a frame); steady state uses
+/// `copy_with_damage`, so frames arrive only when the content changes.
+fn capture(
+    proxy: EventLoopProxy<Frame>,
+    output_name: String,
+    crop_rx: Receiver<(u32, u32)>,
+    ack_rx: Receiver<()>,
+) {
+    let conn = match Connection::connect_to_env() {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("cannot connect to Wayland: {err}");
+            std::process::exit(1);
+        }
+    };
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = CaptureState::new();
+    conn.display().get_registry(&qh, ());
+    // Roundtrip 1: globals are discovered and bound by the registry handler.
+    // Roundtrip 2: wl_output names and current modes are delivered.
+    if queue.roundtrip(&mut state).is_err() || queue.roundtrip(&mut state).is_err() {
+        eprintln!("Wayland roundtrip failed while enumerating outputs");
+        std::process::exit(1);
+    }
+    let shm = match state.shm.clone() {
+        Some(s) => s,
+        None => {
+            eprintln!("wl_shm not available");
+            std::process::exit(1);
+        }
+    };
+    let manager = match state.manager.clone() {
+        Some(m) => m,
+        None => {
+            eprintln!("zwlr_screencopy_manager_v1 not available (compositor support missing?)");
+            std::process::exit(1);
+        }
+    };
+    let Some(output) = state.output_by_name(&output_name).cloned() else {
+        let names: Vec<_> = state
+            .outputs
+            .iter()
+            .filter_map(|o| o.name.clone())
+            .collect();
+        eprintln!("capture output {output_name:?} not found; available: {names:?}");
+        std::process::exit(1);
+    };
+    if output.scale != 1 {
+        eprintln!(
+            "warning: capture output {} has scale {}; the capture region assumes scale 1",
+            output_name, output.scale
+        );
+    }
+    eprintln!("capturing {output_name:?} (damage-driven, cursor excluded)");
+
+    let mut buffer: Option<Buffer> = None;
+    let mut crop: Option<(u32, u32)> = None;
+    let mut first_of_region = true;
+    loop {
+        while let Ok(c) = crop_rx.try_recv() {
+            if Some(c) != crop {
+                crop = Some(c);
+                first_of_region = true;
+            }
+        }
+        let crop = match crop {
+            Some(c) => c,
+            None => match crop_rx.recv() {
+                Ok(c) => {
+                    crop = Some(c);
+                    first_of_region = true;
+                    continue;
+                }
+                Err(_) => return,
+            },
+        };
+
+        let Some((ow, oh)) = output.size else {
+            eprintln!("capture output {output_name:?} has no current mode");
+            std::process::exit(1);
+        };
+        let cw = crop.0.min(ow.max(1) as u32);
+        let ch = crop.1.min(oh.max(1) as u32);
+        let rx = (ow - cw as i32) / 2;
+        let ry = (oh - ch as i32) / 2;
+
+        state.pending = None;
+        state.buffer_done = false;
+        state.ready = false;
+        state.failed = false;
+        let frame = manager.capture_output_region(
+            0, // overlay_cursor: exclude the pointer
+            &output.proxy,
+            rx,
+            ry,
+            cw as i32,
+            ch as i32,
+            &qh,
+            (),
+        );
+        while !(state.pending.is_some() && state.buffer_done) && !state.failed {
+            if queue.blocking_dispatch(&mut state).is_err() {
+                eprintln!("Wayland dispatch failed");
+                return;
+            }
+        }
+        if state.failed {
+            eprintln!("capture frame failed while negotiating buffer");
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let pending = state.pending.take().unwrap();
+        if !matches!(
+            pending.format,
+            wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888
+        ) {
+            eprintln!("unsupported capture format {:?}", pending.format);
+            std::process::exit(1);
+        }
+        let fresh = buffer
+            .as_ref()
+            .is_none_or(|b| (b.w, b.h, b.format) != (pending.width, pending.height, pending.format));
+        if fresh {
+            if let Some(old) = buffer.take() {
+                old.wl.destroy();
+                old.pool.destroy();
+            }
+            buffer = match make_buffer(&shm, pending, &qh) {
+                Ok(b) => Some(b),
+                Err(err) => {
+                    eprintln!("cannot create capture buffer: {err}");
+                    std::process::exit(1);
+                }
+            };
+            first_of_region = true;
+        }
+        let buffer = buffer.as_ref().unwrap();
+
+        if first_of_region || manager.version() < 3 {
+            frame.copy(&buffer.wl);
+        } else {
+            frame.copy_with_damage(&buffer.wl);
+        }
+        while !state.ready && !state.failed {
+            if queue.blocking_dispatch(&mut state).is_err() {
+                eprintln!("Wayland dispatch failed");
+                return;
+            }
+        }
+        frame.destroy();
+        if state.failed {
+            eprintln!("capture frame failed (copy); retrying");
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        first_of_region = false;
+
+        let f = Frame {
+            map: buffer.map.clone(),
+            w: buffer.w,
+            h: buffer.h,
+        };
+        if proxy.send_event(f).is_err() {
+            return;
+        }
+        // Release the buffer only after the GL thread is done reading it.
+        if ack_rx.recv().is_err() {
+            return;
+        }
+    }
+}
+
+// ---------- GL ----------
 
 struct Gfx {
     ctx: PossiblyCurrentContext,
     surf: Surface<WindowSurface>,
-    egl_dpy: *const c_void,
-    create_image: CreateImage,
-    destroy_image: DestroyImage,
-    target_tex: TargetTex,
     prog: u32,
     tex: u32,
-    image: *const c_void,
     tex_size: (i32, i32),
-    flip: bool,
-    u: [i32; 4],
     ov_prog: u32,
     ov_tex: u32,
 }
 
 const VS: &str =
     "attribute vec2 p; varying vec2 uv; void main(){ uv=p*0.5+0.5; gl_Position=vec4(p,0.,1.); }";
-const FS: &str = "precision highp float; varying vec2 uv; uniform sampler2D t; uniform vec2 centre; uniform vec2 crop; uniform vec2 tsz; uniform float flip;
-void main(){ float vy = mix(1.0-uv.y, uv.y, flip); vec2 px = centre + (vec2(uv.x, vy)-0.5)*crop; gl_FragColor = vec4(texture2D(t, px/tsz).rgb, 1.0); }";
+// The capture is already the crop, so the fragment shader only flips the texture
+// (row 0 is the top of the screen) and swaps R/B (XRGB8888 bytes are B,G,R,x).
+const FS: &str = "precision highp float; varying vec2 uv; uniform sampler2D t; void main(){ vec2 v = vec2(uv.x, 1.0-uv.y); gl_FragColor = vec4(texture2D(t, v).bgr, 1.0); }";
 
 const OFS: &str = "precision mediump float; varying vec2 uv; uniform sampler2D o; void main(){ gl_FragColor = texture2D(o, vec2(uv.x, 1.0-uv.y)); }";
 
@@ -212,76 +483,58 @@ fn compile(kind: u32, src: &str) -> u32 {
 }
 
 impl Gfx {
-    fn import(&mut self, f: &Frame) {
-        let mut a: Vec<i32> = vec![0x3057, f.w, 0x3056, f.h, 0x3271, f.fourcc as i32];
-        let planes = [
-            (0x3272, 0x3273, 0x3274, 0x3443, 0x3444),
-            (0x3275, 0x3276, 0x3277, 0x3445, 0x3446),
-            (0x3278, 0x3279, 0x327A, 0x3447, 0x3448),
-            (0x3440, 0x3441, 0x3442, 0x3449, 0x344A),
-        ];
-        for (i, p) in planes.iter().enumerate().take(f.fds.len().min(4)) {
-            a.extend([
-                p.0,
-                f.fds[i].as_raw_fd(),
-                p.1,
-                f.offsets[i],
-                p.2,
-                f.strides[i],
-                p.3,
-                f.modifier as u32 as i32,
-                p.4,
-                (f.modifier >> 32) as u32 as i32,
-            ]);
-        }
-        a.push(0x3038);
+    fn upload(&mut self, f: &Frame) {
         unsafe {
-            let img = (self.create_image)(
-                self.egl_dpy,
-                std::ptr::null(),
-                0x3270,
-                std::ptr::null(),
-                a.as_ptr(),
-            );
-            if img.is_null() {
-                eprintln!("eglCreateImage fehlgeschlagen");
-                return;
-            }
-            if !self.image.is_null() {
-                (self.destroy_image)(self.egl_dpy, self.image);
-            }
-            self.image = img;
             if self.tex == 0 {
                 gl::GenTextures(1, &mut self.tex);
+                gl::BindTexture(gl::TEXTURE_2D, self.tex);
+                for (k, v) in [
+                    (gl::TEXTURE_MIN_FILTER, gl::NEAREST),
+                    (gl::TEXTURE_MAG_FILTER, gl::NEAREST),
+                    (gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE),
+                    (gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE),
+                ] {
+                    gl::TexParameteri(gl::TEXTURE_2D, k, v as i32);
+                }
             }
             gl::BindTexture(gl::TEXTURE_2D, self.tex);
-            (self.target_tex)(gl::TEXTURE_2D, img);
-            for (k, v) in [
-                (gl::TEXTURE_MIN_FILTER, gl::NEAREST),
-                (gl::TEXTURE_MAG_FILTER, gl::NEAREST),
-                (gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE),
-                (gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE),
-            ] {
-                gl::TexParameteri(gl::TEXTURE_2D, k, v as i32);
+            gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+            if self.tex_size != (f.w, f.h) {
+                gl::TexImage2D(
+                    gl::TEXTURE_2D,
+                    0,
+                    gl::RGBA as i32,
+                    f.w,
+                    f.h,
+                    0,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    f.map.as_ptr() as *const _,
+                );
+            } else {
+                gl::TexSubImage2D(
+                    gl::TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    f.w,
+                    f.h,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    f.map.as_ptr() as *const _,
+                );
             }
         }
         self.tex_size = (f.w, f.h);
-        self.flip = f.flip;
-        eprintln!("importiert");
     }
 
-    fn draw(&self, win: (u32, u32), zoom: (f32, f32)) {
+    fn draw(&self, win: (u32, u32)) {
         unsafe {
             gl::Viewport(0, 0, win.0 as i32, win.1 as i32);
             gl::ClearColor(0., 0., 0., 1.);
             gl::Clear(gl::COLOR_BUFFER_BIT);
             if self.tex != 0 {
-                let (tw, th) = (self.tex_size.0 as f32, self.tex_size.1 as f32);
                 gl::UseProgram(self.prog);
-                gl::Uniform2f(self.u[0], (tw / 2.0).floor(), (th / 2.0).floor());
-                gl::Uniform2f(self.u[1], win.0 as f32 / zoom.0, win.1 as f32 / zoom.1);
-                gl::Uniform2f(self.u[2], tw, th);
-                gl::Uniform1f(self.u[3], if self.flip { 1.0 } else { 0.0 });
                 gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
             }
         }
@@ -306,11 +559,22 @@ struct App {
     gfx: Option<Gfx>,
     monitor: Option<String>,
     overlay: Option<String>,
-    min_frame: std::time::Duration,
-    zoom: (f32, f32),
+    zoom: (f64, f64),
+    min_frame: Option<Duration>,
+    crop_tx: Sender<(u32, u32)>,
+    ack_tx: Sender<()>,
     last: Instant,
     frames: u32,
     t_frame: Instant,
+    needs_draw: bool,
+}
+
+impl App {
+    fn send_crop(&self, w: u32, h: u32) {
+        let cw = ((w as f64 / self.zoom.0).floor().max(1.0)) as u32;
+        let ch = ((h as f64 / self.zoom.1).floor().max(1.0)) as u32;
+        let _ = self.crop_tx.send((cw, ch));
+    }
 }
 
 impl ApplicationHandler<Frame> for App {
@@ -319,7 +583,7 @@ impl ApplicationHandler<Frame> for App {
             return;
         }
         let mut attrs = Window::default_attributes()
-            .with_title("vkviewer")
+            .with_title("hyprmcsr-viewer")
             .with_inner_size(winit::dpi::PhysicalSize::new(960, 540));
         if let Some(sel) = &self.monitor {
             let m = match sel.parse::<usize>() {
@@ -345,10 +609,6 @@ impl ApplicationHandler<Frame> for App {
         let window = window.unwrap();
         let raw = window.window_handle().unwrap().as_raw();
         let dpy = config.display();
-        let egl_dpy = match dpy.raw_display() {
-            RawDisplay::Egl(p) => p,
-            _ => panic!("kein EGL"),
-        };
         let ctx = unsafe {
             dpy.create_context(
                 &config,
@@ -373,7 +633,6 @@ impl ApplicationHandler<Frame> for App {
         let ctx = ctx.make_current(&surf).unwrap();
         let _ = surf.set_swap_interval(&ctx, SwapInterval::DontWait);
         gl::load_with(|s| dpy.get_proc_address(&CString::new(s).unwrap()) as *const _);
-        let proc = |n: &str| dpy.get_proc_address(&CString::new(n).unwrap());
         let prog = unsafe {
             let p = link(FS);
             let quad: [f32; 8] = [-1., -1., 1., -1., -1., 1., 1., 1.];
@@ -392,39 +651,38 @@ impl ApplicationHandler<Frame> for App {
         };
         let ov_prog = link(OFS);
         let ov_tex = self.overlay.as_deref().and_then(load_overlay).unwrap_or(0);
-        let loc =
-            |n: &str| unsafe { gl::GetUniformLocation(prog, CString::new(n).unwrap().as_ptr()) };
-        unsafe {
-            self.gfx = Some(Gfx {
-                egl_dpy,
-                create_image: std::mem::transmute::<*const c_void, CreateImage>(proc(
-                    "eglCreateImageKHR",
-                )),
-                destroy_image: std::mem::transmute::<*const c_void, DestroyImage>(proc(
-                    "eglDestroyImageKHR",
-                )),
-                target_tex: std::mem::transmute::<*const c_void, TargetTex>(proc(
-                    "glEGLImageTargetTexture2DOES",
-                )),
-                u: [loc("centre"), loc("crop"), loc("tsz"), loc("flip")],
-                ctx,
-                surf,
-                prog,
-                ov_prog,
-                ov_tex,
-                tex: 0,
-                image: std::ptr::null(),
-                tex_size: (0, 0),
-                flip: false,
-            });
-        }
+        self.gfx = Some(Gfx {
+            ctx,
+            surf,
+            prog,
+            ov_prog,
+            ov_tex,
+            tex: 0,
+            tex_size: (0, 0),
+        });
+        self.send_crop(sz.width, sz.height);
         window.request_redraw();
         self.window = Some(window);
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, f: Frame) {
-        if let Some(g) = self.gfx.as_mut() {
-            g.import(&f);
+    fn user_event(&mut self, _el: &ActiveEventLoop, f: Frame) {
+        let capped = self
+            .min_frame
+            .is_some_and(|d| self.t_frame.elapsed() < d);
+        if !capped {
+            if let Some(g) = self.gfx.as_mut() {
+                g.upload(&f);
+                self.needs_draw = true;
+            }
+        }
+        drop(f);
+        // Release the capture buffer now that the GL thread is done reading it.
+        let _ = self.ack_tx.send(());
+        if self.needs_draw {
+            self.t_frame = Instant::now();
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
         }
     }
 
@@ -445,14 +703,16 @@ impl ApplicationHandler<Frame> for App {
                         NonZeroU32::new(s.height.max(1)).unwrap(),
                     );
                 }
+                self.send_crop(s.width, s.height);
             }
             WindowEvent::RedrawRequested => {
+                if !self.needs_draw {
+                    return;
+                }
+                self.needs_draw = false;
                 let w = self.window.as_ref().unwrap();
                 let s = w.inner_size();
-                self.gfx
-                    .as_ref()
-                    .unwrap()
-                    .draw((s.width, s.height), self.zoom);
+                self.gfx.as_ref().unwrap().draw((s.width, s.height));
                 self.frames += 1;
                 if self.last.elapsed().as_secs() >= 2 {
                     eprintln!(
@@ -462,12 +722,6 @@ impl ApplicationHandler<Frame> for App {
                     self.frames = 0;
                     self.last = Instant::now();
                 }
-                let spent = self.t_frame.elapsed();
-                if spent < self.min_frame {
-                    std::thread::sleep(self.min_frame - spent);
-                }
-                self.t_frame = Instant::now();
-                w.request_redraw();
             }
             _ => {}
         }
@@ -475,23 +729,33 @@ impl ApplicationHandler<Frame> for App {
 }
 
 fn main() {
-    // Usage: hyprmcsr-viewer [--monitor NAME|INDEX] [--zoom ZX ZY] [--uuid hex32]
+    // Usage: hyprmcsr-viewer --capture NAME [--monitor NAME|INDEX] [--zoom ZX ZY]
+    //                      [--overlay PATH] [--fps N]
     let args: Vec<String> = std::env::args().collect();
+    let (crop_tx, crop_rx) = std::sync::mpsc::channel();
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
     let mut app = App {
         window: None,
         gfx: None,
         monitor: None,
         overlay: None,
-        min_frame: std::time::Duration::from_micros(1_000_000 / 288),
-        zoom: (32.0, 2.0),
+        zoom: (1.0, 1.0),
+        min_frame: None,
+        crop_tx,
+        ack_tx,
         last: Instant::now(),
         frames: 0,
         t_frame: Instant::now(),
+        needs_draw: false,
     };
-    let mut uuid = [0u8; 16];
+    let mut capture_output: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--capture" => {
+                capture_output = Some(args[i + 1].clone());
+                i += 1
+            }
             "--monitor" => {
                 app.monitor = Some(args[i + 1].clone());
                 i += 1
@@ -505,24 +769,21 @@ fn main() {
                 i += 1
             }
             "--fps" => {
-                app.min_frame = std::time::Duration::from_micros(
-                    1_000_000 / args[i + 1].parse::<u64>().unwrap(),
-                );
-                i += 1
-            }
-            "--uuid" => {
-                for k in 0..16 {
-                    uuid[k] = u8::from_str_radix(&args[i + 1][k * 2..k * 2 + 2], 16).unwrap();
-                }
+                let fps: u32 = args[i + 1].parse().unwrap();
+                app.min_frame = Some(Duration::from_micros(1_000_000 / fps.max(1) as u64));
                 i += 1
             }
             _ => {}
         }
         i += 1;
     }
+    let Some(capture_output) = capture_output else {
+        eprintln!("usage: hyprmcsr-viewer --capture OUTPUT [--monitor OUTPUT] [--zoom X Y] [--overlay PATH] [--fps N]");
+        std::process::exit(1);
+    };
     let el = EventLoop::<Frame>::with_user_event().build().unwrap();
-    el.set_control_flow(ControlFlow::Poll);
+    el.set_control_flow(ControlFlow::Wait);
     let proxy = el.create_proxy();
-    std::thread::spawn(move || server(proxy, uuid));
+    std::thread::spawn(move || capture(proxy, capture_output, crop_rx, ack_rx));
     el.run_app(&mut app).unwrap();
 }

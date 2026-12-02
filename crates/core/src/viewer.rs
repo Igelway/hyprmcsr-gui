@@ -27,8 +27,9 @@ pub fn resolved<'a>(profile: &'a Profile, mode: &str) -> Option<&'a ViewerConfig
         .or(profile.mode_switch.default.viewer.as_ref())
 }
 
-/// Command-line arguments for `hyprmcsr-viewer`.
-pub fn args(config: &ViewerConfig, env: &Env) -> Vec<String> {
+/// Command-line arguments for `hyprmcsr-viewer`. `capture_monitor` is the
+/// fallback for `viewer.capture` (the monitor the game window is centred on).
+pub fn args(config: &ViewerConfig, capture_monitor: Option<&str>, env: &Env) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(monitor) = &config.monitor {
         args.extend(["--monitor".to_string(), monitor.trim().to_string()]);
@@ -41,6 +42,15 @@ pub fn args(config: &ViewerConfig, env: &Env) -> Vec<String> {
             "--overlay".to_string(),
             expand_tilde(overlay, env).display().to_string(),
         ]);
+    }
+    let capture = config
+        .capture
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .or(capture_monitor);
+    if let Some(capture) = capture {
+        args.extend(["--capture".to_string(), capture.to_string()]);
     }
     if let Some(fps) = config.fps {
         args.extend(["--fps".to_string(), fps.to_string()]);
@@ -78,16 +88,24 @@ pub fn stop(store: &StateStore) -> Result<()> {
     store.remove(PID_FILE)
 }
 
-/// Replaces any running viewer with a new one. A viewer that cannot start is
-/// logged, never an error: the mode switch itself must not fail because of it.
-pub fn start(config: &ViewerConfig, store: &StateStore, env_base: &ChildEnv, env: &Env) {
+/// Replaces any running viewer with a new one. `capture_monitor` is the fallback
+/// for `viewer.capture` (the monitor the game window is centred on). A viewer
+/// that cannot start is logged, never an error: the mode switch itself must not
+/// fail because of it.
+pub fn start(
+    config: &ViewerConfig,
+    capture_monitor: Option<&str>,
+    store: &StateStore,
+    env_base: &ChildEnv,
+    env: &Env,
+) {
     if let Err(err) = stop(store) {
         warn!(%err, "could not stop previous viewer");
     }
     let log = store.path(LOG_FILE);
     match spawn_detached(
         &binary().display().to_string(),
-        &args(config, env),
+        &args(config, capture_monitor, env),
         env_base,
         None,
         Some(&log as &Path),
@@ -124,12 +142,13 @@ mod tests {
     fn args_expand_overlay_and_zoom() {
         let cfg = ViewerConfig {
             monitor: Some("DP-2".into()),
+            capture: Some("DP-9".into()),
             zoom: Some([32.0, 2.0]),
             overlay: Some("~/o.png".into()),
             fps: Some(144),
         };
         assert_eq!(
-            args(&cfg, &env()),
+            args(&cfg, Some("DP-4"), &env()),
             [
                 "--monitor",
                 "DP-2",
@@ -138,11 +157,30 @@ mod tests {
                 "2",
                 "--overlay",
                 "/home/u/o.png",
+                "--capture",
+                "DP-9",
                 "--fps",
                 "144"
             ]
         );
-        assert!(args(&ViewerConfig::default(), &env()).is_empty());
+        assert!(args(&ViewerConfig::default(), None, &env()).is_empty());
+        // The monitor of the game window is the capture fallback.
+        assert_eq!(
+            args(&ViewerConfig::default(), Some("DP-9"), &env()),
+            ["--capture", "DP-9"]
+        );
+        // An explicit capture wins over the fallback.
+        assert_eq!(
+            args(
+                &ViewerConfig {
+                    capture: Some("DP-2".into()),
+                    ..Default::default()
+                },
+                Some("DP-9"),
+                &env()
+            ),
+            ["--capture", "DP-2"]
+        );
     }
 
     #[test]

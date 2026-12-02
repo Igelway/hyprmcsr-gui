@@ -206,7 +206,23 @@ fn switch_impl(
     let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
     log_failures("onEnter", &results);
     if let Some(config) = viewer::resolved(profile, &next) {
-        viewer::start(config, store, &hook_env, &Env::from_process());
+        // The capture source is the monitor the game window is centred on;
+        // `viewer.capture` overrides it.
+        let capture_monitor = match client.monitor.as_deref() {
+            Some(monitor_id) => hypr
+                .monitor_by_id_or_name(monitor_id)
+                .ok()
+                .flatten()
+                .map(|m| m.name),
+            None => None,
+        };
+        viewer::start(
+            config,
+            capture_monitor.as_deref(),
+            store,
+            &hook_env,
+            &Env::from_process(),
+        );
     }
 
     info!(previous, next, width, height, exact, "mode applied");

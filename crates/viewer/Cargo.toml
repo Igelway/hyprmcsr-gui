@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "obs-vkcapture compatible low-latency viewer for hyprmcsr mode viewers"
+description = "Low-latency monitor-capture viewer for hyprmcsr mode viewers"
 
 [[bin]]
 name = "hyprmcsr-viewer"
@@ -14,7 +14,10 @@ path = "src/main.rs"
 gl = "0.14"
 glutin = "0.32"
 glutin-winit = "0.5"
-nix = { version = "0.32", features = ["socket", "uio", "fs"] }
+libc = "0.2"
+memmap2 = "0.9"
 png = "0.18"
 raw-window-handle = "0.6"
 winit = "0.30"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

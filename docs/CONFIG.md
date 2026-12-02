@@ -178,19 +178,22 @@ is tied to a mode name: Boat Eye is just a mode with `zoom: [32, 2]`.
 ```jsonc
 "viewer": {
   "monitor": "DP-2",                   // output name or index; omitted = normal window
+  "capture": "DP-9",                   // output to capture; default = the game window's monitor
   "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
   "overlay": "~/mcsr/measuring_overlay.png", // PNG over the whole viewer, optional
-  "fps": 288                           // frame cap, default 288
+  "fps": 144                           // optional frame cap; default is uncapped, damage-driven
 }
 ```
 
-The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) is an
-obs-vkcapture server: the game must run under `obs-gamecapture`
-(`minecraft.prismLauncher.autoReplaceWrapperCommand.innerCommand`). It shows a
-centred crop of `outputSize / zoom` with nearest-neighbour scaling. It binds the
-abstract socket `@/com/obsproject/vkcapture`, so it cannot run while OBS' own
-vkcapture source is active. Startup failures are logged to
-`$STATE_DIR/viewer.log` and never fail the mode switch.
+The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) captures the centre
+of the game window's monitor with `wlr-screencopy` (no portal, no picker) and
+shows that region magnified with nearest-neighbour scaling. The capture region
+is `viewerOutput / zoom`, centred on the capture monitor: the game window must be
+centred there, which `modeSwitch` does for non-fullscreen sizes, and the capture
+monitor must run at scale 1. The pointer is not captured. Because the viewer
+does not touch the obs-vkcapture socket, OBS can record via vkcapture at the
+same time. Startup failures are logged to `$STATE_DIR/viewer.log` and never fail
+the mode switch.
 
 ### Deprecated-field semantics
 

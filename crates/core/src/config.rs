@@ -414,10 +414,10 @@ pub struct ModeConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// A low-latency view of the game window (via the obs-vkcapture protocol),
+/// A low-latency view of the game (monitor capture via wlr-screencopy),
 /// started when a mode is entered and stopped when it is left. It centres a
-/// crop of the window, magnifies it with nearest-neighbour scaling and shows
-/// an optional overlay image. Nothing here is specific to one mode.
+/// crop of the capture monitor, magnifies it with nearest-neighbour scaling
+/// and shows an optional overlay image. Nothing here is specific to one mode.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewerConfig {
@@ -425,6 +425,10 @@ pub struct ViewerConfig {
     /// Without it the viewer opens as a normal window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
+    /// Output to capture (e.g. `DP-9`), the monitor the game window is centred
+    /// on. Default: the monitor of the game window at mode switch time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
     /// Horizontal and vertical magnification, default `[1, 1]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<[f64; 2]>,
@@ -1204,6 +1208,15 @@ fn validate_viewer(mode: &str, viewer: &ViewerConfig) -> Result<()> {
     {
         return Err(Error::Config(format!(
             "modeSwitch.modes.{mode}.viewer.monitor must not be empty"
+        )));
+    }
+    if viewer
+        .capture
+        .as_deref()
+        .is_some_and(|c| c.trim().is_empty())
+    {
+        return Err(Error::Config(format!(
+            "modeSwitch.modes.{mode}.viewer.capture must not be empty"
         )));
     }
     Ok(())
