@@ -172,6 +172,7 @@ impl Tab {
                             profile.on_destroy.push(command);
                         }
                     }
+                    data.begin_save();
                     data.config = Some(profile);
                     data.sync_advanced();
                     self.program_form = ProgramForm {
@@ -191,6 +192,7 @@ impl Tab {
                     &mut profile.on_destroy,
                     index,
                 );
+                data.begin_save();
                 data.config = Some(profile);
                 data.sync_advanced();
                 settings::save_config(shared, &data.config, "Program removed.", Reload::Config)
@@ -211,6 +213,7 @@ impl Tab {
                         .on_start
                         .push(Command::Simple(format!("$HYPRMCSR run-jar {name}")));
                 }
+                data.begin_save();
                 data.config = Some(profile);
                 data.sync_advanced();
                 let label = if enabled {

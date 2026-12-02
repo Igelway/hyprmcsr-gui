@@ -170,7 +170,7 @@ impl Tab {
                 if !size.is_empty() && size != "fullscreen" && !settings::valid_size(&size) {
                     return shared.fail("Invalid size. Use WxH (e.g. 350x750) or fullscreen.");
                 }
-                let Some(profile) = data.config.as_mut() else {
+                let Some(profile) = data.config.as_ref() else {
                     return shared.fail("Profile is not loaded yet.");
                 };
                 let original = self.mode_form.original.clone();
@@ -181,6 +181,8 @@ impl Tab {
                 if !editing_same && profile.mode_switch.modes.contains_key(&name) {
                     return shared.fail(format!("A mode named “{name}” already exists."));
                 }
+                data.begin_save();
+                let profile = data.config.as_mut().expect("profile checked above");
                 let mut mode = match original.as_deref() {
                     Some(original) if original != name.as_str() => {
                         profile.binds.mode_switch.remove(original);
@@ -215,9 +217,11 @@ impl Tab {
             }
             Message::ConfirmDeleteMode(name) => {
                 data.confirm = None;
-                let Some(profile) = data.config.as_mut() else {
+                if data.config.is_none() {
                     return Task::none();
-                };
+                }
+                data.begin_save();
+                let profile = data.config.as_mut().expect("profile checked above");
                 profile.mode_switch.modes.remove(&name);
                 profile.binds.mode_switch.remove(&name);
                 data.sync_advanced();

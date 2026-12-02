@@ -102,6 +102,7 @@ impl Tab {
             Message::AdvancedSave => {
                 match serde_json::from_str::<Profile>(&data.advanced_json.text()) {
                     Ok(profile) => {
+                        data.begin_save();
                         data.config = Some(profile);
                         settings::save_config(
                             shared,
