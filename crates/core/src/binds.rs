@@ -222,7 +222,7 @@ pub fn refresh_installed(
     })
 }
 
-fn refresh(
+pub(crate) fn refresh(
     engine: &Engine,
     session_running: bool,
     installed_binds: &mut Vec<String>,

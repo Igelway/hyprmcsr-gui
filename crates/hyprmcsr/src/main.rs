@@ -1070,9 +1070,7 @@ fn watch_state(json: bool) -> std::result::Result<i32, Box<dyn std::error::Error
         }
     }
     let mut stream = std::os::unix::net::UnixStream::connect(paths.socket_path())?;
-    let mut request = serde_json::to_value(Request::StateWatch {})?;
-    request["jsonrpc"] = json!("2.0");
-    request["id"] = json!(1);
+    let request = client::wire_request(&Request::StateWatch {})?;
     stream.write_all(request.to_string().as_bytes())?;
     stream.write_all(b"\n")?;
     stream.flush()?;

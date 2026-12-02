@@ -34,7 +34,7 @@ pub enum ClientError {
     Start(String),
 }
 
-fn wire_request(request: &Request) -> std::result::Result<Value, ClientError> {
+pub fn wire_request(request: &Request) -> std::result::Result<Value, ClientError> {
     let mut value = serde_json::to_value(request)?;
     let Some(object) = value.as_object_mut() else {
         return Err(ClientError::Protocol(
@@ -47,6 +47,23 @@ fn wire_request(request: &Request) -> std::result::Result<Value, ClientError> {
         object.insert("params".to_string(), json!({}));
     }
     Ok(value)
+}
+
+fn rpc_error(method: &str, error: &Value) -> ClientError {
+    ClientError::Rpc {
+        method: method.to_string(),
+        code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603) as i32,
+        message: error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown error")
+            .to_string(),
+        kind: error
+            .get("data")
+            .and_then(|data| data.get("kind"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    }
 }
 
 pub fn call(
@@ -81,20 +98,7 @@ pub fn call(
             continue;
         }
         if let Some(error) = response.get("error") {
-            return Err(ClientError::Rpc {
-                method: method.clone(),
-                code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603) as i32,
-                message: error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error")
-                    .to_string(),
-                kind: error
-                    .get("data")
-                    .and_then(|data| data.get("kind"))
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-            });
+            return Err(rpc_error(&method, error));
         }
         return Ok(response.get("result").cloned().unwrap_or(Value::Null));
     }
@@ -148,20 +152,7 @@ pub fn acquire_lease(socket: &Path, timeout: Duration) -> std::result::Result<Le
             continue;
         }
         if let Some(error) = response.get("error") {
-            return Err(ClientError::Rpc {
-                method: "session.lease".to_string(),
-                code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603) as i32,
-                message: error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error")
-                    .to_string(),
-                kind: error
-                    .get("data")
-                    .and_then(|data| data.get("kind"))
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-            });
+            return Err(rpc_error("session.lease", error));
         }
         break;
     }
