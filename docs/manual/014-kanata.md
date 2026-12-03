@@ -17,7 +17,11 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 
 - Edit the visible low-risk starter remaps or add your own physical key → key
   rows. **Load full guide example** adds the letter/arrow remaps from the
-  manual example for review; remaps are active whenever Kanata runs.
+  manual example to the remap layer.
+- The generated config always contains a **default layer** (active at startup)
+  and a **remap layer**. The toggle key (default `f8`, always present and
+  editable) switches between them, so remaps only apply while the remap layer
+  is on.
 - **Validate config** runs `kanata --check` and keeps the exact error inline.
 - **Apply to this profile** writes the config and adds the start/stop pair. The
   process is tracked as `$STATE_DIR/hyprmcsr-kanata.pid`.
@@ -27,9 +31,9 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
   commands; your other commands stay.
 
 The generated config enables `process-unmapped-keys yes`, so keys outside the
-remap list keep working. Applying refuses if `onStart` already starts `kanata`;
-remove that manual entry first. Import of an existing KDL file is not part of
-this screen.
+remap list keep working. The toggle key must differ from every trigger key.
+Applying refuses if `onStart` already starts `kanata`; remove that manual entry
+first. Import of an existing KDL file is not part of this screen.
 
 Kanata needs access to `/dev/input` and `/dev/uinput`. Add your user to the
 `input` and `uinput` groups, install the uinput udev rule

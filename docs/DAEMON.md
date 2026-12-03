@@ -66,10 +66,10 @@ inspection of other profiles.
 | `observer.start` / `observer.stop` | `{}` | `{observing}` |
 | `programs.preview` | `{name?, command, rememberPid?}` | `{name, onStart, onDestroy}` (Kanata PID pattern, no write) |
 | `kanata.status` | `{}` | `{available, configPath, managed, applied, config?, remaps, warnings, installHint, permissionHint}` |
-| `kanata.validate` | `{remaps}` | `{available, valid, output, installHint}` (runs `kanata --check`) |
-| `kanata.apply` | `{remaps}` | `{configPath, onStart, onDestroy}` (validates first, writes `$CONFIG_ROOT/kanata/<profile>.kbd`, manages the PID pair) |
+| `kanata.validate` | `{setup: {toggleKey, remaps}}` | `{available, valid, output, installHint}` (runs `kanata --check`; `setup` renders default + remap layers) |
+| `kanata.apply` | `{setup}` | `{configPath, onStart, onDestroy}` (validates first, writes `$CONFIG_ROOT/kanata/<profile>.kbd`, manages the PID pair) |
 | `kanata.disable` | `{}` | `{removed, configRemoved}` (removes only managed commands and a marked config file) |
-| `kanata.export` | `{path, remaps}` | `{path}` (refuses to overwrite an existing file) |
+| `kanata.export` | `{path, setup}` | `{path}` (refuses to overwrite an existing file) |
 | `monitors.get` | `{}` | `{config, defaults, enabled, monitors, layouts, saved, error}` (each monitor includes `availableModes`) |
 | `monitors.set` | `{config}` | `{config}` (whole validated `monitors` object or `null`; semantic errors are `-32602`/`invalid_params`) |
 | `monitors.apply` | `{}` | `{enabled, applied, warnings}` (session-start layout) |
@@ -194,7 +194,8 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      through `config.replace` (`modeSwitch.modes`, `binds.modeSwitch`).
    - The binds-toggle hotkey uses `binds.set` / `binds.remove`.
 4. **Input tab**
-   - Guided Kanata remaps. `kanata.status` loads the managed config and current
+   - Guided Kanata remaps with a default layer, a remap layer and an editable
+     toggle key. `kanata.status` loads the managed setup and current
      availability; `kanata.validate` runs `kanata --check` and shows the exact
      output inline; `kanata.apply` validates, writes the per-profile config and
      adds only its managed `onStart`/`onDestroy` pair; `kanata.disable` removes

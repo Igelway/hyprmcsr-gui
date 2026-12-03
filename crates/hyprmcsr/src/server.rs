@@ -873,10 +873,10 @@ fn dispatch(
                 engine.profile(),
             ))?)
         }
-        Request::KanataValidate { remaps } => Ok(serde_json::to_value(kanata::check(&remaps))?),
-        Request::KanataApply { remaps } => {
+        Request::KanataValidate { setup } => Ok(serde_json::to_value(kanata::check(&setup))?),
+        Request::KanataApply { setup } => {
             let mut engine = lock(&shared.engine);
-            let report = kanata::apply(&mut engine, session_running, &remaps)?;
+            let report = kanata::apply(&mut engine, session_running, &setup)?;
             Ok(serde_json::to_value(report)?)
         }
         Request::KanataDisable {} => {
@@ -884,9 +884,9 @@ fn dispatch(
             let report = kanata::disable(&mut engine, session_running)?;
             Ok(serde_json::to_value(report)?)
         }
-        Request::KanataExport { path, remaps } => {
+        Request::KanataExport { path, setup } => {
             let engine = lock(&shared.engine);
-            let report = kanata::export(&engine.paths, &remaps, &path)?;
+            let report = kanata::export(&engine.paths, &setup, &path)?;
             Ok(serde_json::to_value(report)?)
         }
         Request::RepositoriesAdd { name, repository } => Ok(serde_json::to_value(

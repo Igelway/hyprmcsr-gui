@@ -67,7 +67,10 @@ kill "$(cat "$STATE_DIR/hyprmcsr-kanata.pid")" >/dev/null 2>&1 || true
 
 Disabling removes exactly that file (when it has the marker) and those
 commands; other commands and files are left alone. The generated KDL enables
-`process-unmapped-keys yes` and maps the visible remap list.
+`process-unmapped-keys yes` and contains a default layer (active at startup)
+plus a remap layer. The configured toggle key (default `f8`) switches between
+them, so the visible remap list only applies while the remap layer is on. The
+toggle key is always part of the config and must differ from every trigger key.
 
 ### App metadata (not profile JSON)
 

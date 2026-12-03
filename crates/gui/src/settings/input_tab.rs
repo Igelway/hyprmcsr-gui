@@ -6,7 +6,7 @@ use crate::client::{self, CallError};
 use crate::settings::{Data, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
-use hyprmcsr_core::kanata::{self, Remap};
+use hyprmcsr_core::kanata::{self, DEFAULT_TOGGLE_KEY, Remap, Setup};
 use hyprmcsr_core::protocol::{
     KanataApplyReport, KanataCheckReport, KanataDisableReport, KanataExportReport,
     KanataStatusReport, Request,
@@ -25,6 +25,7 @@ pub struct RemapRow {
 
 pub struct Tab {
     pub status: Option<KanataStatusReport>,
+    pub toggle_key: String,
     pub remaps: Vec<RemapRow>,
     pub check: Option<KanataCheckReport>,
     pub export_path: String,
@@ -38,6 +39,7 @@ impl Default for Tab {
     fn default() -> Self {
         Self {
             status: None,
+            toggle_key: DEFAULT_TOGGLE_KEY.to_string(),
             remaps: starter_rows(),
             check: None,
             export_path: String::new(),
@@ -86,6 +88,7 @@ fn rows<const N: usize>(entries: [(&str, &str, &str); N]) -> Vec<RemapRow> {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    ToggleKey(String),
     PhysicalKey(usize, String),
     TargetKey(usize, String),
     AddRemap,
@@ -115,7 +118,8 @@ impl Message {
     pub fn requires_unlocked(&self) -> bool {
         matches!(
             self,
-            Message::PhysicalKey(..)
+            Message::ToggleKey(_)
+                | Message::PhysicalKey(..)
                 | Message::TargetKey(..)
                 | Message::AddRemap
                 | Message::RemoveRemap(_)
@@ -155,14 +159,18 @@ impl Tab {
         *self = Self::default();
     }
 
-    fn remaps(&self) -> Vec<Remap> {
-        self.remaps
-            .iter()
-            .map(|row| Remap {
-                source: row.source.trim().to_string(),
-                target: row.target.trim().to_string(),
-            })
-            .collect()
+    fn setup(&self) -> Setup {
+        Setup {
+            toggle_key: self.toggle_key.trim().to_string(),
+            remaps: self
+                .remaps
+                .iter()
+                .map(|row| Remap {
+                    source: row.source.trim().to_string(),
+                    target: row.target.trim().to_string(),
+                })
+                .collect(),
+        }
     }
 
     fn edited(&mut self) {
@@ -179,6 +187,11 @@ impl Tab {
         shared: &mut Shared,
     ) -> Task<app::Message> {
         match message {
+            Message::ToggleKey(value) => {
+                self.toggle_key = value;
+                self.edited();
+                Task::none()
+            }
             Message::PhysicalKey(index, value) => {
                 if let Some(row) = self.remaps.get_mut(index) {
                     row.source = value;
@@ -217,11 +230,6 @@ impl Tab {
             Message::LoadGuideExample => {
                 self.remaps = guide_rows();
                 self.edited();
-                self.message = Some(
-                    "The full guide example remaps letter and arrow keys; they apply whenever \
-                     Kanata runs. Review or edit them before applying."
-                        .to_string(),
-                );
                 Task::none()
             }
             Message::ClearRemaps => {
@@ -230,8 +238,8 @@ impl Tab {
                 Task::none()
             }
             Message::Validate => {
-                let remaps = self.remaps();
-                if let Err(err) = kanata::validate_remaps(&remaps) {
+                let setup = self.setup();
+                if let Err(err) = kanata::validate_setup(&setup) {
                     self.check = None;
                     self.message = Some(err.to_string());
                     return Task::none();
@@ -240,13 +248,13 @@ impl Tab {
                 shared.busy = true;
                 app::rpc_task(
                     Some(shared.profile.clone()),
-                    Request::KanataValidate { remaps },
+                    Request::KanataValidate { setup },
                     |result| settings_message(Message::CheckLoaded(result)),
                 )
             }
             Message::Apply => {
-                let remaps = self.remaps();
-                if let Err(err) = kanata::validate_remaps(&remaps) {
+                let setup = self.setup();
+                if let Err(err) = kanata::validate_setup(&setup) {
                     self.check = None;
                     self.message = Some(err.to_string());
                     return Task::none();
@@ -255,7 +263,7 @@ impl Tab {
                 shared.busy = true;
                 app::rpc_task(
                     Some(shared.profile.clone()),
-                    Request::KanataApply { remaps },
+                    Request::KanataApply { setup },
                     |result| settings_message(Message::Applied(result)),
                 )
             }
@@ -283,7 +291,7 @@ impl Tab {
                 Task::none()
             }
             Message::Export => {
-                let remaps = self.remaps();
+                let setup = self.setup();
                 let path = if self.export_path.trim().is_empty() {
                     format!("~/hyprmcsr-{}.kbd", shared.profile)
                 } else {
@@ -295,7 +303,7 @@ impl Tab {
                     Some(shared.profile.clone()),
                     Request::KanataExport {
                         path: path.clone(),
-                        remaps,
+                        setup,
                     },
                     |result| settings_message(Message::Exported(result)),
                 )
@@ -312,8 +320,12 @@ impl Tab {
                     Ok(status) => {
                         shared.resolve(crate::notice::Origin::Settings, "input.status");
                         if !self.initialized {
-                            if !status.remaps.is_empty() {
+                            if !status.setup.toggle_key.is_empty() {
+                                self.toggle_key = status.setup.toggle_key.clone();
+                            }
+                            if !status.setup.remaps.is_empty() {
                                 self.remaps = status
+                                    .setup
                                     .remaps
                                     .iter()
                                     .enumerate()
@@ -570,11 +582,26 @@ impl Tab {
             column![
                 text("Remap list").size(17),
                 t_muted(
-                    "The starter list is low-risk. Load full guide example adds the letter/arrow \
-                     remaps. Edit the physical key and the key it sends; every default stays \
-                     visible and editable.",
+                    "The default layer is active at startup. Press the toggle key to switch to \
+                     the remap layer and back; remaps apply only while the remap layer is on. \
+                     The starter list is low-risk, and every default stays visible and editable.",
                 )
                 .size(12),
+                row![
+                    column![
+                        t_muted("Toggle key (always present)"),
+                        text_input("e.g. f8", &self.toggle_key).on_input(Message::ToggleKey),
+                    ]
+                    .spacing(4)
+                    .width(Length::Fixed(220.0)),
+                    t_muted(
+                        "This key is always part of the generated config and must differ from \
+                         every trigger key.",
+                    )
+                    .size(11),
+                ]
+                .spacing(12)
+                .align_y(Alignment::End),
                 rows,
                 row![
                     button(text("Add remap"))
@@ -596,16 +623,15 @@ impl Tab {
                 .spacing(8),
                 t_muted(
                     "Use Kanata key names such as caps, ret, spc, lsft, f3, up, left, S-1 or C-c. \
-                     Remaps are active whenever Kanata runs, so avoid remapping keys you need \
-                     for normal typing unless that is intended. See the Kanata guide for the full list.",
+                     See the Kanata guide for the full list.",
                 )
                 .size(11),
             ]
             .spacing(12),
         );
 
-        let remaps = self.remaps();
-        let preview = kanata::render(&remaps);
+        let setup = self.setup();
+        let preview = kanata::render(&setup);
         let mut preview_card = column![text("Generated config preview").size(17)].spacing(10);
         match preview {
             Ok(config) => {
@@ -716,12 +742,13 @@ mod tests {
     use super::{Message, Tab};
     use crate::app::Shared;
     use crate::settings::Data;
+    use hyprmcsr_core::kanata::Setup;
     use hyprmcsr_core::protocol::KanataStatusReport;
 
-    fn status_with(remaps: Vec<hyprmcsr_core::kanata::Remap>) -> KanataStatusReport {
+    fn status_with(setup: Setup) -> KanataStatusReport {
         KanataStatusReport {
             available: true,
-            remaps,
+            setup,
             ..KanataStatusReport::default()
         }
     }
@@ -734,14 +761,18 @@ mod tests {
         let _ = tab.update(
             Message::StatusLoaded {
                 profile: shared.profile.clone(),
-                result: Ok(status_with(vec![hyprmcsr_core::kanata::Remap {
-                    source: "caps".to_string(),
-                    target: "esc".to_string(),
-                }])),
+                result: Ok(status_with(Setup {
+                    toggle_key: "f8".to_string(),
+                    remaps: vec![hyprmcsr_core::kanata::Remap {
+                        source: "caps".to_string(),
+                        target: "esc".to_string(),
+                    }],
+                })),
             },
             &mut data,
             &mut shared,
         );
+        assert_eq!(tab.toggle_key, "f8");
         assert_eq!(tab.remaps.len(), 1);
         assert_eq!(tab.remaps[0].source, "caps");
         assert_eq!(tab.remaps[0].target, "esc");

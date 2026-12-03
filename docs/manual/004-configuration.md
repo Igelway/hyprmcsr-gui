@@ -162,9 +162,10 @@ that can prompt. See the "Commands and sudo" section in
 
 The GUI **Input** tab writes one Kanata config per profile to
 `$CONFIG_ROOT/kanata/<profile>.kbd` and adds its own start/stop commands to
-`onStart`/`onDestroy`. There is no new profile key. Applying validates the
-generated config with `kanata --check` first; disabling removes only the
-managed file and commands. See [Kanata](./014-kanata.md) and
+`onStart`/`onDestroy`. The generated config has a default layer and a remap
+layer joined by an always-present toggle key. There is no new profile key.
+Applying validates the generated config with `kanata --check` first; disabling
+removes only the managed file and commands. See [Kanata](./014-kanata.md) and
 [../CONFIG.md](../CONFIG.md).
 
 ### Launcher backend: PrismLauncher or MCSR Launcher

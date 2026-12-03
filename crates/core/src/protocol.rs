@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::audio::AudioStatus;
 use crate::config::{Monitors, Profile};
 use crate::deps::DependencyReport;
-use crate::kanata::Remap;
+use crate::kanata::Setup;
 use crate::monitors::Layouts;
 use crate::programs::ProgramPlan;
 pub use crate::version::VersionInfo;
@@ -165,13 +165,13 @@ pub enum Request {
     #[serde(rename = "kanata.status")]
     KanataStatus {},
     #[serde(rename = "kanata.validate")]
-    KanataValidate { remaps: Vec<Remap> },
+    KanataValidate { setup: Setup },
     #[serde(rename = "kanata.apply")]
-    KanataApply { remaps: Vec<Remap> },
+    KanataApply { setup: Setup },
     #[serde(rename = "kanata.disable")]
     KanataDisable {},
     #[serde(rename = "kanata.export")]
-    KanataExport { path: String, remaps: Vec<Remap> },
+    KanataExport { path: String, setup: Setup },
     #[serde(rename = "repositories.add")]
     RepositoriesAdd { name: String, repository: String },
     #[serde(rename = "repositories.update")]
@@ -800,14 +800,20 @@ mod tests {
     fn kanata_apply_types_its_remap_list() {
         let request: Request = serde_json::from_value(serde_json::json!({
             "method": "kanata.apply",
-            "params": { "remaps": [{ "source": "caps", "target": "ret" }] }
+            "params": {
+                "setup": {
+                    "toggleKey": "f8",
+                    "remaps": [{ "source": "caps", "target": "ret" }]
+                }
+            }
         }))
         .expect("kanata.apply request");
         match request {
-            Request::KanataApply { remaps } => {
-                assert_eq!(remaps.len(), 1);
-                assert_eq!(remaps[0].source, "caps");
-                assert_eq!(remaps[0].target, "ret");
+            Request::KanataApply { setup } => {
+                assert_eq!(setup.toggle_key, "f8");
+                assert_eq!(setup.remaps.len(), 1);
+                assert_eq!(setup.remaps[0].source, "caps");
+                assert_eq!(setup.remaps[0].target, "ret");
             }
             other => panic!("unexpected request: {other:?}"),
         }
