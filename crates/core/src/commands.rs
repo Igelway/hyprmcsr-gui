@@ -230,10 +230,11 @@ pub fn run_shell(
                 .output()
                 .map_err(|err| Error::Command(format!("cannot run {script:?}: {err}")))?;
             if !output.status.success() {
+                let stderr_text = String::from_utf8_lossy(&output.stderr);
                 warn!(
                     script,
                     status = output.status.code(),
-                    stderr = %String::from_utf8_lossy(&output.stderr).trim(),
+                    stderr = %stderr_text.trim(),
                     "command failed"
                 );
             }

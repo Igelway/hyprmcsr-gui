@@ -338,7 +338,10 @@ async fn handle_connection(
     let writer = tokio::spawn(async move {
         let mut writer = write_half;
         let mut rx = rx;
-        while let Some((line, ack)) = rx.recv().await {
+        loop {
+            let Some((line, ack)) = rx.recv().await else {
+                break;
+            };
             let written = async {
                 writer.write_all(line.as_bytes()).await?;
                 if !line.ends_with('\n') {
