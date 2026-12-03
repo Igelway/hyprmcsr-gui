@@ -24,8 +24,8 @@ use hyprmcsr_core::protocol::{
 };
 use hyprmcsr_core::state::StateStore;
 use hyprmcsr_core::{
-    Error, Result, audio, binds, deps, instances, jars, log, modes, monitors, profiles, programs,
-    repositories, session, settings, status, version, worlds, wrapper,
+    Error, Result, audio, binds, deps, instances, jars, kanata, log, modes, monitors, profiles,
+    programs, repositories, session, settings, status, version, worlds, wrapper,
 };
 
 #[derive(Clone)]
@@ -864,6 +864,29 @@ fn dispatch(
             let name = name.unwrap_or_default();
             let remember_pid = remember_pid.unwrap_or(false);
             let report: ProgramsPreviewReport = programs::preview(&name, &command, remember_pid)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::KanataStatus {} => {
+            let engine = lock(&shared.engine);
+            Ok(serde_json::to_value(kanata::status(
+                &engine.paths,
+                engine.profile(),
+            ))?)
+        }
+        Request::KanataValidate { remaps } => Ok(serde_json::to_value(kanata::check(&remaps))?),
+        Request::KanataApply { remaps } => {
+            let mut engine = lock(&shared.engine);
+            let report = kanata::apply(&mut engine, session_running, &remaps)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::KanataDisable {} => {
+            let mut engine = lock(&shared.engine);
+            let report = kanata::disable(&mut engine, session_running)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::KanataExport { path, remaps } => {
+            let engine = lock(&shared.engine);
+            let report = kanata::export(&engine.paths, &remaps, &path)?;
             Ok(serde_json::to_value(report)?)
         }
         Request::RepositoriesAdd { name, repository } => Ok(serde_json::to_value(

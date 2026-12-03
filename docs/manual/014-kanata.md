@@ -1,8 +1,5 @@
 # Kanata
 
-> Adapted for the Rust rewrite from the archived Relacibo/hyprmcsr guide (MIT).
-> See [ATTRIBUTION.md](./ATTRIBUTION.md) and the [guide index](./README.md).
-
 Kanata is a user-configured input-remapping program
 ([jtroo/kanata](https://github.com/jtroo/kanata)). It is **not** a bundled
 dependency of hyprmcsr: `hyprmcsr deps` does not list it, and nothing starts it
@@ -11,14 +8,41 @@ unless you add it to the profile.
 hyprmcsr can start and stop Kanata as part of session automation. The common
 pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 
-## Recommended workflow
+## GUI Input tab (recommended)
+
+**Settings → Input** is the guided setup. It writes one config per profile to
+`$CONFIG_ROOT/kanata/<profile>.kbd` and manages only its own `onStart` and
+`onDestroy` entries. It never touches your global
+`~/.config/kanata/kanata.kbd`.
+
+- Edit the visible low-risk starter remaps or add your own physical key → key
+  rows. **Load full guide example** adds the letter/arrow remaps from the
+  manual example for review; remaps are active whenever Kanata runs.
+- **Validate config** runs `kanata --check` and keeps the exact error inline.
+- **Apply to this profile** writes the config and adds the start/stop pair. The
+  process is tracked as `$STATE_DIR/hyprmcsr-kanata.pid`.
+- **Export a copy** saves the preview to a path you choose and refuses to
+  overwrite an existing file.
+- **Disable and remove** deletes only the generated file and its managed
+  commands; your other commands stay.
+
+The generated config enables `process-unmapped-keys yes`, so keys outside the
+remap list keep working. Applying refuses if `onStart` already starts `kanata`;
+remove that manual entry first. Import of an existing KDL file is not part of
+this screen.
+
+Kanata needs access to `/dev/input` and `/dev/uinput`. Add your user to the
+`input` and `uinput` groups, install the uinput udev rule
+(`KERNEL=="uinput", MODE="0660", GROUP="uinput"`), and log in again. The daemon
+has no terminal, so `sudo` only works with a `NOPASSWD` rule.
+
+## Manual profile integration
 
 - Add the Kanata start command to `onStart`.
 - Add the matching stop command to `onDestroy`.
 - Start with `--cfg /path/to/your/config.kbd` when you use a custom config.
 - Kanata itself usually does **not** require root on Linux. Only add an
-  `NOPASSWD` sudoers rule if a command you start actually needs root; the old
-  `requireSudo` profile switch no longer exists.
+  `NOPASSWD` sudoers rule for a command that actually needs root.
 - Track the process with a PID file under `$STATE_DIR` so `onDestroy` stops the
   same process that `onStart` started.
 
@@ -55,10 +79,12 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 ## GUI Programs tab
 
 The **Programs** tab calls `programs.preview` and appends the generated
-`onStart` and optional `onDestroy` pair. A raw program such as Kanata gets the
-same `... & echo $! > "$STATE_DIR/<name>.pid"` start command and the matching
+`onStart` and optional `onDestroy` pair. Use it for a program that is not
+managed by the **Input** tab. A raw program such as Kanata gets the same
+`... & echo $! > "$STATE_DIR/<name>.pid"` start command and the matching
 `kill "$(cat "$STATE_DIR/<name>.pid")"` cleanup. Removing the entry also removes
-its generated PID cleanup.
+its generated PID cleanup. Do not add a second Kanata entry while the **Input**
+tab manages one.
 
 ## Common Kanata commands
 
@@ -76,7 +102,9 @@ pkill -f '^kanata ' || true
 ## Troubleshooting
 
 - If remaps do not apply, make sure Kanata is actually running and the config
-  path is correct.
+  path is correct. Check that your user is in the `input` and `uinput` groups
+  and that the uinput udev rule is installed; log in again after a group change.
+  See the permission note above.
 - If Kanata is not stopped when the session ends, the `onStart` and `onDestroy`
   PID paths differ. Always use `$STATE_DIR/<name>.pid`.
 - If a command needs root, grant passwordless sudo for that exact command (see
@@ -151,11 +179,6 @@ monitoring the event output.
 
 The `@tog_on` / `@tog_off` aliases can be mapped to a key such as `F8` to
 toggle the MCSR layer on and off.
-
-> **Historical / needs updating:** the archived guide references
-> `example.default.profile.json` and a `requireSudo: true` field. The Rust
-> project has no example profile, and `requireSudo` was removed; use the
-> `NOPASSWD` approach when a command truly needs root.
 
 ---
 

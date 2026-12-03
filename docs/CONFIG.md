@@ -42,6 +42,33 @@ single source of truth scoped to the profile whose state files it owns.
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
 
+### Managed Kanata config (GUI Input tab)
+
+The GUI **Input** tab writes one Kanata config per profile:
+
+```
+$CONFIG_ROOT/kanata/<profile>.kbd
+```
+
+The file is managed by hyprmcsr: it starts with the marker comment
+`;; Managed by hyprmcsr (Settings > Input)`. Applying refuses to overwrite an
+existing file without that marker, so a user-owned config is never replaced.
+Export writes a copy to a path you choose and refuses to overwrite an existing
+file.
+
+This feature adds no profile key. Applying refuses an existing `onStart` entry
+that starts `kanata` outside this feature, then replaces only its own managed
+`onStart`/`onDestroy` pair:
+
+```
+kanata --cfg "$CONFIG_ROOT/kanata/<profile>.kbd" & echo $! > "$STATE_DIR/hyprmcsr-kanata.pid"
+kill "$(cat "$STATE_DIR/hyprmcsr-kanata.pid")" >/dev/null 2>&1 || true
+```
+
+Disabling removes exactly that file (when it has the marker) and those
+commands; other commands and files are left alone. The generated KDL enables
+`process-unmapped-keys yes` and maps the visible remap list.
+
 ### App metadata (not profile JSON)
 
 | File | Content |
