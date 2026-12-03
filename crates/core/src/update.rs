@@ -23,7 +23,7 @@ pub fn update(repo_dir: Option<PathBuf>) -> Result<UpdateResult> {
         None => {
             return Err(Error::Command(
                 "cannot locate the hyprmcsr installation; set HYPRMCSR_REPO".to_string(),
-            ))
+            ));
         }
     };
     if repo.join(".git").is_dir() && find_command("git").is_some() {

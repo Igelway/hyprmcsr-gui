@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, horizontal_space, pick_list, row, text, Column};
+use iced::widget::{Column, button, column, container, horizontal_space, pick_list, row, text};
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};

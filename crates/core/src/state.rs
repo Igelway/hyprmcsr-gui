@@ -153,7 +153,7 @@ impl StateStore {
                 return Err(Error::Read {
                     path: self.dir.clone(),
                     source,
-                })
+                });
             }
         };
         for entry in entries {

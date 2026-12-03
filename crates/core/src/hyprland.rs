@@ -415,7 +415,7 @@ pub fn bind_call(mode: IpcMode, key: &str, command: &str, flags: &str) -> Result
                 other => {
                     return Err(Error::Hyprctl(format!(
                         "unsupported bind flags {other:?} for Hyprland Lua IPC"
-                    )))
+                    )));
                 }
             };
             Ok(vec![
@@ -554,7 +554,9 @@ pub fn resize_and_place_call(
                 format!(
                     "(function() {} {} end)()",
                     lua_body_resize(address, width, height),
-                    format!("hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, window = \"address:{address}\" }}))")
+                    format!(
+                        "hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, window = \"address:{address}\" }}))"
+                    )
                 ),
             ]],
         },
@@ -569,7 +571,9 @@ pub fn resize_and_place_call(
                 format!(
                     "(function() {} {} end)()",
                     lua_body_resize(address, width, height),
-                    format!("hl.dispatch(hl.dsp.window.center({{ window = \"address:{address}\" }}))")
+                    format!(
+                        "hl.dispatch(hl.dsp.window.center({{ window = \"address:{address}\" }}))"
+                    )
                 ),
             ]],
         },
@@ -577,7 +581,9 @@ pub fn resize_and_place_call(
 }
 
 fn lua_body_resize(address: &str, width: u32, height: u32) -> String {
-    format!("hl.dispatch(hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"address:{address}\" }}))")
+    format!(
+        "hl.dispatch(hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"address:{address}\" }}))"
+    )
 }
 
 pub fn floating_call(mode: IpcMode, address: &str) -> Vec<String> {

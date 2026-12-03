@@ -2,8 +2,8 @@ use std::time::SystemTime;
 
 use tracing::{info, warn};
 
-use crate::commands::{run_commands, ChildEnv, RunMode};
-use crate::config::{validate_size, Profile};
+use crate::commands::{ChildEnv, RunMode, run_commands};
+use crate::config::{Profile, validate_size};
 use crate::error::{Error, Result};
 use crate::hyprland::{Hyprland, WindowPlacement};
 use crate::state::StateStore;

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{self, validate_monitors, MonitorLayout, Monitors, Profile};
+use crate::config::{self, MonitorLayout, Monitors, Profile, validate_monitors};
 use crate::error::{Error, Result};
 use crate::hyprland::{Hyprland, Monitor};
 use crate::observer::Engine;
@@ -727,10 +727,12 @@ mod tests {
         let report = apply_start_with(&hypr, &store, &disabled).unwrap();
         assert!(!report.enabled);
         assert!(calls.lock().unwrap().is_empty());
-        assert!(apply_start(&hypr, &store, &Profile::default())
-            .unwrap()
-            .applied
-            .is_empty());
+        assert!(
+            apply_start(&hypr, &store, &Profile::default())
+                .unwrap()
+                .applied
+                .is_empty()
+        );
     }
 
     fn explicit_config() -> Monitors {

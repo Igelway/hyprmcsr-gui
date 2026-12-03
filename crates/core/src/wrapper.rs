@@ -8,7 +8,7 @@ use regex::Regex;
 use tracing::{info, warn};
 
 use crate::audio;
-use crate::commands::{self, spawn_detached, ChildEnv, RunMode};
+use crate::commands::{self, ChildEnv, RunMode, spawn_detached};
 use crate::config::{LauncherBackend, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::{Client, Hyprland};

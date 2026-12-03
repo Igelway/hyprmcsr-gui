@@ -8,10 +8,10 @@ use fs2::FileExt;
 use serde::Deserialize;
 use tracing::{info, warn};
 
-use crate::commands::{spawn_detached, ChildEnv};
+use crate::commands::{ChildEnv, spawn_detached};
 use crate::config::{self, Profile, Repositories};
 use crate::error::{Error, Result};
-use crate::paths::{expand_tilde, Paths};
+use crate::paths::{Paths, expand_tilde};
 use crate::protocol::{JarsInfo, JarsRunReport};
 use crate::state::StateStore;
 

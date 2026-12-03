@@ -154,11 +154,11 @@ fn parse_advanced(text: &str) -> Result<(Value, Profile), serde_json::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_advanced, Message, Tab};
+    use super::{Message, Tab, parse_advanced};
     use crate::app::Shared;
     use crate::settings::Data;
     use hyprmcsr_core::protocol::ValidateReport;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     #[test]
     fn typed_validate_report_updates_notice_and_error() {

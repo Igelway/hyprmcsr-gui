@@ -1012,31 +1012,35 @@ impl Tab {
         }))
         .on_press(Message::MonitorAdvancedToggle)
         .style(style::tab_button);
-        let mut advanced_card = column![row![
-            advanced_toggle,
-            horizontal_space(),
-            t_muted("Position, scale, alignment and raw JSON").size(11),
+        let mut advanced_card = column![
+            row![
+                advanced_toggle,
+                horizontal_space(),
+                t_muted("Position, scale, alignment and raw JSON").size(11),
+            ]
+            .align_y(Alignment::Center),
         ]
-        .align_y(Alignment::Center),]
         .spacing(10);
         if self.editor.advanced {
-            let mut advanced_fields = column![row![
-                monitor_field(
-                    "Position",
-                    text_input("2560x0", &primary_position).on_input(|value| {
-                        Message::MonitorSetText {
-                            field: "primaryPosition".to_string(),
-                            value,
-                        }
-                    }),
-                ),
-                monitor_field(
-                    "Scale",
-                    text_input("1.0", &form_scale).on_input(Message::MonitorScaleText),
-                ),
+            let mut advanced_fields = column![
+                row![
+                    monitor_field(
+                        "Position",
+                        text_input("2560x0", &primary_position).on_input(|value| {
+                            Message::MonitorSetText {
+                                field: "primaryPosition".to_string(),
+                                value,
+                            }
+                        }),
+                    ),
+                    monitor_field(
+                        "Scale",
+                        text_input("1.0", &form_scale).on_input(Message::MonitorScaleText),
+                    ),
+                ]
+                .spacing(12)
+                .width(Fill),
             ]
-            .spacing(12)
-            .width(Fill),]
             .spacing(10);
             if !single {
                 advanced_fields = advanced_fields
@@ -1067,9 +1071,11 @@ impl Tab {
                         .padding(8),
                 )
                 .push(
-                    row![button(text("Apply JSON"))
-                        .on_press(Message::MonitorJsonApply)
-                        .style(style::secondary_button)]
+                    row![
+                        button(text("Apply JSON"))
+                            .on_press(Message::MonitorJsonApply)
+                            .style(style::secondary_button)
+                    ]
                     .spacing(8),
                 );
             advanced_card = advanced_card.push(advanced_fields);

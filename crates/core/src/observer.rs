@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
+use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use tracing::{debug, info, warn};
 
 use crate::binds;
@@ -21,8 +21,8 @@ use crate::paths::Paths;
 use crate::session;
 use crate::state::{self, StateSnapshot, StateStore};
 use crate::state_machine::{
-    detect_source, hermes_transition, legacy_transition, read_live, wall_lock_from_env, Action,
-    HermesSnapshot, LiveRead, ObserverMemory, SourceDetection, StateSource,
+    Action, HermesSnapshot, LiveRead, ObserverMemory, SourceDetection, StateSource, detect_source,
+    hermes_transition, legacy_transition, read_live, wall_lock_from_env,
 };
 
 #[derive(Debug, Clone)]
@@ -257,7 +257,7 @@ impl Engine {
                 return Err(Error::Read {
                     path: source.path().to_path_buf(),
                     source: err,
-                })
+                });
             }
         };
 

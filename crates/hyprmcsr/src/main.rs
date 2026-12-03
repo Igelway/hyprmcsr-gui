@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use hyprmcsr_core::client;
 use hyprmcsr_core::config::{self, Profile};
 use hyprmcsr_core::hyprland::Hyprland;
-use hyprmcsr_core::observer::{spawn_observer, Engine};
+use hyprmcsr_core::observer::{Engine, spawn_observer};
 use hyprmcsr_core::paths::{self, Env, Paths};
 use hyprmcsr_core::prism::{self, PrismContext};
 use hyprmcsr_core::protocol::{
@@ -22,7 +22,7 @@ use hyprmcsr_core::protocol::{
     SessionStatusReport, SessionStopReport, StateGetReport, Status, ValidateReport, WrapperReport,
 };
 use hyprmcsr_core::state::StateStore;
-use hyprmcsr_core::{audio, deps, jars, session, version, worlds, Error, Result};
+use hyprmcsr_core::{Error, Result, audio, deps, jars, session, version, worlds};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -308,11 +308,13 @@ fn normalize_args(args: Vec<OsString>) -> Vec<OsString> {
             } else {
                 "HYPRMCSR_PROFILE"
             };
-            std::env::set_var(key, &value);
+            // FIXME: Audit that the environment access only happens in single-threaded code.
+            unsafe { std::env::set_var(key, &value) };
             continue;
         }
         if let Some(value) = text.strip_prefix("--profile=") {
-            std::env::set_var("HYPRMCSR_PROFILE", value);
+            // FIXME: Audit that the environment access only happens in single-threaded code.
+            unsafe { std::env::set_var("HYPRMCSR_PROFILE", value) };
             continue;
         }
         out.push(arg);
@@ -591,21 +593,23 @@ fn cmd_run() -> std::result::Result<i32, Box<dyn std::error::Error>> {
         libc::signal(libc::SIGTERM, stop_handler as *const () as usize);
     }
     if profile.require_sudo() {
-        std::thread::spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(60));
-            if STOP.load(Ordering::SeqCst) {
-                break;
-            }
-            let ok = std::process::Command::new("sudo")
-                .arg("-n")
-                .arg("true")
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false);
-            if !ok {
-                eprintln!("sudo authentication expired; stopping session.");
-                STOP.store(true, Ordering::SeqCst);
-                break;
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+                if STOP.load(Ordering::SeqCst) {
+                    break;
+                }
+                let ok = std::process::Command::new("sudo")
+                    .arg("-n")
+                    .arg("true")
+                    .status()
+                    .map(|status| status.success())
+                    .unwrap_or(false);
+                if !ok {
+                    eprintln!("sudo authentication expired; stopping session.");
+                    STOP.store(true, Ordering::SeqCst);
+                    break;
+                }
             }
         });
     }
@@ -1159,7 +1163,7 @@ fn cmd_toggle_binds(value: Option<&str>) -> std::result::Result<i32, Box<dyn std
         Some("1") => Some(true),
         Some("0") => Some(false),
         Some(other) => {
-            return Err(format!("invalid argument {other:?}; only 0 or 1 are allowed").into())
+            return Err(format!("invalid argument {other:?}; only 0 or 1 are allowed").into());
         }
         None => None,
     };

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::paths::{validate_profile_name, Paths};
+use crate::paths::{Paths, validate_profile_name};
 use crate::protocol::ValidateReport;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -808,7 +808,7 @@ pub fn set_value(paths: &Paths, name: Option<&str>, dotted: &str, value: Value) 
             return Err(Error::Config(format!(
                 "cannot set {last:?} on {}",
                 kind(other)
-            )))
+            )));
         }
     }
     let parsed: Profile = serde_json::from_value(root.clone()).map_err(|source| {

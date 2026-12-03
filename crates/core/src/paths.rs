@@ -203,7 +203,7 @@ fn state_dir_from_config(profile_file: &Path) -> Result<Option<PathBuf>> {
             return Err(Error::Read {
                 path: profile_file.to_path_buf(),
                 source,
-            })
+            });
         }
     };
     let Ok(value) = serde_json::from_str::<Value>(&raw) else {

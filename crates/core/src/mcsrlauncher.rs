@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use tracing::warn;
 
 use crate::config::{self, McsrLauncher, Profile};
 use crate::error::{Error, Result};
-use crate::paths::{expand_tilde, Env, Paths};
+use crate::paths::{Env, Paths, expand_tilde};
 
 /// The folder that contains `launcher/`. MCSR resolves `BASE_PATH` relative to
 /// the process working directory, so this is also the launch cwd.
@@ -546,10 +546,12 @@ mod tests {
         assert_eq!(value["options"]["wrapperCommand"], "original-wrapper");
         assert_eq!(value["options"]["useLauncherWorkarounds"], true);
         assert_eq!(value["options"]["futureOption"], 7);
-        assert!(!base
-            .join("launcher/instances/rsg")
-            .join(WRAPPER_SIDECAR)
-            .exists());
+        assert!(
+            !base
+                .join("launcher/instances/rsg")
+                .join(WRAPPER_SIDECAR)
+                .exists()
+        );
     }
 
     #[test]
