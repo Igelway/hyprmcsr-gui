@@ -2,6 +2,9 @@
 
 User-facing documentation for hyprmcsr.
 
+- [manual/README.md](manual/README.md) — ported user guide (Hyprland setup,
+  installation, CLI, usage, configuration), adapted from the archived
+  Relacibo/hyprmcsr docs.
 - [CONFIG.md](CONFIG.md) — profile/repository schema, state files, deprecated
   fields, defaults and atomic-write rules.
 - [DAEMON.md](DAEMON.md) — typed RPC protocol, daemon methods, events, errors

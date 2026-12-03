@@ -22,8 +22,9 @@ reference.
 - Packaging: `.deb` and AppImage build via `just package`; releases are
   tag-driven.
 
-See [docs/](docs/README.md) for configuration, daemon, migration, packaging and
-Jingle notes.
+See the [ported user guide](docs/manual/README.md) for setup, CLI, usage and
+configuration, and [docs/](docs/README.md) for the daemon, migration, packaging
+and Jingle notes.
 
 ## Architecture
 

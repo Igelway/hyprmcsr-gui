@@ -1,0 +1,197 @@
+# Installation and setup
+
+> Adapted for the Rust rewrite from the archived Relacibo/hyprmcsr guide (MIT).
+> See [ATTRIBUTION.md](./ATTRIBUTION.md) and the [guide index](./README.md).
+
+This page explains how to install the Rust build of hyprmcsr and create the
+first profile. For switching an existing Bash installation, see
+[../MIGRATION.md](../MIGRATION.md). For the exact build/release flow, see
+[../PACKAGING.md](../PACKAGING.md).
+
+## Requirements
+
+### Building from source
+
+- Rust **1.85** or newer (edition 2024). CI/latest is newer.
+- `cargo` and the usual build tools.
+- Optional: `just` for the workspace recipes (`just check`, `just package`).
+- Optional for packaging: `dpkg-deb` (`.deb`) and `appimagetool` (AppImage).
+
+### Running
+
+- **Required:** `hyprctl` (Hyprland IPC). It is the only hard runtime
+  dependency of the Rust build.
+- **Optional, depending on the profile:**
+  - `prismlauncher`, or `flatpak` when PrismLauncher is installed via Flatpak.
+  - **MCSR Launcher** as a fully supported alternative to PrismLauncher
+    (`minecraft.launcher: "mcsr"`). It does not need PrismLauncher.
+  - `java` for `run-jar`, for a `.jar`-based MCSR Launcher, and for
+    `MCSRLauncher.jar`.
+  - `pactl` for the audio splitter and sink detection.
+  - `git` for self-updating a git checkout.
+
+Both launchers are first-class backends: instance discovery, optional
+auto-launch, wrapper management and the observer all work with PrismLauncher
+and with MCSR Launcher. The exact fields and defaults are documented in
+[../CONFIG.md](../CONFIG.md) under the `minecraft.launcher` and
+`minecraft.mcsrLauncher` sections.
+
+Run `hyprmcsr check-dependencies` (text) or `hyprmcsr deps --json` to see the
+current status. The `deps` report is also shown in the GUI System tab.
+
+> **Historical / needs updating:** the archived Bash guide lists `jq` and
+> `inotifywait` as requirements. Neither is a runtime dependency of the Rust
+> build, which replaces them with native code. Do not install them for hyprmcsr
+> itself; keep them only if another tool in your profile needs them.
+
+## Install
+
+### Option A: packaged release
+
+Releases are tag-driven and publish `.deb` and (when the tooling is available)
+AppImage artifacts on the
+[releases page](https://github.com/Igelway/hyprmcsr-gui/releases).
+
+A `.deb` installs `/usr/bin/hyprmcsr` (CLI and daemon) and
+`/usr/bin/hyprmcsr-gui`. Its declared dependencies include Hyprland, Vulkan and
+the usual Wayland/X11 client libraries; see
+[../PACKAGING.md](../PACKAGING.md) for the full list.
+
+```bash
+sudo dpkg -i hyprmcsr_<version>_<arch>.deb
+```
+
+The AppImage bundles the GUI; it still needs the host's Vulkan driver. Make it
+executable and run it:
+
+```bash
+chmod +x hyprmcsr-<version>-x86_64.AppImage
+./hyprmcsr-<version>-x86_64.AppImage
+```
+
+### Option B: build from source
+
+```bash
+git clone https://github.com/Igelway/hyprmcsr-gui.git
+cd hyprmcsr-gui
+cargo build --release
+```
+
+This builds the CLI, the daemon and the GUI. Install the CLI into a directory on
+your `PATH`, for example:
+
+```bash
+install -m755 target/release/hyprmcsr ~/.local/bin/hyprmcsr
+```
+
+To build only the GUI, run `cargo build -p hyprmcsr-gui`. To build a `.deb` (and
+an AppImage when `appimagetool` is installed), run `just package` or
+`./packaging/package.sh`. The artifacts land in `packaging/dist/`.
+
+## Add hyprmcsr to your PATH
+
+- A `.deb` install puts the binaries in `/usr/bin`, which is normally already on
+  `PATH`.
+- A manual install to `~/.local/bin` requires that directory on `PATH`:
+
+  ```bash
+  export PATH="$PATH:$HOME/.local/bin"
+  ```
+
+  Add the line to your shell profile (for example `~/.bashrc` or `~/.zshrc`) to
+  make it permanent.
+
+The GUI finds the `hyprmcsr` CLI in `PATH` (or via `HYPRMCSR_BIN`) so it can
+auto-start the daemon. During development it prefers the workspace-built
+`target/debug|release/hyprmcsr` over an older installed binary.
+
+## Create the configuration files
+
+Configuration lives in:
+
+```
+${XDG_CONFIG_HOME:-$HOME/.config}/hyprmcsr
+```
+
+Create the repository file and a profile interactively:
+
+```bash
+hyprmcsr -h default setup
+```
+
+- `-h <profile>` selects the profile name (here `default`). Without it the
+  default profile is used.
+- `setup` writes `repositories.json` if it does not exist. It uses a built-in
+  template and migrates a legacy `config.json` when present.
+- It writes `<profile>.profile.json` from the built-in profile template and
+  prompts for Flatpak, PrismLauncher instance, state observation, auto-launch
+  and the wrapper command.
+- `--base-profile <name>` starts from an existing profile instead of the
+  template.
+- `--force` rewrites without asking first.
+
+The GUI can also create, duplicate, select and delete profiles in its **Profile**
+tab. Profiles created there start from a minimal profile without preset modes;
+add modes explicitly in the GUI Modes tab or the profile JSON.
+
+`hyprmcsr setup` asks the PrismLauncher questions. To use the fully supported
+MCSR Launcher backend instead, set `minecraft.launcher` to `"mcsr"` and fill in
+`minecraft.mcsrLauncher` (base folder, launcher JAR/command, instance and
+wrapper options) in the GUI **Profile** tab or the profile JSON. See
+[../CONFIG.md](../CONFIG.md) for the required fields and defaults.
+
+> **Historical / needs updating:** the archived guide says configuration files
+> are created automatically on the first `hyprmcsr run`. In the Rust build
+> `run` expects an existing profile and fails if it is missing. Create the
+> profile first with `hyprmcsr setup` or the GUI.
+
+Use `-h <profile>` (or the GUI profile selector) for additional profiles. The
+`-p <profile>` flag is different: it sets the `PROFILE` value used by command
+conditions (for example coop variants).
+
+## Updating hyprmcsr
+
+Update the way you installed it:
+
+- **Packaged install:** install the newer `.deb` or AppImage from the releases
+  page.
+- **Source checkout:** fetch the newer tag and rebuild with `cargo build
+  --release`, then reinstall the binary.
+
+`hyprmcsr update` is a packaging hook. When the installation is a git checkout
+and `git` is available, it fetches tags and checks out the newest tag. The
+tarball fallback only runs when `HYPRMCSR_UPDATE_REPO=owner/repo` is set; it
+refuses to overwrite an unrelated installation otherwise.
+
+After upgrading, stop any running per-profile daemon:
+`hyprmcsr -h <profile> daemon stop`. A long-lived old daemon does not gain new
+RPC methods.
+
+> **Historical / needs updating:** the archived guide describes `hyprmcsr
+> update` as a helper that downloads a release tarball and requires `curl`,
+> `tar` and `jq`. The Rust command uses native HTTP code and the
+> `HYPRMCSR_UPDATE_REPO` guard described above; do not follow the old
+> dependency note.
+
+## Permissions
+
+- Packaged binaries and files built by `cargo build` are already executable. No
+  `chmod` step is needed.
+- If you copy scripts or helpers yourself, make sure they are executable.
+- The daemon has no controlling terminal, so `sudo` can never prompt for a
+  password there. A profile command that calls `sudo` only works with a
+  matching `NOPASSWD` sudoers rule, or when run outside the daemon from a
+  terminal. See the "Commands and sudo" section in
+  [../CONFIG.md](../CONFIG.md).
+
+> **Historical / needs updating:** the archived guide asks you to run `chmod +x`
+> over an extracted `bin/` directory. The Rust project has no such `bin/`
+> directory; the package and Cargo build already set the executable bit.
+
+## More
+
+- [CLI](./002-cli.md) — the current commands and flags.
+- [Usage](./003-usage.md) — starting, stopping and using hyprmcsr in practice.
+- [Configuration](./004-configuration.md) — the two configuration files.
+- [../MIGRATION.md](../MIGRATION.md) — coming from the Bash version.
+- [../PACKAGING.md](../PACKAGING.md) — packaging and release details.
