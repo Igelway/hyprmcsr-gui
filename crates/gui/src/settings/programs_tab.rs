@@ -5,7 +5,7 @@ use regex::Regex;
 use crate::app::{self, Shared};
 use crate::settings::{self, Data, Reload};
 use crate::style;
-use crate::ui::{card, t_muted, t_ok};
+use crate::ui::{card, t_muted};
 use hyprmcsr_core::config::Command;
 use hyprmcsr_core::protocol::{ProgramsPreviewReport, Request};
 
@@ -232,27 +232,14 @@ impl Tab {
                 .repository
                 .clone()
                 .unwrap_or_else(|| "configured run-jar command".to_string());
-            let state = if program.enabled {
-                "Enabled"
-            } else {
-                "Disabled"
-            };
-            let label: Element<Message> = if program.enabled {
-                t_ok(state).size(12).into()
-            } else {
-                t_muted(state).size(12).into()
-            };
             runjars = runjars.push(
                 row![
                     column![text(program.name.clone()).size(15), t_muted(meta).size(11)].spacing(1),
                     horizontal_space(),
-                    label,
-                    button(text(if program.enabled { "Disable" } else { "Enable" }))
-                        .on_press(Message::RunJarToggle {
-                            name: program.name.clone(),
-                            enabled: !program.enabled,
-                        })
-                        .style(style::secondary_button),
+                    toggler(program.enabled).on_toggle(move |enabled| Message::RunJarToggle {
+                        name: program.name.clone(),
+                        enabled,
+                    }),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -388,5 +375,38 @@ mod tests {
         assert_eq!(profile.on_destroy.len(), 1);
         assert!(profile.on_destroy[0].exec().starts_with("kill"));
         assert!(shared.busy);
+    }
+
+    #[test]
+    fn run_jar_toggle_adds_and_removes_on_start_entry() {
+        let mut tab = Tab::default();
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::RunJarToggle {
+                name: "Map-Check".to_string(),
+                enabled: true,
+            },
+            &mut data,
+            &mut shared,
+        );
+        let profile = data.config.as_ref().expect("profile");
+        assert_eq!(profile.on_start.len(), 1);
+        assert_eq!(profile.on_start[0].exec(), "$HYPRMCSR run-jar Map-Check");
+
+        let _ = tab.update(
+            Message::RunJarToggle {
+                name: "map-check".to_string(),
+                enabled: false,
+            },
+            &mut data,
+            &mut shared,
+        );
+        let profile = data.config.as_ref().expect("profile");
+        assert!(profile.on_start.is_empty());
     }
 }
