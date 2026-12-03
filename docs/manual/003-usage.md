@@ -222,5 +222,4 @@ checks out the newest tag. Its tarball fallback requires
 - [../MIGRATION.md](../MIGRATION.md) — switching from the Bash version.
 - [../PACKAGING.md](../PACKAGING.md) — packaging and releases.
 
-All archived guide pages are ported. See the [guide index](./README.md) for the
-complete list, including troubleshooting, links, comparison and Flatpak.
+See the [guide index](./README.md) for all pages.
