@@ -193,8 +193,8 @@ hyprmcsr setup-audio-splitter disable
 - If you omit the action, the CLI prompts based on the current state.
 
 The daemon exposes the same operation as `audio.status`/`audio.enable`/
-`audio.disable`; see [../DAEMON.md](../DAEMON.md). The detailed audio-splitting
-guide is planned for a later documentation batch.
+`audio.disable`; see [../DAEMON.md](../DAEMON.md). The detailed guide is in
+[Audio splitting](./011-audio-splitting.md).
 
 ## Update hyprmcsr
 
@@ -222,6 +222,5 @@ checks out the newest tag. Its tarball fallback requires
 - [../MIGRATION.md](../MIGRATION.md) — switching from the Bash version.
 - [../PACKAGING.md](../PACKAGING.md) — packaging and releases.
 
-Later documentation batches will add the remaining guide pages (PrismLauncher,
-audio splitting, keybinds and modes, OBS, Kanata, JAR tools, boat-eye,
-troubleshooting, links, comparison and Flatpak).
+All archived guide pages are ported. See the [guide index](./README.md) for the
+complete list, including troubleshooting, links, comparison and Flatpak.

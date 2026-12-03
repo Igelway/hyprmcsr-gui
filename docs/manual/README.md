@@ -3,7 +3,7 @@
 User-facing guide for **hyprmcsr (Rust)**, the Rust rewrite of the hyprmcsr
 toolkit for Minecraft speedrunning on Linux + Hyprland.
 
-The pages in this batch are adapted from the archived
+The pages in this directory are adapted from the archived
 [Relacibo/hyprmcsr documentation](https://github.com/Relacibo/hyprmcsr/tree/main/docs)
 (MIT). Commands, paths, flags and configuration keys have been updated for the
 Rust CLI, the per-profile daemon and the native Iced GUI. Paragraphs that still
@@ -43,9 +43,20 @@ notice.
 - [016 - Boat Eye](./016-boateye.md) — the `384x16384` mode, sensitivity,
   bind and user hooks.
 
-Batch 3 (the remaining archived pages: troubleshooting, links, comparison and
-Flatpak) is **still pending**. Those pages do not exist in this repository yet,
-and the pages above do not link to them.
+### Batch 3: troubleshooting, links, comparison and Flatpak
+
+- [020 - Troubleshooting](./020-troubleshooting.md) — current status/dependency/
+  config checks, window detection, audio, binds and input remapping.
+- [021 - Further reading and links](./021-links.md) — the guide index,
+  reference documents and external resources.
+- [022 - Comparison](./022-comparison.md) — hyprmcsr next to Jingle, Resetti and
+  Waywall, with the archived claims marked where they are stale or unverified.
+- [030 - Flatpak](./030-flatpak.md) — PrismLauncher/OBS Flatpak limitations,
+  data-directory priority and host access.
+
+All archived guide pages (`000`-`004`, `010`-`016`, `020`-`022` and `030`) are
+now ported. The source archive has no other numbered pages; nothing in this
+guide links to a page that does not exist.
 
 ## Reference documentation
 
@@ -60,6 +71,8 @@ instead of duplicating it:
   rollback.
 - [../PACKAGING.md](../PACKAGING.md) — `.deb`/AppImage build and release
   checklist.
+- [../JINGLE.md](../JINGLE.md) — what was reviewed in Jingle and which resize
+  and mode behaviour was adopted or not copied.
 - [../../README.md](../../README.md) — project overview, build and quick start.
 
 ## GUI

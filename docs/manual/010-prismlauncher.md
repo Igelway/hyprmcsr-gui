@@ -12,10 +12,10 @@ management and the observer all work with both backends. See
 exact fields.
 
 PrismLauncher works both natively and as a Flatpak. Native is recommended
-because Flatpak adds file-access and integration limits. The full Flatpak guide
-is part of a later documentation batch; until then, the supported switches are
-described in [../CONFIG.md](../CONFIG.md) and the packaging note in
-[../PACKAGING.md](../PACKAGING.md).
+because Flatpak adds file-access and integration limits. The supported switches
+are described in [../CONFIG.md](../CONFIG.md), the packaging note is in
+[../PACKAGING.md](../PACKAGING.md), and the dedicated guide is
+[Flatpak](./030-flatpak.md).
 
 ## Installation (native)
 
