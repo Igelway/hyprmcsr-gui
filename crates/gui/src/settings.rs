@@ -13,6 +13,7 @@ use hyprmcsr_core::protocol::{
 };
 
 pub mod advanced_tab;
+pub mod input_tab;
 pub mod modes_tab;
 pub mod monitors_tab;
 pub mod profile_tab;
@@ -25,6 +26,7 @@ pub enum SettingsTab {
     #[default]
     Profile,
     Modes,
+    Input,
     Programs,
     Monitors,
     Tools,
@@ -33,9 +35,10 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 7] = [
+    pub const ALL: [SettingsTab; 8] = [
         SettingsTab::Profile,
         SettingsTab::Modes,
+        SettingsTab::Input,
         SettingsTab::Programs,
         SettingsTab::Monitors,
         SettingsTab::Tools,
@@ -47,6 +50,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Profile => "Profile",
             SettingsTab::Modes => "Modes",
+            SettingsTab::Input => "Input",
             SettingsTab::Programs => "Programs",
             SettingsTab::Monitors => "Monitors",
             SettingsTab::Tools => "Tools & Repos",
@@ -230,6 +234,7 @@ pub struct Settings {
     pub data: Data,
     pub profile_tab: profile_tab::Tab,
     pub modes_tab: modes_tab::Tab,
+    pub input_tab: input_tab::Tab,
     pub programs_tab: programs_tab::Tab,
     pub monitors_tab: monitors_tab::Tab,
     pub tools_tab: tools_tab::Tab,
@@ -266,6 +271,7 @@ pub enum Message {
 
     ProfileTab(profile_tab::Message),
     ModesTab(modes_tab::Message),
+    InputTab(input_tab::Message),
     ProgramsTab(programs_tab::Message),
     MonitorsTab(monitors_tab::Message),
     ToolsTab(tools_tab::Message),
@@ -339,6 +345,7 @@ pub fn tasks(profile: &str) -> Task<app::Message> {
         config_task(profile),
         instances_task(profile),
         binds_task(profile),
+        input_tab::load_task(profile),
         monitors_tab::load_task(profile),
         app::jars_task(profile),
         deps_task(profile),
@@ -430,6 +437,7 @@ fn requires_unlocked(message: &Message) -> bool {
     match message {
         Message::ProfileTab(message) => message.requires_unlocked(),
         Message::ModesTab(message) => message.requires_unlocked(),
+        Message::InputTab(message) => message.requires_unlocked(),
         Message::ProgramsTab(message) => message.requires_unlocked(),
         Message::MonitorsTab(message) => message.requires_unlocked(),
         Message::ToolsTab(message) => message.requires_unlocked(),
@@ -456,6 +464,7 @@ impl Settings {
         self.data.clear_save();
         self.modes_tab.binds = None;
         self.modes_tab.mode_form = modes_tab::ModeForm::default();
+        self.input_tab.reset();
         self.monitors_tab.reset();
     }
 
@@ -497,6 +506,7 @@ impl Settings {
                 self.tab = tab;
                 match tab {
                     SettingsTab::Monitors => monitors_tab::load_task(&shared.profile),
+                    SettingsTab::Input => input_tab::load_task(&shared.profile),
                     _ => Task::none(),
                 }
             }
@@ -699,6 +709,7 @@ impl Settings {
                 self.profile_tab.update(message, &mut self.data, shared)
             }
             Message::ModesTab(message) => self.modes_tab.update(message, &mut self.data, shared),
+            Message::InputTab(message) => self.input_tab.update(message, &mut self.data, shared),
             Message::ProgramsTab(message) => {
                 self.programs_tab.update(message, &mut self.data, shared)
             }
@@ -758,6 +769,10 @@ impl Settings {
                     .modes_tab
                     .view(&self.data, shared)
                     .map(Message::ModesTab),
+                SettingsTab::Input => self
+                    .input_tab
+                    .view(&self.data, shared)
+                    .map(Message::InputTab),
                 SettingsTab::Programs => self
                     .programs_tab
                     .view(&self.data, shared)

@@ -1,8 +1,5 @@
 # Configuration
 
-> Adapted for the Rust rewrite from the archived Relacibo/hyprmcsr guide (MIT).
-> See [ATTRIBUTION.md](./ATTRIBUTION.md) and the [guide index](./README.md).
-
 hyprmcsr uses two configuration files under
 `${XDG_CONFIG_HOME:-$HOME/.config}/hyprmcsr` (called `CONFIG_ROOT` below):
 
@@ -160,6 +157,16 @@ that can prompt. See the "Commands and sudo" section in
 > `requireSudo` field that prompts once and keeps a sudo session alive. That
 > field was removed from the Rust build because the daemon cannot prompt. Use
 > the `NOPASSWD` approach above instead.
+
+### Input remapping (Kanata)
+
+The GUI **Input** tab writes one Kanata config per profile to
+`$CONFIG_ROOT/kanata/<profile>.kbd` and adds its own start/stop commands to
+`onStart`/`onDestroy`. The generated config has a default layer and a remap
+layer joined by an always-present toggle key. There is no new profile key.
+Applying validates the generated config with `kanata --check` first; disabling
+removes only the managed file and commands. See [Kanata](./014-kanata.md) and
+[../CONFIG.md](../CONFIG.md).
 
 ### Launcher backend: PrismLauncher or MCSR Launcher
 

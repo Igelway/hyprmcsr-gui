@@ -65,6 +65,11 @@ inspection of other profiles.
 | `state.watch` | `{}` | `{subscribed: true}` → `event.state` |
 | `observer.start` / `observer.stop` | `{}` | `{observing}` |
 | `programs.preview` | `{name?, command, rememberPid?}` | `{name, onStart, onDestroy}` (Kanata PID pattern, no write) |
+| `kanata.status` | `{}` | `{available, configPath, managed, applied, config?, remaps, warnings, installHint, permissionHint}` |
+| `kanata.validate` | `{setup: {toggleKey, remaps}}` | `{available, valid, output, installHint}` (runs `kanata --check`; `setup` renders default + remap layers) |
+| `kanata.apply` | `{setup}` | `{configPath, onStart, onDestroy}` (validates first, writes `$CONFIG_ROOT/kanata/<profile>.kbd`, manages the PID pair) |
+| `kanata.disable` | `{}` | `{removed, configRemoved}` (removes only managed commands and a marked config file) |
+| `kanata.export` | `{path, setup}` | `{path}` (refuses to overwrite an existing file) |
 | `monitors.get` | `{}` | `{config, defaults, enabled, monitors, layouts, saved, error}` (each monitor includes `availableModes`) |
 | `monitors.set` | `{config}` | `{config}` (whole validated `monitors` object or `null`; semantic errors are `-32602`/`invalid_params`) |
 | `monitors.apply` | `{}` | `{enabled, applied, warnings}` (session-start layout) |
@@ -156,7 +161,7 @@ hold only view state and never parse shell output. It is split into two windows:
 - **Main window** — compact, deliberately not scrollable: profile selector,
   live session state (wall/loading/in-world, mode, binds, observer), Start and
   Stop, and a button that opens Settings.
-- **Settings window** — a separate OS window with tabs: Profile, Modes,
+- **Settings window** — a separate OS window with tabs: Profile, Modes, Input,
   Programs, Monitors, Tools & Repos, Advanced and System. The whole window
   scrolls; the main window does not.
 
@@ -188,28 +193,36 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      sensitivity and a Hyprland hotkey. Mode entries and binds are written
      through `config.replace` (`modeSwitch.modes`, `binds.modeSwitch`).
    - The binds-toggle hotkey uses `binds.set` / `binds.remove`.
-4. **Programs tab**
+4. **Input tab**
+   - Guided Kanata remaps with a default layer, a remap layer and an editable
+     toggle key. `kanata.status` loads the managed setup and current
+     availability; `kanata.validate` runs `kanata --check` and shows the exact
+     output inline; `kanata.apply` validates, writes the per-profile config and
+     adds only its managed `onStart`/`onDestroy` pair; `kanata.disable` removes
+     only those entries and a marked config file; `kanata.export` writes a copy
+     to a chosen path without overwriting.
+5. **Programs tab**
    - run-jar rows come from `jars.list` plus configured `run-jar` commands;
      toggling writes/removes `$HYPRMCSR run-jar <name>` in `onStart`.
    - The raw program editor calls `programs.preview` and appends its `onStart`
      and optional `onDestroy` entries. Removing a raw entry also removes its
      generated PID onDestroy command.
-5. **Monitors tab**
+6. **Monitors tab**
    - `monitors.get/set/apply/restore`: enable/disable, detected monitor list and
      apply/restore now.
    - A drag-and-drop canvas edits `startLayout`/`restoreLayout`: select a
      monitor to set mode, position and scale, with snap-to-grid, “use current
      positions” and reset-to-automatic actions. Changes stay in the editor until
      Save. An advanced JSON view exposes the full `monitors` object.
-6. **Tools & Repos tab**
+7. **Tools & Repos tab**
    - `jars.list` shows repository names/GitHub links and installed JARs. Open
      launches `xdg-open` (http(s) only) from the GUI.
    - Add, edit/rename and delete repositories through
      `repositories.add/update/remove`; writes stay validated and atomic.
-7. **Advanced tab**
+8. **Advanced tab**
    - Deprecated-field warnings plus the full profile JSON editor with
      Validate (`config.validateValue`), Save (`config.replace`) and Reload.
-8. **System tab**
+9. **System tab**
    - Audio splitter (`audio.*`), world cleanup (adds/removes
      `$HYPRMCSR delete-old-worlds "<regex>" <keep>` in `onDestroy`, plus an
      immediate confirmed `worlds.delete`), dependency check, version and daemon

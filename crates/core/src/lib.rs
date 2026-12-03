@@ -9,6 +9,7 @@ pub mod exe;
 pub mod hyprland;
 pub mod instances;
 pub mod jars;
+pub mod kanata;
 pub mod log;
 pub mod mcsrlauncher;
 pub mod modes;

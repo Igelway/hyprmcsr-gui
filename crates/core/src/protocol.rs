@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::audio::AudioStatus;
 use crate::config::{Monitors, Profile};
 use crate::deps::DependencyReport;
+use crate::kanata::Setup;
 use crate::monitors::Layouts;
 use crate::programs::ProgramPlan;
 pub use crate::version::VersionInfo;
@@ -161,6 +162,16 @@ pub enum Request {
         #[serde(default, deserialize_with = "lenient_option")]
         remember_pid: Option<bool>,
     },
+    #[serde(rename = "kanata.status")]
+    KanataStatus {},
+    #[serde(rename = "kanata.validate")]
+    KanataValidate { setup: Setup },
+    #[serde(rename = "kanata.apply")]
+    KanataApply { setup: Setup },
+    #[serde(rename = "kanata.disable")]
+    KanataDisable {},
+    #[serde(rename = "kanata.export")]
+    KanataExport { path: String, setup: Setup },
     #[serde(rename = "repositories.add")]
     RepositoriesAdd { name: String, repository: String },
     #[serde(rename = "repositories.update")]
@@ -753,6 +764,11 @@ pub type VersionReport = VersionInfo;
 pub type DependencyCheckReport = DependencyReport;
 pub type AudioStatusReport = AudioStatus;
 pub type ProgramsPreviewReport = ProgramPlan;
+pub type KanataStatusReport = crate::kanata::StatusReport;
+pub type KanataCheckReport = crate::kanata::CheckReport;
+pub type KanataApplyReport = crate::kanata::ApplyReport;
+pub type KanataDisableReport = crate::kanata::DisableReport;
+pub type KanataExportReport = crate::kanata::ExportReport;
 
 #[cfg(test)]
 mod tests {
@@ -778,6 +794,29 @@ mod tests {
         }))
         .expect("unknown tag is captured");
         assert!(matches!(request, Request::Unknown));
+    }
+
+    #[test]
+    fn kanata_apply_types_its_remap_list() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "method": "kanata.apply",
+            "params": {
+                "setup": {
+                    "toggleKey": "f8",
+                    "remaps": [{ "source": "caps", "target": "ret" }]
+                }
+            }
+        }))
+        .expect("kanata.apply request");
+        match request {
+            Request::KanataApply { setup } => {
+                assert_eq!(setup.toggle_key, "f8");
+                assert_eq!(setup.remaps.len(), 1);
+                assert_eq!(setup.remaps[0].source, "caps");
+                assert_eq!(setup.remaps[0].target, "ret");
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
     }
 
     #[test]

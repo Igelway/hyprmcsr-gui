@@ -68,8 +68,8 @@ cargo build --release          # CLI, daemon and GUI together
 
 The GUI is split into a compact, deliberately non-scrolling main window and a
 separate **Settings** window. The main window only shows the profile, the live
-session state and Start/Stop. The Settings window has Profile, Modes, Programs,
-Monitors, Tools & Repos, Advanced and System tabs. The Advanced tab is always
+session state and Start/Stop. The Settings window has Profile, Modes, Input,
+Programs, Monitors, Tools & Repos, Advanced and System tabs. The Advanced tab is always
 available and holds the full profile JSON plus expert fields. Modes are edited
 (including their hotkeys) but switching is deliberately hotkey-only. The
 Monitors tab combines a drag-and-drop layout canvas (per-monitor mode, position
