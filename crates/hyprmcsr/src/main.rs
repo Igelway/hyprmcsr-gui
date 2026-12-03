@@ -592,27 +592,6 @@ fn cmd_run() -> std::result::Result<i32, Box<dyn std::error::Error>> {
         libc::signal(libc::SIGINT, stop_handler as *const () as usize);
         libc::signal(libc::SIGTERM, stop_handler as *const () as usize);
     }
-    if profile.require_sudo() {
-        std::thread::spawn(|| {
-            loop {
-                std::thread::sleep(Duration::from_secs(60));
-                if STOP.load(Ordering::SeqCst) {
-                    break;
-                }
-                let ok = std::process::Command::new("sudo")
-                    .arg("-n")
-                    .arg("true")
-                    .status()
-                    .map(|status| status.success())
-                    .unwrap_or(false);
-                if !ok {
-                    eprintln!("sudo authentication expired; stopping session.");
-                    STOP.store(true, Ordering::SeqCst);
-                    break;
-                }
-            }
-        });
-    }
     println!("Press Ctrl+C to end the session.");
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(100));

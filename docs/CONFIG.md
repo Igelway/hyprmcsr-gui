@@ -63,7 +63,6 @@ current contract.
 ```jsonc
 {
   "downloadRoot": "",                  // optional string, JAR download root
-  "requireSudo": false,                // optional bool, default false
   "autoDestroyOnExit": true,           // optional bool, default true
   "stateDir": "",                      // optional string
   "monitors": {                        // optional session monitor layout
@@ -164,6 +163,23 @@ Command is either a string or:
 `if` is optional; an empty/missing `if` is `true`. An object without `exec` is
 ignored (reference behavior).
 
+### Commands and sudo
+
+Commands run from the daemon, which has no controlling terminal, so `sudo` can
+never prompt for a password. A command that calls `sudo` therefore only works
+when an `NOPASSWD` sudoers rule covers it. There is no `requireSudo` switch;
+grant passwordless sudo for the exact commands the profile runs, for example:
+
+```
+# /etc/sudoers.d/hyprmcsr
+user ALL=(root) NOPASSWD: /usr/local/bin/input-remapper-control
+```
+
+A `sudo` command that fails is not silent. Commands run in wait mode (such as
+`onDestroy`) return an actionable error, while detached commands (`onStart` and
+mode hooks) log the same explanation. Alternatively, run the privileged command
+outside the daemon from a terminal that can prompt.
+
 Sensitivity accepts string or number and is re-emitted in the same JSON shape.
 It is only passed to Hyprland when configured (not empty and not `null`).
 
@@ -214,7 +230,6 @@ from the process working directory, sessions are started with `baseDir` as cwd.
 
 | Field | Default |
 |---|---|
-| `requireSudo` | `false` |
 | `autoDestroyOnExit` | `true` |
 | `observeState.enabled` (and `observeLog`) | `true` |
 | `launcher` | `"prism"` |

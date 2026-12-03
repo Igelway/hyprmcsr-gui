@@ -19,8 +19,6 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub require_sudo: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_destroy_on_exit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_dir: Option<String>,
@@ -43,10 +41,6 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn require_sudo(&self) -> bool {
-        self.require_sudo.unwrap_or(false)
-    }
-
     pub fn auto_destroy_on_exit(&self) -> bool {
         self.auto_destroy_on_exit.unwrap_or(true)
     }
