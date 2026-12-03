@@ -1,4 +1,5 @@
-use iced::widget::{button, container};
+use iced::widget::overlay::menu;
+use iced::widget::{button, container, pick_list};
 use iced::{Background, Border, Color, Shadow, Theme};
 
 pub fn bg() -> Color {
@@ -253,6 +254,42 @@ pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
             radius: 9.0.into(),
         },
         ..button::Style::default()
+    }
+}
+
+/// Closed dropdown control: dark surface with a light-blue accent on hover and
+/// while open, so it no longer looks like a light widget in the dark theme.
+pub fn dropdown(_theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let (background, border_color) = match status {
+        pick_list::Status::Hovered => (Color::from_rgb8(0x26, 0x2d, 0x38), accent()),
+        pick_list::Status::Opened => (panel_alt(), accent()),
+        pick_list::Status::Active => (panel_alt(), border_strong()),
+    };
+    pick_list::Style {
+        text_color: text_color(),
+        placeholder_color: muted(),
+        handle_color: accent(),
+        background: Background::Color(background),
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+    }
+}
+
+/// Dropdown menu uses the same dark panel treatment as the rest of the app.
+pub fn dropdown_menu(_theme: &Theme) -> menu::Style {
+    menu::Style {
+        background: Background::Color(panel()),
+        border: Border {
+            color: border_strong(),
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        text_color: text_color(),
+        selected_text_color: accent(),
+        selected_background: Background::Color(panel_alt()),
     }
 }
 

@@ -985,7 +985,9 @@ impl Tab {
                                 field: "primary".to_string(),
                                 value,
                             },
-                        ),
+                        )
+                        .style(style::dropdown)
+                        .menu_style(style::dropdown_menu),
                     ),
                     monitor_field(
                         "Second monitor (optional)",
@@ -996,7 +998,9 @@ impl Tab {
                                 field: "secondary".to_string(),
                                 value,
                             },
-                        ),
+                        )
+                        .style(style::dropdown)
+                        .menu_style(style::dropdown_menu),
                     ),
                 ]
                 .spacing(12)
@@ -1022,7 +1026,9 @@ impl Tab {
                             value,
                         }
                     },)
-                    .placeholder("Choose a detected mode"),
+                    .placeholder("Choose a detected mode")
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
                 ),
             ]
             .spacing(12)
@@ -1218,7 +1224,9 @@ impl Tab {
                             monitor_field(
                                 "Detected",
                                 pick_list(modes, Some(mode.clone()), Message::MonitorModePick)
-                                    .placeholder("Choose a mode"),
+                                    .placeholder("Choose a mode")
+                                    .style(style::dropdown)
+                                    .menu_style(style::dropdown_menu),
                             ),
                         ]
                         .spacing(12)
