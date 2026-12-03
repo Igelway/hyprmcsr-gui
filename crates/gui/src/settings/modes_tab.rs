@@ -3,7 +3,7 @@ use iced::{Alignment, Element, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::data::Binds;
-use crate::settings::{self, ConfirmAction, Data, Reload};
+use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_muted};
 use hyprmcsr_core::config::{ModeConfig, Sensitivity};
@@ -162,16 +162,26 @@ impl Tab {
             Message::ModeSave => {
                 let name = self.mode_form.name.trim().to_string();
                 if !settings::valid_name(&name) {
-                    return shared.fail(
+                    return shared.fail_settings(
+                        SettingsTab::Modes,
+                        "modes.save",
                         "Invalid mode name. Use letters, numbers, dots, underscores and hyphens.",
                     );
                 }
                 let size = self.mode_form.size.trim().to_string();
                 if !size.is_empty() && size != "fullscreen" && !settings::valid_size(&size) {
-                    return shared.fail("Invalid size. Use WxH (e.g. 350x750) or fullscreen.");
+                    return shared.fail_settings(
+                        SettingsTab::Modes,
+                        "modes.save",
+                        "Invalid size. Use WxH (e.g. 350x750) or fullscreen.",
+                    );
                 }
                 let Some(profile) = data.config.as_ref() else {
-                    return shared.fail("Profile is not loaded yet.");
+                    return shared.fail_settings(
+                        SettingsTab::Modes,
+                        "modes.save",
+                        "Profile is not loaded yet.",
+                    );
                 };
                 let original = self.mode_form.original.clone();
                 let sensitivity = self.mode_form.sensitivity.trim().to_string();
@@ -179,7 +189,11 @@ impl Tab {
 
                 let editing_same = original.as_deref() == Some(name.as_str());
                 if !editing_same && profile.mode_switch.modes.contains_key(&name) {
-                    return shared.fail(format!("A mode named “{name}” already exists."));
+                    return shared.fail_settings(
+                        SettingsTab::Modes,
+                        "modes.save",
+                        format!("A mode named “{name}” already exists."),
+                    );
                 }
                 data.begin_save();
                 let profile = data.config.as_mut().expect("profile checked above");
@@ -206,7 +220,14 @@ impl Tab {
                 }
                 data.sync_advanced();
                 self.mode_form = ModeForm::default();
-                settings::save_config(shared, &data.config, "Mode saved.", Reload::Config)
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "Mode saved.",
+                    "modes.save",
+                    SettingsTab::Modes,
+                    Reload::Config,
+                )
             }
             Message::RequestDeleteMode(name) => {
                 data.confirm = Some((
@@ -228,7 +249,14 @@ impl Tab {
                 if self.mode_form.original.as_deref() == Some(name.as_str()) {
                     self.mode_form = ModeForm::default();
                 }
-                settings::save_config(shared, &data.config, "Mode removed.", Reload::Config)
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "Mode removed.",
+                    "modes.remove",
+                    SettingsTab::Modes,
+                    Reload::Config,
+                )
             }
             Message::ToggleKey(value) => {
                 self.toggle_key = value;
@@ -237,10 +265,13 @@ impl Tab {
             Message::ToggleBindSave => {
                 let key = self.toggle_key.trim().to_string();
                 if key.is_empty() {
-                    return shared.fail("Please enter a key combination.");
+                    return shared.fail_settings(
+                        SettingsTab::Modes,
+                        "modes.toggle-bind",
+                        "Please enter a key combination.",
+                    );
                 }
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::BindsSet {
@@ -248,19 +279,34 @@ impl Tab {
                         key,
                         value: None,
                     },
-                    |result| settings::done_message("Toggle bind saved.", Reload::Binds, result),
+                    |result| {
+                        settings::done_message(
+                            "Toggle bind saved.",
+                            "modes.toggle-bind",
+                            SettingsTab::Modes,
+                            Reload::Binds,
+                            result,
+                        )
+                    },
                 )
             }
             Message::ToggleBindRemove => {
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::BindsRemove {
                         kind: "toggle".to_string(),
                         key: None,
                     },
-                    |result| settings::done_message("Toggle bind removed.", Reload::Binds, result),
+                    |result| {
+                        settings::done_message(
+                            "Toggle bind removed.",
+                            "modes.toggle-bind",
+                            SettingsTab::Modes,
+                            Reload::Binds,
+                            result,
+                        )
+                    },
                 )
             }
         }
@@ -473,7 +519,7 @@ mod tests {
         );
         let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
 
-        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
         assert!(shared.busy, "a successful save starts config.replace");
         let profile = data.config.as_ref().expect("profile");
         assert!(!profile.mode_switch.modes.contains_key("tall"));
@@ -531,7 +577,11 @@ mod tests {
         );
         let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
 
-        assert!(shared.error.contains("already exists"), "{}", shared.error);
+        assert!(
+            shared.error_text().contains("already exists"),
+            "{}",
+            shared.error_text()
+        );
         assert!(!shared.busy, "no config.replace is started");
         let after = serde_json::to_value(data.config.as_ref().expect("profile"))
             .expect("serialize profile");
@@ -573,7 +623,11 @@ mod tests {
         );
         let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
 
-        assert!(shared.error.contains("already exists"), "{}", shared.error);
+        assert!(
+            shared.error_text().contains("already exists"),
+            "{}",
+            shared.error_text()
+        );
         assert!(!shared.busy, "no config.replace is started");
         let after = serde_json::to_value(data.config.as_ref().expect("profile"))
             .expect("serialize profile");
@@ -607,7 +661,7 @@ mod tests {
         );
         let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
 
-        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
         assert!(shared.busy);
         let profile = data.config.as_ref().expect("profile");
         let mode = profile
@@ -647,7 +701,7 @@ mod tests {
         );
         let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
 
-        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
         let profile = data.config.as_ref().expect("profile");
         let mode = profile.mode_switch.modes.get("tall").expect("mode exists");
         assert_eq!(mode.size.as_deref(), Some("400x800"));

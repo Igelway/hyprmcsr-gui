@@ -3,7 +3,7 @@ use iced::{Alignment, Element, Fill, Task};
 use regex::Regex;
 
 use crate::app::{self, Shared};
-use crate::settings::{self, ConfirmAction, Data, Reload};
+use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{Command, Profile};
@@ -143,23 +143,33 @@ impl Tab {
                     Some(target)
                 };
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::AudioEnable { target },
                     |result| {
-                        settings::done_message("Audio splitter enabled.", Reload::Audio, result)
+                        settings::done_message(
+                            "Audio splitter enabled.",
+                            "system.audio",
+                            SettingsTab::System,
+                            Reload::Audio,
+                            result,
+                        )
                     },
                 )
             }
             Message::AudioDisable => {
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::AudioDisable {},
                     |result| {
-                        settings::done_message("Audio splitter disabled.", Reload::Audio, result)
+                        settings::done_message(
+                            "Audio splitter disabled.",
+                            "system.audio",
+                            SettingsTab::System,
+                            Reload::Audio,
+                            result,
+                        )
                     },
                 )
             }
@@ -196,6 +206,8 @@ impl Tab {
                     shared,
                     &data.config,
                     "World cleanup settings saved.",
+                    "system.world-cleanup",
+                    SettingsTab::System,
                     Reload::Config,
                 )
             }
@@ -215,7 +227,6 @@ impl Tab {
                 data.confirm = None;
                 let keep = self.world_keep.trim().parse::<u64>().unwrap_or(0);
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::WorldsDelete {
@@ -223,7 +234,15 @@ impl Tab {
                         keep: keep as u32,
                         minecraft_root: None,
                     },
-                    |result| settings::done_message("Old worlds deleted.", Reload::None, result),
+                    |result| {
+                        settings::done_message(
+                            "Old worlds deleted.",
+                            "system.worlds-delete",
+                            SettingsTab::System,
+                            Reload::None,
+                            result,
+                        )
+                    },
                 )
             }
         }

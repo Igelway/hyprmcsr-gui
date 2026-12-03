@@ -4,7 +4,7 @@ use regex::Regex;
 
 use crate::app::{self, Shared};
 use crate::client;
-use crate::settings::{self, ConfirmAction, Data, Reload};
+use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_muted};
 use hyprmcsr_core::protocol::Request;
@@ -68,16 +68,23 @@ impl Tab {
                 let name = self.repo_form.name.trim().to_string();
                 let slug = self.repo_form.slug.trim().to_string();
                 if !settings::valid_name(&name) {
-                    return shared.fail("Invalid repository name.");
+                    return shared.fail_settings(
+                        SettingsTab::Tools,
+                        "tools.repo",
+                        "Invalid repository name.",
+                    );
                 }
                 let slug_ok = Regex::new(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
                     .map(|re| re.is_match(&slug))
                     .unwrap_or(false);
                 if !slug_ok {
-                    return shared.fail("Invalid GitHub repository. Expected owner/repo.");
+                    return shared.fail_settings(
+                        SettingsTab::Tools,
+                        "tools.repo",
+                        "Invalid GitHub repository. Expected owner/repo.",
+                    );
                 }
                 shared.busy = true;
-                shared.error.clear();
                 let original = self.repo_form.original.clone();
                 let label = if original.is_some() {
                     format!("Repository “{name}” updated.")
@@ -92,7 +99,15 @@ impl Tab {
                             repository: slug,
                             new_name: Some(name),
                         },
-                        move |result| settings::done_message(label.clone(), Reload::Jars, result),
+                        move |result| {
+                            settings::done_message(
+                                label.clone(),
+                                "tools.repo",
+                                SettingsTab::Tools,
+                                Reload::Jars,
+                                result,
+                            )
+                        },
                     ),
                     None => app::rpc_task(
                         Some(shared.profile.clone()),
@@ -100,7 +115,15 @@ impl Tab {
                             name,
                             repository: slug,
                         },
-                        move |result| settings::done_message(label.clone(), Reload::Jars, result),
+                        move |result| {
+                            settings::done_message(
+                                label.clone(),
+                                "tools.repo",
+                                SettingsTab::Tools,
+                                Reload::Jars,
+                                result,
+                            )
+                        },
                     ),
                 };
                 self.repo_form = RepoForm::default();
@@ -134,17 +157,24 @@ impl Tab {
             Message::ConfirmDeleteRepo(name) => {
                 data.confirm = None;
                 shared.busy = true;
-                shared.error.clear();
                 let label = format!("Repository “{name}” removed.");
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::RepositoriesRemove { name },
-                    move |result| settings::done_message(label.clone(), Reload::Jars, result),
+                    move |result| {
+                        settings::done_message(
+                            label.clone(),
+                            "tools.repo",
+                            SettingsTab::Tools,
+                            Reload::Jars,
+                            result,
+                        )
+                    },
                 )
             }
             Message::OpenRepo(slug) => {
                 if let Err(err) = client::open_url(&format!("https://github.com/{slug}")) {
-                    shared.error = err;
+                    return shared.fail_settings(SettingsTab::Tools, "tools.open-repo", err);
                 }
                 Task::none()
             }

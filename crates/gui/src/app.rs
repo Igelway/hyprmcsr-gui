@@ -3,16 +3,17 @@ use std::time::Duration;
 use iced::{Task, Theme, window};
 use serde::de::DeserializeOwned;
 
-use crate::client::{self, GuiSettings};
+use crate::client::{self, CallError, GuiSettings};
 use crate::data::{self, JarsInfo, ProfileEntry, Status};
 use crate::main_screen;
-use crate::settings;
+use crate::notice::{Level, Notices, Origin, Place};
+use crate::settings::{self, SettingsTab};
 use hyprmcsr_core::protocol::Request;
 
 pub const APP_ID: &str = "hyprmcsr";
 
 /// State shared by every screen: the selected profile, the daemon connection
-/// data and the transient status banners.
+/// data and the transient notices.
 #[derive(Default)]
 pub struct Shared {
     pub gui: GuiSettings,
@@ -21,8 +22,7 @@ pub struct Shared {
     pub status: Option<Status>,
     pub jars: Option<JarsInfo>,
     pub busy: bool,
-    pub error: String,
-    pub notice: String,
+    pub notices: Notices,
 }
 
 impl Shared {
@@ -35,10 +35,128 @@ impl Shared {
         self.gui.save();
     }
 
-    pub fn fail(&mut self, message: impl Into<String>) -> Task<Message> {
+    pub fn notify(
+        &mut self,
+        level: Level,
+        origin: Origin,
+        place: Place,
+        action: impl Into<String>,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> u64 {
+        self.notices
+            .push(level, origin, place, action, title, detail)
+    }
+
+    pub fn resolve(&mut self, origin: Origin, action: &str) {
+        self.notices.resolve(origin, action);
+    }
+
+    pub fn dismiss(&mut self, id: u64) {
+        self.notices.dismiss(id);
+    }
+
+    pub fn toggle_detail(&mut self, id: u64) {
+        self.notices.toggle_detail(id);
+    }
+
+    pub fn fail(
+        &mut self,
+        origin: Origin,
+        place: Place,
+        action: &str,
+        title: impl Into<String>,
+    ) -> Task<Message> {
+        self.fail_with(origin, place, action, title, None)
+    }
+
+    pub fn fail_with(
+        &mut self,
+        origin: Origin,
+        place: Place,
+        action: &str,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> Task<Message> {
         self.busy = false;
-        self.error = message.into();
+        self.notify(Level::Error, origin, place, action, title, detail);
         Task::none()
+    }
+
+    pub fn fail_settings(
+        &mut self,
+        tab: SettingsTab,
+        action: &str,
+        title: impl Into<String>,
+    ) -> Task<Message> {
+        self.fail(Origin::Settings, Place::SettingsTab(tab), action, title)
+    }
+
+    pub fn fail_settings_with(
+        &mut self,
+        tab: SettingsTab,
+        action: &str,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> Task<Message> {
+        self.fail_with(
+            Origin::Settings,
+            Place::SettingsTab(tab),
+            action,
+            title,
+            detail,
+        )
+    }
+
+    pub fn warn_settings(
+        &mut self,
+        tab: SettingsTab,
+        action: &str,
+        title: impl Into<String>,
+    ) -> Task<Message> {
+        self.notify(
+            Level::Warning,
+            Origin::Settings,
+            Place::SettingsTab(tab),
+            action,
+            title,
+            None,
+        );
+        Task::none()
+    }
+
+    pub fn fail_main(
+        &mut self,
+        place: Place,
+        action: &str,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> Task<Message> {
+        self.fail_with(Origin::Main, place, action, title, detail)
+    }
+
+    /// Error text across all notices, for tests and diagnostics.
+    #[cfg(test)]
+    pub fn error_text(&self) -> String {
+        self.notices
+            .items()
+            .iter()
+            .filter(|notice| notice.level.is_error())
+            .map(|notice| notice.title.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    /// Non-error notice text across all notices, for tests and diagnostics.
+    #[cfg(test)]
+    pub fn notice_text(&self) -> String {
+        self.notices
+            .items()
+            .iter()
+            .filter(|notice| !notice.level.is_error())
+            .map(|notice| notice.title.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 }
 
@@ -52,9 +170,9 @@ pub enum Message {
     Refresh,
     SwitchProfile(String),
 
-    ProfilesLoaded(Result<data::Profiles, String>),
-    StatusLoaded(Result<Status, String>),
-    JarsLoaded(Result<JarsInfo, String>),
+    ProfilesLoaded(Result<data::Profiles, CallError>),
+    StatusLoaded(Result<Status, CallError>),
+    JarsLoaded(Result<JarsInfo, CallError>),
     SetFloatWindow(bool),
     SetStopDaemonOnExit(bool),
 
@@ -74,7 +192,7 @@ pub struct App {
 pub(crate) fn rpc_task<T, M>(
     profile: Option<String>,
     request: Request,
-    map: impl Fn(Result<T, String>) -> M + Send + 'static,
+    map: impl Fn(Result<T, CallError>) -> M + Send + 'static,
 ) -> Task<M>
 where
     T: DeserializeOwned + Send + 'static,
@@ -84,7 +202,7 @@ where
         async move {
             tokio::task::spawn_blocking(move || client::call(profile.as_deref(), request))
                 .await
-                .unwrap_or_else(|err| Err(format!("worker failed: {err}")))
+                .unwrap_or_else(|err| Err(CallError::message(format!("worker failed: {err}"))))
         },
         map,
     )
@@ -220,6 +338,7 @@ impl App {
                 None => Task::none(),
             },
             Message::Tick => {
+                self.shared.notices.expire(std::time::Instant::now());
                 if self.shared.busy {
                     return Task::none();
                 }
@@ -232,6 +351,7 @@ impl App {
             Message::SwitchProfile(name) => self.switch_profile(name),
             Message::ProfilesLoaded(result) => match result {
                 Ok(response) => {
+                    self.shared.resolve(Origin::Main, "profiles");
                     self.shared.profiles = response.profiles;
                     if !self
                         .shared
@@ -252,42 +372,73 @@ impl App {
                     }
                     Task::none()
                 }
-                Err(err) => self.shared.fail(format!("profiles: {err}")),
+                Err(err) => self.shared.fail_main(
+                    Place::Toast,
+                    "profiles",
+                    "Could not load profiles.",
+                    Some(err.details()),
+                ),
             },
             Message::StatusLoaded(result) => match result {
                 Ok(status) => {
+                    self.shared.resolve(Origin::Main, "status");
                     self.shared.status = Some(status);
                     Task::none()
                 }
-                Err(err) => self.shared.fail(format!("status: {err}")),
+                Err(err) => self.shared.fail_main(
+                    Place::Toast,
+                    "status",
+                    "Daemon unreachable.",
+                    Some(err.details()),
+                ),
             },
             Message::JarsLoaded(result) => match result {
                 Ok(jars) => {
+                    self.shared.resolve(Origin::Main, "jars");
                     self.shared.jars = Some(jars);
                     Task::none()
                 }
-                Err(err) => self.shared.fail(format!("jars: {err}")),
+                Err(err) => self.shared.fail_main(
+                    Place::Toast,
+                    "jars",
+                    "Could not load tools.",
+                    Some(err.details()),
+                ),
             },
             Message::SetFloatWindow(value) => {
                 self.shared.gui.float_window = value;
                 self.shared.gui.save();
                 let expected = self.open_window_count();
                 std::thread::spawn(move || client::float_current(value, expected));
-                self.shared.notice = if value {
-                    "Hyprland: hyprmcsr windows are switched to floating.".to_string()
-                } else {
-                    "Hyprland: hyprmcsr windows are switched to tiling.".to_string()
-                };
+                self.shared.notify(
+                    Level::Info,
+                    Origin::Settings,
+                    Place::Toast,
+                    "gui.float",
+                    if value {
+                        "Hyprland: hyprmcsr windows are switched to floating."
+                    } else {
+                        "Hyprland: hyprmcsr windows are switched to tiling."
+                    },
+                    None,
+                );
                 Task::none()
             }
             Message::SetStopDaemonOnExit(value) => {
                 self.shared.gui.stop_daemon_on_exit = value;
                 self.shared.gui.save();
-                self.shared.notice = if value {
-                    "The daemon will stop when this window is closed.".to_string()
-                } else {
-                    "The daemon keeps running after this window is closed.".to_string()
-                };
+                self.shared.notify(
+                    Level::Info,
+                    Origin::Settings,
+                    Place::Toast,
+                    "gui.stop-daemon",
+                    if value {
+                        "The daemon will stop when this window is closed."
+                    } else {
+                        "The daemon keeps running after this window is closed."
+                    },
+                    None,
+                );
                 Task::none()
             }
             Message::Main(message) => self.main.update(message, &mut self.shared),

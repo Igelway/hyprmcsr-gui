@@ -8,10 +8,10 @@ use iced::{Alignment, Element, Fill, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::client::{self, Ignored};
+use crate::client::{self, CallError, Ignored};
 use crate::data::{self, MonitorData};
 use crate::monitor_editor::{LayoutEditor, MonitorBox};
-use crate::settings::{self, Data, Reload};
+use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, monitor_field, status_dot, t_accent, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{MonitorLayout, MonitorOutput, Monitors};
@@ -519,15 +519,26 @@ impl Tab {
         shared: &mut Shared,
     ) -> Task<app::Message> {
         if self.data.is_none() {
-            return shared.fail("Monitor configuration is not loaded.");
+            return shared.fail_settings(
+                SettingsTab::Monitors,
+                "monitors.save",
+                "Monitor configuration is not loaded.",
+            );
         }
         let config = serde_json::to_value(&self.config).ok();
         shared.busy = true;
-        shared.error.clear();
         app::rpc_task(
             Some(shared.profile.clone()),
             Request::MonitorsSet { config },
-            move |result| settings::done_message(label, Reload::Monitors, result),
+            move |result| {
+                settings::done_message(
+                    label,
+                    "monitors.save",
+                    SettingsTab::Monitors,
+                    Reload::Monitors,
+                    result,
+                )
+            },
         )
     }
 
@@ -541,13 +552,16 @@ impl Tab {
             Message::Refresh => Task::done(app::Message::Refresh),
             Message::MonitorEnabled(value) => {
                 if self.data.is_none() {
-                    return shared.fail("Monitor configuration is not loaded.");
+                    return shared.fail_settings(
+                        SettingsTab::Monitors,
+                        "monitors.toggle",
+                        "Monitor configuration is not loaded.",
+                    );
                 }
                 self.config.enabled = Some(value);
                 self.sync_monitor_json();
                 let config = serde_json::to_value(&self.config).ok();
                 shared.busy = true;
-                shared.error.clear();
                 let label = if value {
                     "Monitors enabled for sessions.".to_string()
                 } else {
@@ -556,7 +570,15 @@ impl Tab {
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::MonitorsSet { config },
-                    move |result| settings::done_message(label.clone(), Reload::Monitors, result),
+                    move |result| {
+                        settings::done_message(
+                            label.clone(),
+                            "monitors.toggle",
+                            SettingsTab::Monitors,
+                            Reload::Monitors,
+                            result,
+                        )
+                    },
                 )
             }
             Message::MonitorSetText { field, value } => {
@@ -680,7 +702,11 @@ impl Tab {
             }
             Message::MonitorUseCurrent => {
                 let Some(monitor_data) = self.data.as_ref() else {
-                    return shared.fail("No monitors detected to capture.");
+                    return shared.fail_settings(
+                        SettingsTab::Monitors,
+                        "monitors.capture",
+                        "No monitors detected to capture.",
+                    );
                 };
                 let outputs: BTreeMap<String, EditorOutput> = monitor_data
                     .monitors
@@ -702,7 +728,11 @@ impl Tab {
                     })
                     .collect();
                 if outputs.is_empty() {
-                    return shared.fail("No monitors detected to capture.");
+                    return shared.fail_settings(
+                        SettingsTab::Monitors,
+                        "monitors.capture",
+                        "No monitors detected to capture.",
+                    );
                 }
                 self.editor.selected = outputs.keys().next().cloned();
                 match self.editor.kind {
@@ -755,12 +785,15 @@ impl Tab {
             }
             Message::MonitorsApply => {
                 if self.data.is_none() {
-                    return shared.fail("Monitor configuration is not loaded.");
+                    return shared.fail_settings(
+                        SettingsTab::Monitors,
+                        "monitors.apply",
+                        "Monitor configuration is not loaded.",
+                    );
                 }
                 let config = serde_json::to_value(&self.config).ok();
                 let profile = shared.profile.clone();
                 shared.busy = true;
-                shared.error.clear();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -774,21 +807,34 @@ impl Tab {
                             )
                         })
                         .await
-                        .unwrap_or_else(|err| Err(format!("worker failed: {err}")))
+                        .unwrap_or_else(|err| {
+                            Err(CallError::message(format!("worker failed: {err}")))
+                        })
                     },
                     |result| {
-                        settings::done_message("Monitor layout applied.", Reload::Monitors, result)
+                        settings::done_message(
+                            "Monitor layout applied.",
+                            "monitors.apply",
+                            SettingsTab::Monitors,
+                            Reload::Monitors,
+                            result,
+                        )
                     },
                 )
             }
             Message::MonitorsRestore => {
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::MonitorsRestore {},
                     |result| {
-                        settings::done_message("Monitor layout restored.", Reload::Monitors, result)
+                        settings::done_message(
+                            "Monitor layout restored.",
+                            "monitors.restore",
+                            SettingsTab::Monitors,
+                            Reload::Monitors,
+                            result,
+                        )
                     },
                 )
             }
@@ -1278,9 +1324,10 @@ mod tests {
 
         assert_eq!(tab.config.enabled, before);
         assert_eq!(
-            shared.error, "Monitor configuration is not loaded.",
+            shared.error_text(),
+            "Monitor configuration is not loaded.",
             "{}",
-            shared.error
+            shared.error_text()
         );
         assert!(!shared.busy);
     }
