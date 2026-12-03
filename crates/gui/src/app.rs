@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use iced::{Task, Theme, window};
+use iced::{Size, Task, Theme, window};
 use serde::de::DeserializeOwned;
 
 use crate::client::{self, CallError, GuiSettings};
@@ -17,6 +17,7 @@ pub const APP_ID: &str = "hyprmcsr";
 #[derive(Default)]
 pub struct Shared {
     pub gui: GuiSettings,
+    pub settings_width: f32,
     pub profiles: Vec<ProfileEntry>,
     pub profile: String,
     pub status: Option<Status>,
@@ -164,6 +165,7 @@ impl Shared {
 pub enum Message {
     WindowOpened(window::Id),
     WindowClosed(window::Id),
+    WindowResized(window::Id, Size),
     OpenSettings,
     CloseSettings,
     Tick,
@@ -284,6 +286,7 @@ impl App {
     pub fn subscription(&self) -> iced::Subscription<Message> {
         iced::Subscription::batch([
             window::close_events().map(Message::WindowClosed),
+            window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
             iced::time::every(Duration::from_secs(2)).map(|_| Message::Tick),
         ])
     }
@@ -324,11 +327,19 @@ impl App {
                 }
                 Task::none()
             }
+            Message::WindowResized(id, size) => {
+                if Some(id) == self.settings_id {
+                    self.shared.settings_width = size.width;
+                }
+                Task::none()
+            }
             Message::OpenSettings => {
                 if self.settings_id.is_some() {
                     return Task::none();
                 }
-                let (id, open) = window::open(settings_window_settings());
+                let settings = settings_window_settings();
+                self.shared.settings_width = settings.size.width;
+                let (id, open) = window::open(settings);
                 self.settings_id = Some(id);
                 let open = open.map(Message::WindowOpened);
                 Task::batch([open, settings::tasks(&self.shared.profile)])

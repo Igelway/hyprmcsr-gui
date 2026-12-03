@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use iced::widget::text::Wrapping;
 use iced::widget::{
     button, canvas, column, container, horizontal_rule, horizontal_space, pick_list, row, text,
     text_editor, text_input, toggler,
@@ -140,6 +141,22 @@ impl Message {
                 | Message::MonitorJsonApply
                 | Message::MonitorsSave
         )
+    }
+}
+
+const NARROW_HEADER_WIDTH: f32 = 480.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderLayout {
+    Inline,
+    Stacked,
+}
+
+fn header_layout(window_width: f32) -> HeaderLayout {
+    if window_width > 0.0 && window_width < NARROW_HEADER_WIDTH {
+        HeaderLayout::Stacked
+    } else {
+        HeaderLayout::Inline
     }
 }
 
@@ -841,7 +858,7 @@ impl Tab {
         }
     }
 
-    pub fn view(&self, _data: &Data, _shared: &Shared) -> Element<'_, Message> {
+    pub fn view(&self, _data: &Data, shared: &Shared) -> Element<'_, Message> {
         let data_ref = self.data.as_ref();
         let enabled = self.config.enabled.unwrap_or(false);
         let error = data_ref
@@ -859,25 +876,32 @@ impl Tab {
             .map(|monitor| monitor.name.clone())
             .unwrap_or_default();
 
-        let header = card(
-            row![
-                column![
-                    text("Monitors").size(18),
-                    t_muted(
-                        "Optional session monitor setup: Minecraft opens on the focused monitor, \
-                         so the session applies its MCSR mode there and restores it on exit."
-                    )
-                    .size(12),
-                ]
-                .spacing(3),
-                horizontal_space(),
-                toggler(enabled)
-                    .label("Apply for sessions")
-                    .on_toggle(Message::MonitorEnabled),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        );
+        let description = column![
+            text("Monitors").size(18),
+            t_muted(
+                "Optional session monitor setup: Minecraft opens on the focused monitor, \
+                 so the session applies its MCSR mode there and restores it on exit."
+            )
+            .size(12)
+            .wrapping(Wrapping::Word),
+        ]
+        .spacing(3)
+        .width(Fill);
+
+        let toggle = toggler(enabled)
+            .label("Apply for sessions")
+            .on_toggle(Message::MonitorEnabled);
+
+        let header_body: Element<'_, Message> = match header_layout(shared.settings_width) {
+            HeaderLayout::Inline => row![description, toggle]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .width(Fill)
+                .into(),
+            HeaderLayout::Stacked => column![description, toggle].spacing(8).width(Fill).into(),
+        };
+
+        let header = card(header_body);
 
         let mut detected = column![].spacing(6);
         if monitors.is_empty() {
@@ -1316,10 +1340,18 @@ fn add_current(mut options: Vec<String>, current: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Tab};
+    use super::{HeaderLayout, Message, Tab, header_layout};
     use crate::app::Shared;
     use crate::settings::Data;
     use iced::widget::text_editor;
+
+    #[test]
+    fn header_stacks_only_below_the_breakpoint() {
+        assert_eq!(header_layout(0.0), HeaderLayout::Inline);
+        assert_eq!(header_layout(479.0), HeaderLayout::Stacked);
+        assert_eq!(header_layout(480.0), HeaderLayout::Inline);
+        assert_eq!(header_layout(980.0), HeaderLayout::Inline);
+    }
 
     #[test]
     fn monitor_toggle_is_refused_before_config_loads() {
