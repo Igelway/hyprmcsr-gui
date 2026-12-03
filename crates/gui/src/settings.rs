@@ -737,7 +737,7 @@ fn confirm_bar(prompt: &str, action: &ConfirmAction) -> Element<'static, Message
 
 #[cfg(test)]
 mod tests {
-    use super::{config_payload, Message, ProfileRefresh, Reload, Settings};
+    use super::{Message, ProfileRefresh, Reload, Settings, config_payload};
     use crate::app::Shared;
     use crate::data::{Binds, MonitorData, ProfileDetail};
     use hyprmcsr_core::config::{Command, ModeConfig, Profile};

@@ -163,10 +163,12 @@ mod tests {
             .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, vec!["copy", "main", "ranked"]);
-        assert!(listed
-            .profiles
-            .iter()
-            .any(|entry| entry.is_current && entry.name == "main"));
+        assert!(
+            listed
+                .profiles
+                .iter()
+                .any(|entry| entry.is_current && entry.name == "main")
+        );
 
         let detail = get(&paths, "copy").unwrap();
         assert_eq!(detail.name, "copy");

@@ -12,7 +12,7 @@ use hyprmcsr_core::modes;
 use hyprmcsr_core::observer::Engine;
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::state::StateStore;
-use hyprmcsr_core::state_machine::{binds_allowed, read_live, wall_lock_from_env, Action};
+use hyprmcsr_core::state_machine::{Action, binds_allowed, read_live, wall_lock_from_env};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -25,7 +25,8 @@ impl EnvGuard {
         let mut saved = Vec::new();
         for (key, value) in pairs {
             saved.push((*key, std::env::var_os(key)));
-            std::env::set_var(key, value);
+            // FIXME: Audit that the environment access only happens in single-threaded code.
+            unsafe { std::env::set_var(key, value) };
         }
         Self { saved }
     }
@@ -35,8 +36,10 @@ impl Drop for EnvGuard {
     fn drop(&mut self) {
         for (key, value) in self.saved.drain(..).rev() {
             match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
+                // FIXME: Audit that the environment access only happens in single-threaded code.
+                Some(value) => unsafe { std::env::set_var(key, value) },
+                // FIXME: Audit that the environment access only happens in single-threaded code.
+                None => unsafe { std::env::remove_var(key) },
             }
         }
     }
@@ -285,10 +288,12 @@ fn wall_world_and_loading_transitions_with_fake_hyprctl() {
         r#"{"world":null,"screen":{"class":"me.contaria.seedqueue.gui.wall.SeedQueueWallScreen"}}"#,
     );
     let event = tick(&mut engine).expect("wall event");
-    assert!(event
-        .actions
-        .iter()
-        .any(|action| matches!(action, Action::SetBinds(false))));
+    assert!(
+        event
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::SetBinds(false)))
+    );
     assert_eq!(store.current_mode().unwrap(), "normal");
     assert!(!store.binds_enabled().unwrap());
     let calls = fs::read_to_string(&fixture.calls).unwrap();
@@ -306,10 +311,12 @@ fn wall_world_and_loading_transitions_with_fake_hyprctl() {
         r#"{"world":{"path":"/saves/a"},"screen":{"class":"net.minecraft.class_435"}}"#,
     );
     let event = tick(&mut engine).expect("world loading event");
-    assert!(event
-        .actions
-        .iter()
-        .any(|action| matches!(action, Action::ForceMode(mode) if mode == "normal")));
+    assert!(
+        event
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::ForceMode(mode) if mode == "normal"))
+    );
     assert!(store.binds_enabled().unwrap());
 
     // Loading another world from a user mode again forces normal.
@@ -339,10 +346,12 @@ fn wall_lock_and_legacy_source() {
     let mut engine = Engine::new(fixture.paths.clone(), profile, Hyprland::process());
     engine.set_observing(true);
     let event = tick(&mut engine).expect("legacy wall event");
-    assert!(event
-        .actions
-        .iter()
-        .any(|action| matches!(action, Action::SetBinds(false))));
+    assert!(
+        event
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::SetBinds(false)))
+    );
     assert_eq!(store.current_mode().unwrap(), "normal");
 
     // Keypress guard: the wall file is fresh → blocked.
@@ -443,7 +452,8 @@ fn generates_legacy_and_lua_binds() {
     assert!(calls.contains("-q keyword bind ,HOME,exec,/bin/hyprmcsr -h test toggle-binds"));
     assert!(calls.contains("-q keyword unbind ,H"));
 
-    std::env::set_var("FAKE_PROVIDER", "lua");
+    // FIXME: Audit that the environment access only happens in single-threaded code.
+    unsafe { std::env::set_var("FAKE_PROVIDER", "lua") };
     fs::write(&fixture.calls, "").unwrap();
     let hypr = Hyprland::process();
     assert_eq!(hypr.mode(), hyprmcsr_core::hyprland::IpcMode::Lua);
@@ -528,12 +538,16 @@ fn dependency_check_sees_fake_tools() {
             .collect::<Vec<_>>(),
         ["hyprctl"]
     );
-    assert!(report
-        .optional
-        .iter()
-        .any(|dep| dep.name == "pactl" && dep.found));
-    assert!(report
-        .optional
-        .iter()
-        .any(|dep| dep.name == "java" && dep.found));
+    assert!(
+        report
+            .optional
+            .iter()
+            .any(|dep| dep.name == "pactl" && dep.found)
+    );
+    assert!(
+        report
+            .optional
+            .iter()
+            .any(|dep| dep.name == "java" && dep.found)
+    );
 }

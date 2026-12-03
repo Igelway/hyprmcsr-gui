@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use iced::{window, Task, Theme};
+use iced::{Task, Theme, window};
 use serde::de::DeserializeOwned;
 
 use crate::client::{self, GuiSettings};

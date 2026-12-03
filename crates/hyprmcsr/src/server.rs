@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fs2::FileExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{broadcast, mpsc, oneshot, Notify};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tracing::{debug, info, warn};
 
 use hyprmcsr_core::config::{self, Profile};
 use hyprmcsr_core::hyprland::Hyprland;
-use hyprmcsr_core::observer::{spawn_observer, Engine, ObserverHandle};
+use hyprmcsr_core::observer::{Engine, ObserverHandle, spawn_observer};
 use hyprmcsr_core::paths::{self, Paths};
 use hyprmcsr_core::protocol::{
     AudioStatusReport, BindsCustomReport, BindsToggleReport, ConfigValue, DaemonStatus,
@@ -24,8 +24,8 @@ use hyprmcsr_core::protocol::{
 };
 use hyprmcsr_core::state::StateStore;
 use hyprmcsr_core::{
-    audio, binds, deps, instances, jars, log, modes, monitors, profiles, programs, repositories,
-    session, settings, status, version, worlds, wrapper, Error, Result,
+    Error, Result, audio, binds, deps, instances, jars, log, modes, monitors, profiles, programs,
+    repositories, session, settings, status, version, worlds, wrapper,
 };
 
 #[derive(Clone)]

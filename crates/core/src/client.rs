@@ -3,12 +3,12 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::paths::Paths;
 use crate::protocol::Request;
@@ -177,7 +177,7 @@ pub fn acquire_lease(socket: &Path, timeout: Duration) -> std::result::Result<Le
                             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                         ) =>
                     {
-                        continue
+                        continue;
                     }
                     Err(_) => break,
                 }

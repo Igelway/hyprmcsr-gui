@@ -10,7 +10,7 @@ use crate::commands::ChildEnv;
 use crate::config::{self, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::Hyprland;
-use crate::paths::{expand_tilde, Env, Paths};
+use crate::paths::{Env, Paths, expand_tilde};
 use crate::state::StateSnapshot;
 
 pub const FLATPAK_APP: &str = "org.prismlauncher.PrismLauncher";

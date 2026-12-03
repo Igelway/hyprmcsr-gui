@@ -1,10 +1,10 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/core", "crates/hyprmcsr", "crates/gui"]
 
 [workspace.package]
 version = "0.0.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 description = "Minecraft speedrunning automation for Hyprland, rewritten in Rust"

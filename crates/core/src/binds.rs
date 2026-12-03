@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 use tracing::{debug, info};
 
-use crate::commands::{run_commands, ChildEnv, RunMode};
+use crate::commands::{ChildEnv, RunMode, run_commands};
 use crate::config::{self, BindCommands, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::Hyprland;

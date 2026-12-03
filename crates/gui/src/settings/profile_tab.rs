@@ -602,7 +602,7 @@ impl Tab {
 
 #[cfg(test)]
 mod tests {
-    use super::{mcsr_text_fields, Message, Tab};
+    use super::{Message, Tab, mcsr_text_fields};
     use crate::app::Shared;
     use crate::settings::Data;
     use hyprmcsr_core::config::{McsrLauncher, Profile};

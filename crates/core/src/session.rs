@@ -4,7 +4,7 @@ use std::time::Duration;
 use tracing::{debug, info, warn};
 
 use crate::binds;
-use crate::commands::{spawn_detached, ChildEnv, RunMode};
+use crate::commands::{ChildEnv, RunMode, spawn_detached};
 use crate::config::{self, LauncherBackend, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::Hyprland;
