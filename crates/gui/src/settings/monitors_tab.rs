@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, canvas, column, container, horizontal_rule, horizontal_space, pick_list, row, text,
-    text_editor, text_input, toggler,
+    button, canvas, column, container, pick_list, row, rule, space, text, text_editor, text_input,
+    toggler,
 };
 use iced::{Alignment, Element, Fill, Length, Task};
 use serde_json::Value;
@@ -928,7 +928,7 @@ impl Tab {
                 line = line.push(t_muted("disconnected").size(11));
             }
             line = line.push(t_muted(monitor.mode.clone()).size(12));
-            line = line.push(horizontal_space());
+            line = line.push(space::horizontal());
             line = line.push(
                 t_muted(format!(
                     "{}×{} · scale {} · {} Hz",
@@ -1091,7 +1091,7 @@ impl Tab {
         let mut advanced_card = column![
             row![
                 advanced_toggle,
-                horizontal_space(),
+                space::horizontal(),
                 t_muted("Position, scale, alignment and raw JSON").size(11),
             ]
             .align_y(Alignment::Center),
@@ -1138,7 +1138,7 @@ impl Tab {
                     );
             }
             advanced_fields = advanced_fields
-                .push(horizontal_rule(1))
+                .push(rule::horizontal(1))
                 .push(t_muted("Raw configuration (JSON)").size(12))
                 .push(
                     text_editor(&self.json)
@@ -1190,7 +1190,7 @@ impl Tab {
                         .size(12),
                     ]
                     .spacing(3),
-                    horizontal_space(),
+                    space::horizontal(),
                     segmented,
                 ]
                 .align_y(Alignment::Center),
@@ -1199,7 +1199,7 @@ impl Tab {
                     toggler(self.editor.snap)
                         .label("Snap to grid and monitor edges")
                         .on_toggle(Message::MonitorSnap),
-                    horizontal_space(),
+                    space::horizontal(),
                     button(text("Use current positions"))
                         .on_press(Message::MonitorUseCurrent)
                         .style(style::secondary_button),

@@ -1,6 +1,4 @@
-use iced::widget::{
-    Stack, button, column, container, horizontal_space, row, scrollable, text, text_editor,
-};
+use iced::widget::{Stack, button, column, container, row, scrollable, space, text, text_editor};
 use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
@@ -722,7 +720,7 @@ impl Settings {
                 t_muted(format!("Profile: {}", shared.profile)).size(12)
             ]
             .spacing(2),
-            horizontal_space(),
+            space::horizontal(),
             button(text("Refresh"))
                 .on_press(Message::Refresh)
                 .style(style::secondary_button),
@@ -842,7 +840,7 @@ fn confirm_bar(prompt: &str, action: &ConfirmAction) -> Element<'static, Message
     container(
         row![
             text(prompt.to_string()),
-            horizontal_space(),
+            space::horizontal(),
             button(text("Confirm"))
                 .on_press(action.message())
                 .style(style::danger_button),

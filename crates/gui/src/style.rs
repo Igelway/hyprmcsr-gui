@@ -140,6 +140,7 @@ pub fn hero(_theme: &Theme) -> container::Style {
             offset: iced::Vector::new(0.0, 12.0),
             blur_radius: 32.0,
         },
+        ..container::Style::default()
     }
 }
 
@@ -262,7 +263,7 @@ pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
 pub fn dropdown(_theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let (background, border_color) = match status {
         pick_list::Status::Hovered => (Color::from_rgb8(0x26, 0x2d, 0x38), accent()),
-        pick_list::Status::Opened => (panel_alt(), accent()),
+        pick_list::Status::Opened { .. } => (panel_alt(), accent()),
         pick_list::Status::Active => (panel_alt(), border_strong()),
     };
     pick_list::Style {
@@ -290,6 +291,7 @@ pub fn dropdown_menu(_theme: &Theme) -> menu::Style {
         text_color: text_color(),
         selected_text_color: accent(),
         selected_background: Background::Color(panel_alt()),
+        shadow: Shadow::default(),
     }
 }
 

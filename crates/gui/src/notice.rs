@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{Column, button, column, container, horizontal_space, row, text};
+use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Length};
 
 use crate::settings::SettingsTab;
@@ -232,7 +232,7 @@ where
     );
 
     container(
-        row![body, horizontal_space(), controls]
+        row![body, space::horizontal(), controls]
             .spacing(10)
             .align_y(Alignment::Center),
     )
