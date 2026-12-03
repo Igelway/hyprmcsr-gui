@@ -1,0 +1,162 @@
+# Kanata
+
+> Adapted for the Rust rewrite from the archived Relacibo/hyprmcsr guide (MIT).
+> See [ATTRIBUTION.md](./ATTRIBUTION.md) and the [guide index](./README.md).
+
+Kanata is a user-configured input-remapping program
+([jtroo/kanata](https://github.com/jtroo/kanata)). It is **not** a bundled
+dependency of hyprmcsr: `hyprmcsr deps` does not list it, and nothing starts it
+unless you add it to the profile.
+
+hyprmcsr can start and stop Kanata as part of session automation. The common
+pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
+
+## Recommended workflow
+
+- Add the Kanata start command to `onStart`.
+- Add the matching stop command to `onDestroy`.
+- Start with `--cfg /path/to/your/config.kbd` when you use a custom config.
+- Kanata itself usually does **not** require root on Linux. Only add an
+  `NOPASSWD` sudoers rule if a command you start actually needs root; the old
+  `requireSudo` profile switch no longer exists.
+- Track the process with a PID file under `$STATE_DIR` so `onDestroy` stops the
+  same process that `onStart` started.
+
+## Example profile integration
+
+```json
+{
+  "onStart": [
+    {
+      "if": "[ \"$PROFILE\" = \"coop\" ]",
+      "exec": "JAR_WORKDIR=\"$HOME/.config/NinjaLink\" $HYPRMCSR run-jar NinjaLink"
+    },
+    "$HYPRMCSR run-jar Ninjabrain-Bot",
+    {
+      "exec": "obs --startreplaybuffer",
+      "if": "! pgrep -x obs >/dev/null"
+    },
+    "kanata --cfg ~/.config/kanata/kanata.kbd & echo $! > \"$STATE_DIR/kanata.pid\""
+  ],
+  "onDestroy": [
+    "kill \"$(cat \"$STATE_DIR/kanata.pid\")\" >/dev/null 2>&1 || true"
+  ]
+}
+```
+
+- `onStart` and `onDestroy` entries are strings or objects with `exec` and an
+  optional `if`; see [Configuration](./004-configuration.md).
+- The PID file path in `onStart` and the path in `onDestroy` must match
+  **exactly**. Use `$STATE_DIR/...` rather than a hardcoded `/tmp` path: the
+  state directory differs per profile and per runtime environment
+  ([../CONFIG.md](../CONFIG.md)).
+- `$STATE_DIR` is provided by the daemon command environment.
+
+## GUI Programs tab
+
+The **Programs** tab calls `programs.preview` and appends the generated
+`onStart` and optional `onDestroy` pair. A raw program such as Kanata gets the
+same `... & echo $! > "$STATE_DIR/<name>.pid"` start command and the matching
+`kill "$(cat "$STATE_DIR/<name>.pid")"` cleanup. Removing the entry also removes
+its generated PID cleanup.
+
+## Common Kanata commands
+
+```bash
+# Start with a config file (no root needed)
+kanata --cfg ~/.config/kanata/kanata.kbd
+
+# List devices / configuration information
+kanata --list
+
+# Stop Kanata safely
+pkill -f '^kanata ' || true
+```
+
+## Troubleshooting
+
+- If remaps do not apply, make sure Kanata is actually running and the config
+  path is correct.
+- If Kanata is not stopped when the session ends, the `onStart` and `onDestroy`
+  PID paths differ. Always use `$STATE_DIR/<name>.pid`.
+- If a command needs root, grant passwordless sudo for that exact command (see
+  [Configuration](./004-configuration.md)). The daemon cannot prompt for a
+  sudo password.
+
+## Example Kanata keyboard configuration
+
+The following is a concrete "QWERTZ" example you can use as a model. It defines
+`deflocalkeys-linux` for the German physical keys and a matching
+`defsrc`/`deflayer` setup for a default and an MCSR layer. To discover Linux
+input codes for custom keys, use `evtest` and press the physical key while
+monitoring the event output.
+
+```lisp
+(defcfg
+  process-unmapped-keys yes
+)
+
+(deflocalkeys-linux
+  ^    41
+  ß    12
+  ´    13
+  ü    26
+  +    27
+  ö    39
+  ä    40
+  #    43
+  <    86
+  -    53
+)
+
+(defsrc
+  esc  f1   f2   f3   f4   f5   f6   f7   f8   f9   f10  f11  f12
+  ^    1    2    3    4    5    6    7    8    9    0    ß    ´    bspc
+  tab  q    w    e    r    t    z    u    i    o    p    ü    +    ret
+  caps a    s    d    f    g    h    j    k    l    ö    ä    #
+  lsft <    y    x    c    v    b    n    m    ,    .    -    rshft
+  lctl lmet lalt           spc            ralt rmet menu rctl
+  ins  home pgup del  end  pgdn
+  up   left down rght
+)
+
+(deflayer default
+  esc  f1   f2   f3   f4   f5   f6   f7   @tog_on f9 f10 f11  f12
+  ^    1    2    3    4    5    6    7    8    9    0    ß    ´    bspc
+  tab  q    w    e    r    t    z    u    i    o    p    ü    +    ret
+  caps a    s    d    f    g    h    j    k    l    ö    ä    #
+  lsft <    y    x    c    v    b    n    m    ,    .    -    rshft
+  lctl lmet lalt           spc            ralt rmet menu rctl
+  ins  home pgup del  end  pgdn
+  up   left down rght
+)
+
+(deflayer mcsr
+  esc  ret  ret  f3   ret  f5   f6   f7   @tog_off f9 f4 f11  f12
+  ^    1    2    3    4    5    6    7    8    9    0    ß    ´    bspc
+  tab  q    w    e    r    f16  z    u    i    o    p    ü    +    ret
+  ret  f15  s    d    f    g    f18  f17  k    l    ö    ä    #
+  lsft <    y    x    c    f3   @b_fork n m    ,    .    -    rshft
+  lctl 0    lalt           spc            ralt rmet ret  rctl
+  ins  home pgup del  end  pgdn
+  up   f19  f14  f23
+)
+
+(defalias
+  tog_on     (layer-switch mcsr)
+  tog_off    (layer-switch default)
+  b_fork     (fork b ret (lsft))
+)
+```
+
+The `@tog_on` / `@tog_off` aliases can be mapped to a key such as `F8` to
+toggle the MCSR layer on and off.
+
+> **Historical / needs updating:** the archived guide references
+> `example.default.profile.json` and a `requireSudo: true` field. The Rust
+> project has no example profile, and `requireSudo` was removed; use the
+> `NOPASSWD` approach when a command truly needs root.
+
+---
+
+Continue with [JAR download](./015-jar-download.md).

@@ -13,6 +13,8 @@ notice.
 
 ## Ported pages
 
+### Batch 1: core setup
+
 - [000 - Hyprland setup](./000-hyprland-setup.md) — required compositor,
   logging in and distribution notes.
 - [001 - Installation and setup](./001-install-and-setup.md) — requirements,
@@ -23,10 +25,27 @@ notice.
 - [004 - Configuration](./004-configuration.md) — the two configuration files,
   command syntax, environment variables and launcher settings.
 
-Later batches will add the remaining archived guide pages (PrismLauncher,
-audio splitting, keybinds and modes, OBS, Kanata, JAR tools, boat-eye,
-troubleshooting, links, comparison and Flatpak). Those pages do not exist in
-this repository yet.
+### Batch 2: launchers, audio, modes, capture and tools
+
+- [010 - PrismLauncher and Minecraft setup](./010-prismlauncher.md) — native
+  and Flatpak PrismLauncher, instance selection, wrapper and the MCSR Launcher
+  alternative.
+- [011 - Audio splitting](./011-audio-splitting.md) — the PipeWire splitter, the
+  `setup-audio-splitter` command and the daemon/GUI controls.
+- [012 - Keybinds and modes](./012-keybinds-and-modes.md) — `binds.*`,
+  `modeSwitch.*`, sizes, sensitivity and hotkey-only switching.
+- [013 - OBS setup](./013-obs-setup.md) — capture, the obs-vkcapture wrapper,
+  window matching and profile hooks.
+- [014 - Kanata](./014-kanata.md) — running a user-configured Kanata through
+  `onStart`/`onDestroy` and the `$STATE_DIR` PID pattern.
+- [015 - JAR download and optional tools](./015-jar-download.md) —
+  `repositories.json`, `run-jar`, ModCheck and helper tools.
+- [016 - Boat Eye](./016-boateye.md) — the `384x16384` mode, sensitivity,
+  bind and user hooks.
+
+Batch 3 (the remaining archived pages: troubleshooting, links, comparison and
+Flatpak) is **still pending**. Those pages do not exist in this repository yet,
+and the pages above do not link to them.
 
 ## Reference documentation
 
