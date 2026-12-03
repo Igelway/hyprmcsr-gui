@@ -14,6 +14,7 @@ use hyprmcsr_core::protocol::{
 
 pub mod advanced_tab;
 pub mod input_tab;
+pub mod json_editor;
 pub mod modes_tab;
 pub mod monitors_tab;
 pub mod profile_tab;
@@ -468,6 +469,16 @@ impl Settings {
         self.monitors_tab.reset();
     }
 
+    fn editor_expanded(&self) -> bool {
+        match self.tab {
+            SettingsTab::Advanced => self.advanced_tab.expanded,
+            SettingsTab::Monitors => {
+                self.monitors_tab.editor.advanced && self.monitors_tab.editor.expanded
+            }
+            _ => false,
+        }
+    }
+
     fn reload_for(&self, reload: Reload, shared: &Shared) -> Task<app::Message> {
         let profile = shared.profile.as_str();
         let profile_task = match reload.profile_refresh() {
@@ -807,7 +818,12 @@ impl Settings {
                 Message::NoticeToggle,
             ));
         }
-        stack = stack.push(scrollable(body).height(Fill).width(Fill));
+        let body: Element<'_, Message> = if self.editor_expanded() {
+            container(body).width(Fill).height(Fill).into()
+        } else {
+            scrollable(body).height(Fill).width(Fill).into()
+        };
+        stack = stack.push(body);
 
         let base: Element<'_, Message> = container(stack)
             .padding(18)

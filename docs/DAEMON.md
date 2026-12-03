@@ -162,8 +162,8 @@ hold only view state and never parse shell output. It is split into two windows:
   live session state (wall/loading/in-world, mode, binds, observer), Start and
   Stop, and a button that opens Settings.
 - **Settings window** — a separate OS window with tabs: Profile, Modes, Input,
-  Programs, Monitors, Tools & Repos, Advanced and System. The whole window
-  scrolls; the main window does not.
+  Programs, Monitors, Tools & Repos, Advanced and System. The window scrolls
+  except while an expanded raw JSON editor fills it; the main window does not.
 
 The **Advanced** tab is always available and holds the full profile JSON; there
 is no separate simple/advanced switch. There are no mode-switch buttons:
