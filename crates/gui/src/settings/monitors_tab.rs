@@ -9,12 +9,11 @@ use iced::{Alignment, Element, Fill, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::client::{self, CallError, Ignored};
 use crate::data::{self, MonitorData};
 use crate::monitor_editor::{LayoutEditor, MonitorBox};
 use crate::settings::{self, Data, Reload, SettingsTab, json_editor};
 use crate::style;
-use crate::ui::{card, monitor_field, status_dot, t_accent, t_muted, t_ok, t_warn};
+use crate::ui::{card, monitor_field, status_dot, t_accent, t_muted, t_warn};
 use hyprmcsr_core::config::{MonitorLayout, MonitorOutput, Monitors};
 use hyprmcsr_core::protocol::Request;
 
@@ -28,7 +27,7 @@ pub enum LayoutKind {
 impl LayoutKind {
     pub fn label(self) -> &'static str {
         match self {
-            LayoutKind::Start => "Start layout",
+            LayoutKind::Start => "Session layout",
             LayoutKind::Restore => "Restore layout",
         }
     }
@@ -56,7 +55,6 @@ pub struct Editor {
     pub input_x: String,
     pub input_y: String,
     pub input_scale: String,
-    pub form_scale: String,
 }
 
 impl Default for Editor {
@@ -74,7 +72,6 @@ impl Default for Editor {
             input_x: String::new(),
             input_y: String::new(),
             input_scale: "1".to_string(),
-            form_scale: "1".to_string(),
         }
     }
 }
@@ -101,14 +98,19 @@ impl Default for Tab {
 pub enum Message {
     Refresh,
     MonitorEnabled(bool),
-    MonitorSetText { field: String, value: String },
-    MonitorSetBool { field: String, value: bool },
-    MonitorScaleText(String),
+    MonitorModeSet {
+        kind: LayoutKind,
+        name: String,
+        mode: String,
+    },
     MonitorAdvancedToggle,
     MonitorEditorExpand,
     MonitorEditorKind(LayoutKind),
     MonitorSelect(String),
-    MonitorCanvasDrag { name: String, position: String },
+    MonitorCanvasDrag {
+        name: String,
+        position: String,
+    },
     MonitorModeInput(String),
     MonitorModePick(String),
     MonitorXInput(String),
@@ -120,8 +122,6 @@ pub enum Message {
     MonitorJsonAction(text_editor::Action),
     MonitorJsonApply,
     MonitorsSave,
-    MonitorsApply,
-    MonitorsRestore,
 }
 
 impl Message {
@@ -129,9 +129,7 @@ impl Message {
         matches!(
             self,
             Message::MonitorEnabled(_)
-                | Message::MonitorSetText { .. }
-                | Message::MonitorSetBool { .. }
-                | Message::MonitorScaleText(_)
+                | Message::MonitorModeSet { .. }
                 | Message::MonitorCanvasDrag { .. }
                 | Message::MonitorModeInput(_)
                 | Message::MonitorModePick(_)
@@ -256,6 +254,61 @@ fn outputs_from_config_layout(layout: Option<&MonitorLayout>) -> BTreeMap<String
         .unwrap_or_default()
 }
 
+/// Explicit per-monitor layouts win, including their preserved unknown fields.
+/// Profiles that only use the legacy primary/secondary fields fall back to the
+/// layouts the daemon already resolved for the editor.
+fn editor_layout(
+    config_layout: Option<&MonitorLayout>,
+    effective: &BTreeMap<String, data::ResolvedOutput>,
+) -> BTreeMap<String, EditorOutput> {
+    if config_layout.is_some_and(|layout| !layout.is_empty()) {
+        outputs_from_config_layout(config_layout)
+    } else {
+        outputs_from_layouts(effective)
+    }
+}
+
+fn current_outputs(monitors: &[data::MonitorInfo]) -> BTreeMap<String, EditorOutput> {
+    monitors
+        .iter()
+        .filter(|monitor| !monitor.disabled)
+        .map(|monitor| {
+            (
+                monitor.name.clone(),
+                EditorOutput {
+                    mode: nonempty(monitor.mode.clone()),
+                    position: Some(format!(
+                        "{}x{}",
+                        monitor.x.round() as i64,
+                        monitor.y.round() as i64
+                    )),
+                    scale: Some(monitor.scale),
+                    extra: BTreeMap::new(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Every connected monitor gets an explicit entry, so a session sets all of
+/// them and Minecraft finds the right mode whichever one is focused at launch.
+fn ensure_connected(layout: &mut BTreeMap<String, EditorOutput>, monitors: &[data::MonitorInfo]) {
+    for monitor in monitors.iter().filter(|monitor| !monitor.disabled) {
+        layout
+            .entry(monitor.name.clone())
+            .or_insert_with(|| EditorOutput {
+                mode: nonempty(monitor.mode.clone()),
+                position: Some(format!(
+                    "{}x{}",
+                    monitor.x.round() as i64,
+                    monitor.y.round() as i64
+                )),
+                scale: Some(monitor.scale),
+                extra: BTreeMap::new(),
+            });
+    }
+}
+
 pub fn load_task(profile: &str) -> Task<app::Message> {
     app::rpc_task(
         Some(profile.to_string()),
@@ -285,78 +338,36 @@ impl Tab {
         let mut config: Monitors =
             serde_json::from_value(merged).unwrap_or_else(|_| Monitors::defaults());
 
-        // Minecraft opens on the focused monitor, so make the session monitor
-        // follow it instead of a stale default.
-        let connected: Vec<&data::MonitorInfo> =
-            data.monitors.iter().filter(|m| !m.disabled).collect();
-        let active = data
-            .monitors
-            .iter()
-            .find(|m| !m.disabled && m.focused)
-            .or_else(|| connected.first().copied());
-        let configured_primary = config.primary.as_deref().unwrap_or_default().to_string();
-        let primary_connected = connected.iter().any(|m| m.name == configured_primary);
-        let single = connected.len() == 1;
-        let mut hint = String::new();
-        if let Some(active) = active {
-            if !saved || !primary_connected {
-                config.primary = Some(active.name.clone());
-                config.primary_position = Some(format!(
-                    "{}x{}",
-                    active.x.round() as i64,
-                    active.y.round() as i64
-                ));
-                config.scale = Some(active.scale);
-                if !saved {
-                    config.primary_start_mode = Some(active.mode.clone());
-                    config.primary_restore_mode = Some(active.mode.clone());
-                }
-                hint = if saved {
-                    format!(
-                        "Configured monitor was not connected; using the active monitor {}.",
-                        active.name
-                    )
-                } else {
-                    format!("Using the active monitor {}.", active.name)
-                };
-            } else if single {
-                hint = format!("Only one monitor detected: {}.", active.name);
-            }
-
-            if !saved {
-                match connected.iter().find(|m| m.name != active.name) {
-                    Some(other) => config.secondary = Some(other.name.clone()),
-                    None => {
-                        config.secondary = Some("none".to_string());
-                        config.align_secondary = Some(false);
-                        config.restore_secondary = Some(false);
-                    }
-                }
-            }
-
-            if single {
-                if config.secondary() == active.name {
-                    config.secondary = Some("none".to_string());
-                }
-                config.align_secondary = Some(false);
-                config.restore_secondary = Some(false);
-            }
+        if saved {
+            let layouts = data.layouts.clone().unwrap_or_default();
+            self.editor.start = editor_layout(config.start_layout.as_ref(), &layouts.start);
+            self.editor.restore = editor_layout(config.restore_layout.as_ref(), &layouts.restore);
+        } else {
+            // A fresh profile starts from what the monitors currently use. Drop
+            // the legacy primary/secondary defaults so saving writes a clean
+            // per-monitor layout instead of a stale pair.
+            config.primary = None;
+            config.primary_start_mode = None;
+            config.primary_restore_mode = None;
+            config.primary_position = None;
+            config.secondary = None;
+            config.align_secondary = None;
+            config.restore_secondary = None;
+            config.start_layout = None;
+            config.restore_layout = None;
+            self.editor.start = current_outputs(&data.monitors);
+            self.editor.restore = self.editor.start.clone();
         }
+        ensure_connected(&mut self.editor.start, &data.monitors);
+        ensure_connected(&mut self.editor.restore, &data.monitors);
 
         self.config = config;
-        self.sync_monitor_json();
-        self.editor.form_scale = format!("{}", self.config.scale());
-        let layouts = data.layouts.clone().unwrap_or_default();
-        self.editor.start = outputs_from_layouts(&layouts.start);
-        self.editor.restore = outputs_from_layouts(&layouts.restore);
+        self.sync_monitor_layouts();
         self.editor.message = data
             .error
             .clone()
             .filter(|error| !error.is_empty())
             .unwrap_or_default();
-        if self.editor.message.is_empty() && !hint.is_empty() {
-            self.editor.message = hint;
-        }
         self.data = Some(data);
         let selection_valid = self
             .editor
@@ -579,7 +590,9 @@ impl Tab {
                     );
                 }
                 self.config.enabled = Some(value);
-                self.sync_monitor_json();
+                // Persist the per-monitor layout captured in the editor, not the
+                // legacy primary/secondary fields.
+                self.sync_monitor_layouts();
                 let config = serde_json::to_value(&self.config).ok();
                 shared.busy = true;
                 let label = if value {
@@ -601,35 +614,13 @@ impl Tab {
                     },
                 )
             }
-            Message::MonitorSetText { field, value } => {
-                match field.as_str() {
-                    "primary" => self.config.primary = Some(value),
-                    "secondary" => self.config.secondary = Some(value),
-                    "primaryStartMode" => self.config.primary_start_mode = Some(value),
-                    "primaryRestoreMode" => self.config.primary_restore_mode = Some(value),
-                    "primaryPosition" => self.config.primary_position = Some(value),
-                    _ => {}
-                }
-                self.sync_monitor_json();
-                Task::none()
-            }
-            Message::MonitorSetBool { field, value } => {
-                match field.as_str() {
-                    "alignSecondary" => self.config.align_secondary = Some(value),
-                    "restoreSecondary" => self.config.restore_secondary = Some(value),
-                    _ => {}
-                }
-                self.sync_monitor_json();
-                Task::none()
-            }
-            Message::MonitorScaleText(value) => {
-                self.editor.form_scale = value.clone();
-                if let Ok(scale) = value.trim().parse::<f64>() {
-                    if scale.is_finite() && scale > 0.0 {
-                        self.config.scale = Some(scale);
-                        self.sync_monitor_json();
-                    }
-                }
+            Message::MonitorModeSet { kind, name, mode } => {
+                let map = match kind {
+                    LayoutKind::Start => &mut self.editor.start,
+                    LayoutKind::Restore => &mut self.editor.restore,
+                };
+                map.entry(name).or_default().mode = nonempty(mode);
+                self.sync_monitor_layouts();
                 Task::none()
             }
             Message::MonitorAdvancedToggle => {
@@ -735,25 +726,7 @@ impl Tab {
                         "No monitors detected to capture.",
                     );
                 };
-                let outputs: BTreeMap<String, EditorOutput> = monitor_data
-                    .monitors
-                    .iter()
-                    .map(|monitor| {
-                        (
-                            monitor.name.clone(),
-                            EditorOutput {
-                                mode: nonempty(monitor.mode.clone()),
-                                position: Some(format!(
-                                    "{}x{}",
-                                    monitor.x.round() as i64,
-                                    monitor.y.round() as i64
-                                )),
-                                scale: Some(monitor.scale),
-                                extra: BTreeMap::new(),
-                            },
-                        )
-                    })
-                    .collect();
+                let outputs = current_outputs(&monitor_data.monitors);
                 if outputs.is_empty() {
                     return shared.fail_settings(
                         SettingsTab::Monitors,
@@ -767,8 +740,7 @@ impl Tab {
                     LayoutKind::Restore => self.editor.restore = outputs,
                 }
                 self.editor.message =
-                    "Captured the current monitor positions. Save or apply to use them."
-                        .to_string();
+                    "Captured the current monitor positions. Save to use them.".to_string();
                 self.sync_monitor_layouts();
                 self.refresh_selected_inputs();
                 Task::none()
@@ -809,61 +781,6 @@ impl Tab {
             }
             Message::MonitorsSave => {
                 self.save_monitors_task("Monitor configuration saved.", shared)
-            }
-            Message::MonitorsApply => {
-                if self.data.is_none() {
-                    return shared.fail_settings(
-                        SettingsTab::Monitors,
-                        "monitors.apply",
-                        "Monitor configuration is not loaded.",
-                    );
-                }
-                let config = serde_json::to_value(&self.config).ok();
-                let profile = shared.profile.clone();
-                shared.busy = true;
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client::call::<Ignored>(
-                                Some(profile.as_str()),
-                                Request::MonitorsSet { config },
-                            )?;
-                            client::call::<Ignored>(
-                                Some(profile.as_str()),
-                                Request::MonitorsApply {},
-                            )
-                        })
-                        .await
-                        .unwrap_or_else(|err| {
-                            Err(CallError::message(format!("worker failed: {err}")))
-                        })
-                    },
-                    |result| {
-                        settings::done_message(
-                            "Monitor layout applied.",
-                            "monitors.apply",
-                            SettingsTab::Monitors,
-                            Reload::Monitors,
-                            result,
-                        )
-                    },
-                )
-            }
-            Message::MonitorsRestore => {
-                shared.busy = true;
-                app::rpc_task(
-                    Some(shared.profile.clone()),
-                    Request::MonitorsRestore {},
-                    |result| {
-                        settings::done_message(
-                            "Monitor layout restored.",
-                            "monitors.restore",
-                            SettingsTab::Monitors,
-                            Reload::Monitors,
-                            result,
-                        )
-                    },
-                )
             }
         }
     }
@@ -912,20 +829,14 @@ impl Tab {
         let monitors = data_ref
             .map(|data| data.monitors.clone())
             .unwrap_or_default();
-        let connected_count = monitors.iter().filter(|monitor| !monitor.disabled).count();
-        let single = connected_count == 1;
-        let active_name = monitors
-            .iter()
-            .find(|monitor| !monitor.disabled && monitor.focused)
-            .or_else(|| monitors.iter().find(|monitor| !monitor.disabled))
-            .map(|monitor| monitor.name.clone())
-            .unwrap_or_default();
 
         let description = column![
             text("Monitors").size(18),
             t_muted(
-                "Optional session monitor setup: Minecraft opens on the focused monitor, \
-                 so the session applies its MCSR mode there and restores it on exit."
+                "Set a session mode and a restore mode for each monitor. Session mode is \
+                 applied when a session starts; restore mode is applied when it ends. Every \
+                 monitor is configured independently, so Minecraft uses the right mode even if \
+                 it launches after the session starts."
             )
             .size(12)
             .wrapping(Wrapping::Word),
@@ -948,33 +859,52 @@ impl Tab {
 
         let header = card(header_body);
 
-        let mut detected = column![].spacing(6);
+        let mut monitor_list = column![].spacing(12);
         if monitors.is_empty() {
-            detected = detected.push(
-                t_muted("No monitors detected. Start Hyprland, then press Refresh.").size(12),
-            );
+            monitor_list = monitor_list
+                .push(t_muted("No monitors detected. Start Hyprland, then press Reload.").size(12));
         }
-        for monitor in &monitors {
+        for (index, monitor) in monitors.iter().enumerate() {
+            if index > 0 {
+                monitor_list = monitor_list.push(rule::horizontal(1));
+            }
             let connected = !monitor.disabled;
-            let mut line = row![
+            let session_mode = self
+                .editor
+                .start
+                .get(&monitor.name)
+                .and_then(|output| output.mode.clone())
+                .filter(|mode| !mode.trim().is_empty())
+                .unwrap_or_else(|| monitor.mode.clone());
+            let restore_mode = self
+                .editor
+                .restore
+                .get(&monitor.name)
+                .and_then(|output| output.mode.clone())
+                .filter(|mode| !mode.trim().is_empty())
+                .unwrap_or_else(|| monitor.mode.clone());
+            let session_options = add_current(monitor.available_modes.clone(), &session_mode);
+            let restore_options = add_current(monitor.available_modes.clone(), &restore_mode);
+            let session_selected = (!session_mode.is_empty()).then_some(session_mode);
+            let restore_selected = (!restore_mode.is_empty()).then_some(restore_mode);
+
+            let mut info = row![
                 status_dot(if connected {
                     style::ok()
                 } else {
                     style::muted()
                 }),
-                text(monitor.name.clone()).size(13),
+                text(monitor.name.clone()).size(14),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
             if monitor.focused {
-                line = line.push(t_accent("active").size(11));
+                info = info.push(t_accent("active").size(11));
             }
             if !connected {
-                line = line.push(t_muted("disconnected").size(11));
+                info = info.push(t_muted("disconnected").size(11));
             }
-            line = line.push(t_muted(monitor.mode.clone()).size(12));
-            line = line.push(space::horizontal());
-            line = line.push(
+            info = info.push(
                 t_muted(format!(
                     "{}×{} · scale {} · {} Hz",
                     monitor.width.round() as i64,
@@ -984,148 +914,55 @@ impl Tab {
                 ))
                 .size(11),
             );
-            detected = detected.push(line);
-        }
-        let detected_card = card(column![text("Detected monitors").size(16), detected].spacing(10));
 
-        let names: Vec<String> = monitors
-            .iter()
-            .map(|monitor| monitor.name.clone())
-            .collect();
-        let primary = self.config.primary.clone().unwrap_or_default();
-        let secondary = self.config.secondary.clone().unwrap_or_default();
-        let primary_options = add_current(names.clone(), &primary);
-        let secondary_options = add_current(names, &secondary);
-        let primary_start_mode = self.config.primary_start_mode.clone().unwrap_or_default();
-        let primary_restore_mode = self.config.primary_restore_mode.clone().unwrap_or_default();
-
-        let detected_modes: Vec<String> = monitors
-            .iter()
-            .find(|monitor| monitor.name == primary)
-            .map(|monitor| monitor.available_modes.clone())
-            .filter(|modes| !modes.is_empty())
-            .unwrap_or_else(|| {
-                monitors
-                    .iter()
-                    .flat_map(|monitor| monitor.available_modes.clone())
-                    .collect()
-            });
-
-        let session_hint = if single {
-            format!(
-                "Only one monitor detected ({}). The session uses this monitor automatically; \
-                 no secondary layout is needed.",
-                if active_name.is_empty() {
-                    primary.clone()
-                } else {
-                    active_name.clone()
-                }
-            )
-        } else {
-            "Minecraft opens on the focused monitor. The session monitor receives the start/restore modes."
-                .to_string()
-        };
-
-        let mut session_fields = column![].spacing(10);
-        if single {
-            let name = if active_name.is_empty() {
-                primary.clone()
-            } else {
-                active_name.clone()
-            };
-            session_fields = session_fields.push(
-                row![
-                    t_muted("Session monitor"),
-                    text(name).size(14),
-                    t_ok("only monitor").size(11),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        } else {
-            session_fields = session_fields.push(
-                row![
-                    monitor_field(
-                        "Session monitor (primary)",
-                        pick_list(
-                            primary_options,
-                            (!primary.is_empty()).then(|| primary.clone()),
-                            |value| Message::MonitorSetText {
-                                field: "primary".to_string(),
-                                value,
-                            },
-                        )
-                        .style(style::dropdown)
-                        .menu_style(style::dropdown_menu),
-                    ),
-                    monitor_field(
-                        "Second monitor (optional)",
-                        pick_list(
-                            secondary_options,
-                            (!secondary.is_empty()).then(|| secondary.clone()),
-                            |value| Message::MonitorSetText {
-                                field: "secondary".to_string(),
-                                value,
-                            },
-                        )
-                        .style(style::dropdown)
-                        .menu_style(style::dropdown_menu),
-                    ),
-                ]
-                .spacing(12)
-                .width(Fill),
-            );
-        }
-        session_fields = session_fields.push(
-            row![
+            let session_name = monitor.name.clone();
+            let restore_name = monitor.name.clone();
+            let modes = row![
                 monitor_field(
-                    "Start mode",
-                    text_input("1920x1080@144", &primary_start_mode).on_input(|value| {
-                        Message::MonitorSetText {
-                            field: "primaryStartMode".to_string(),
-                            value,
+                    "Session mode",
+                    pick_list(session_options, session_selected, move |mode| {
+                        Message::MonitorModeSet {
+                            kind: LayoutKind::Start,
+                            name: session_name.clone(),
+                            mode,
                         }
-                    }),
+                    })
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
                 ),
                 monitor_field(
-                    "Detected modes",
-                    pick_list(detected_modes, Option::<String>::None, |value| {
-                        Message::MonitorSetText {
-                            field: "primaryStartMode".to_string(),
-                            value,
+                    "Restore mode",
+                    pick_list(restore_options, restore_selected, move |mode| {
+                        Message::MonitorModeSet {
+                            kind: LayoutKind::Restore,
+                            name: restore_name.clone(),
+                            mode,
                         }
-                    },)
-                    .placeholder("Choose a detected mode")
+                    })
                     .style(style::dropdown)
                     .menu_style(style::dropdown_menu),
                 ),
             ]
             .spacing(12)
-            .width(Fill),
-        );
-        session_fields = session_fields.push(monitor_field(
-            "Restore mode",
-            text_input("2560x1440@144", &primary_restore_mode).on_input(|value| {
-                Message::MonitorSetText {
-                    field: "primaryRestoreMode".to_string(),
-                    value,
-                }
-            }),
-        ));
+            .width(Fill);
 
-        let layout_card = card(
+            monitor_list = monitor_list.push(column![info, modes].spacing(8));
+        }
+
+        let modes_card = card(
             column![
-                text("Session monitor").size(16),
-                t_muted(session_hint).size(12),
-                session_fields,
+                text("Per-monitor modes").size(16),
+                t_muted(
+                    "Each mode includes resolution and refresh rate. Use the advanced layout \
+                     editor for positions and scale."
+                )
+                .size(12)
+                .wrapping(Wrapping::Word),
+                monitor_list,
             ]
-            .spacing(10),
+            .spacing(12),
         );
 
-        let align_secondary = self.config.align_secondary.unwrap_or(true);
-        let restore_secondary = self.config.restore_secondary.unwrap_or(true);
-        let primary_position = self.config.primary_position.clone().unwrap_or_default();
-        let form_scale = self.editor.form_scale.clone();
         let advanced_toggle = button(text(if self.editor.advanced {
             "Hide advanced options"
         } else {
@@ -1137,108 +974,40 @@ impl Tab {
             row![
                 advanced_toggle,
                 space::horizontal(),
-                t_muted("Position, scale, alignment and raw JSON").size(11),
+                t_muted("Layout positions, scale and raw JSON").size(11),
             ]
             .align_y(Alignment::Center),
         ]
         .spacing(10);
         if self.editor.advanced {
-            let mut advanced_fields = column![
-                row![
-                    monitor_field(
-                        "Position",
-                        text_input("2560x0", &primary_position).on_input(|value| {
-                            Message::MonitorSetText {
-                                field: "primaryPosition".to_string(),
-                                value,
-                            }
+            let mut segmented = row![].spacing(4);
+            for kind in [LayoutKind::Start, LayoutKind::Restore] {
+                let active = self.editor.kind == kind;
+                segmented = segmented.push(
+                    button(text(kind.label()))
+                        .padding(8)
+                        .on_press(Message::MonitorEditorKind(kind))
+                        .style(if active {
+                            style::tab_active
+                        } else {
+                            style::tab_button
                         }),
-                    ),
-                    monitor_field(
-                        "Scale",
-                        text_input("1.0", &form_scale).on_input(Message::MonitorScaleText),
-                    ),
-                ]
-                .spacing(12)
-                .width(Fill),
-            ]
-            .spacing(10);
-            if !single {
-                advanced_fields = advanced_fields
-                    .push(
-                        toggler(align_secondary)
-                            .label("Align the second monitor with the session monitor")
-                            .on_toggle(|value| Message::MonitorSetBool {
-                                field: "alignSecondary".to_string(),
-                                value,
-                            }),
-                    )
-                    .push(
-                        toggler(restore_secondary)
-                            .label("Restore the second monitor position on exit")
-                            .on_toggle(|value| Message::MonitorSetBool {
-                                field: "restoreSecondary".to_string(),
-                                value,
-                            }),
-                    );
-            }
-            advanced_fields = advanced_fields
-                .push(rule::horizontal(1))
-                .push(
-                    row![
-                        t_muted("Raw configuration (JSON)").size(12),
-                        space::horizontal(),
-                        json_editor::expand_button(Message::MonitorEditorExpand),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .push(
-                    text_editor(&self.json)
-                        .on_action(Message::MonitorJsonAction)
-                        .height(Length::Fixed(180.0))
-                        .padding(8),
-                )
-                .push(
-                    row![
-                        button(text("Apply JSON"))
-                            .on_press(Message::MonitorJsonApply)
-                            .style(style::secondary_button)
-                    ]
-                    .spacing(8),
                 );
-            advanced_card = advanced_card.push(advanced_fields);
-        }
-        let advanced_card = card(advanced_card);
+            }
 
-        let mut segmented = row![].spacing(4);
-        for kind in [LayoutKind::Start, LayoutKind::Restore] {
-            let active = self.editor.kind == kind;
-            segmented = segmented.push(
-                button(text(kind.label()))
-                    .padding(8)
-                    .on_press(Message::MonitorEditorKind(kind))
-                    .style(if active {
-                        style::tab_active
-                    } else {
-                        style::tab_button
-                    }),
-            );
-        }
+            let editor = LayoutEditor {
+                boxes: self.monitor_boxes(),
+                selected: self.editor.selected.clone(),
+                snap: self.editor.snap,
+            };
 
-        let editor = LayoutEditor {
-            boxes: self.monitor_boxes(),
-            selected: self.editor.selected.clone(),
-            snap: self.editor.snap,
-        };
-
-        let editor_card = card(
-            column![
+            let layout_editor = column![
                 row![
                     column![
-                        text("Layout editor").size(16),
+                        text("Advanced layout editor").size(14),
                         t_muted(
-                            "Drag monitors to arrange the layout. Changes stay in the editor until you save."
+                            "Drag monitors to set session and restore positions. Changes stay \
+                             in the editor until you save."
                         )
                         .size(12),
                     ]
@@ -1263,79 +1032,105 @@ impl Tab {
                 .spacing(8)
                 .align_y(Alignment::Center),
             ]
-            .spacing(10),
-        );
+            .spacing(10);
 
-        let selected_panel: Element<'_, Message> = match self.selected_monitor_box() {
-            Some(monitor) => {
-                let mode = self.editor.input_mode.clone();
-                let modes = monitor.modes.clone();
-                let x = self.editor.input_x.clone();
-                let y = self.editor.input_y.clone();
-                let scale = self.editor.input_scale.clone();
-                let status: Element<Message> = if monitor.connected {
-                    t_ok("connected").size(11).into()
-                } else {
-                    t_warn("not connected").size(11).into()
-                };
-                let source: Element<Message> = if monitor.in_layout {
-                    t_accent("in this layout").size(11).into()
-                } else {
-                    t_muted("uses current position").size(11).into()
-                };
-                card(
-                    column![
-                        row![
-                            text(format!("Selected: {}", monitor.name)).size(14),
-                            status,
-                            source,
+            let selected_panel: Element<'_, Message> = match self.selected_monitor_box() {
+                Some(monitor) => {
+                    let mode = self.editor.input_mode.clone();
+                    let modes = monitor.modes.clone();
+                    let x = self.editor.input_x.clone();
+                    let y = self.editor.input_y.clone();
+                    let scale = self.editor.input_scale.clone();
+                    let status: Element<Message> = if monitor.connected {
+                        t_muted("connected").size(11).into()
+                    } else {
+                        t_warn("not connected").size(11).into()
+                    };
+                    let source: Element<Message> = if monitor.in_layout {
+                        t_accent("in this layout").size(11).into()
+                    } else {
+                        t_muted("uses current position").size(11).into()
+                    };
+                    card(
+                        column![
+                            row![
+                                text(format!("Selected: {}", monitor.name)).size(14),
+                                status,
+                                source,
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            row![
+                                monitor_field(
+                                    "Mode",
+                                    text_input("1920x1080@144", &mode)
+                                        .on_input(Message::MonitorModeInput),
+                                ),
+                                monitor_field(
+                                    "Detected",
+                                    pick_list(modes, Some(mode.clone()), Message::MonitorModePick)
+                                        .placeholder("Choose a mode")
+                                        .style(style::dropdown)
+                                        .menu_style(style::dropdown_menu),
+                                ),
+                            ]
+                            .spacing(12)
+                            .width(Fill),
+                            row![
+                                monitor_field(
+                                    "Position X",
+                                    text_input("0", &x).on_input(Message::MonitorXInput),
+                                ),
+                                monitor_field(
+                                    "Position Y",
+                                    text_input("0", &y).on_input(Message::MonitorYInput),
+                                ),
+                                monitor_field(
+                                    "Scale",
+                                    text_input("1.0", &scale).on_input(Message::MonitorScaleInput),
+                                ),
+                            ]
+                            .spacing(12)
+                            .width(Fill),
                         ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                        row![
-                            monitor_field(
-                                "Mode",
-                                text_input("1920x1080@144", &mode)
-                                    .on_input(Message::MonitorModeInput),
-                            ),
-                            monitor_field(
-                                "Detected",
-                                pick_list(modes, Some(mode.clone()), Message::MonitorModePick)
-                                    .placeholder("Choose a mode")
-                                    .style(style::dropdown)
-                                    .menu_style(style::dropdown_menu),
-                            ),
-                        ]
-                        .spacing(12)
-                        .width(Fill),
-                        row![
-                            monitor_field(
-                                "Position X",
-                                text_input("0", &x).on_input(Message::MonitorXInput),
-                            ),
-                            monitor_field(
-                                "Position Y",
-                                text_input("0", &y).on_input(Message::MonitorYInput),
-                            ),
-                            monitor_field(
-                                "Scale",
-                                text_input("1.0", &scale).on_input(Message::MonitorScaleInput),
-                            ),
-                        ]
-                        .spacing(12)
-                        .width(Fill),
-                    ]
-                    .spacing(10),
-                )
-            }
-            None => card(
-                t_muted("Click a monitor in the canvas to edit its mode, position and scale.")
-                    .size(12),
-            ),
-        };
+                        .spacing(10),
+                    )
+                }
+                None => card(
+                    t_muted("Click a monitor in the canvas to edit its positions and scale.")
+                        .size(12),
+                ),
+            };
+
+            let advanced_fields = column![
+                layout_editor,
+                selected_panel,
+                rule::horizontal(1),
+                row![
+                    t_muted("Raw configuration (JSON)").size(12),
+                    space::horizontal(),
+                    json_editor::expand_button(Message::MonitorEditorExpand),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text_editor(&self.json)
+                    .on_action(Message::MonitorJsonAction)
+                    .height(Length::Fixed(180.0))
+                    .padding(8),
+                row![
+                    button(text("Apply JSON"))
+                        .on_press(Message::MonitorJsonApply)
+                        .style(style::secondary_button)
+                ]
+                .spacing(8),
+            ]
+            .spacing(10);
+            advanced_card = advanced_card.push(advanced_fields);
+        }
+        let advanced_card = card(advanced_card);
 
         let status_line: Element<'_, Message> = if self.editor.message.is_empty() {
-            t_muted("Save writes the configuration; Apply tests it on the current session.")
+            t_muted("Save writes the configuration; Reload re-reads it from the profile.")
                 .size(11)
                 .into()
         } else {
@@ -1347,12 +1142,6 @@ impl Tab {
                     button(text("Save"))
                         .on_press(Message::MonitorsSave)
                         .style(style::primary_button),
-                    button(text("Apply layout now"))
-                        .on_press(Message::MonitorsApply)
-                        .style(style::secondary_button),
-                    button(text("Restore layout"))
-                        .on_press(Message::MonitorsRestore)
-                        .style(style::secondary_button),
                     button(text("Reload"))
                         .on_press(Message::Refresh)
                         .style(style::secondary_button),
@@ -1372,13 +1161,8 @@ impl Tab {
                     .style(style::banner_error),
             );
         }
-        stack = stack.push(detected_card);
-        stack = stack.push(layout_card);
+        stack = stack.push(modes_card);
         stack = stack.push(advanced_card);
-        if !single {
-            stack = stack.push(editor_card);
-            stack = stack.push(selected_panel);
-        }
         stack = stack.push(actions);
         stack.into()
     }
@@ -1393,7 +1177,7 @@ fn add_current(mut options: Vec<String>, current: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeaderLayout, Message, Tab, header_layout};
+    use super::{HeaderLayout, LayoutKind, Message, Tab, header_layout};
     use crate::app::Shared;
     use crate::settings::Data;
     use iced::widget::text_editor;
@@ -1458,6 +1242,40 @@ mod tests {
             tab.editor.message.contains("invalid type"),
             "{}",
             tab.editor.message
+        );
+    }
+
+    #[test]
+    fn per_monitor_mode_writes_an_explicit_layout() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::MonitorModeSet {
+                kind: LayoutKind::Start,
+                name: "DP-1".to_string(),
+                mode: "1920x1080@144".to_string(),
+            },
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::MonitorModeSet {
+                kind: LayoutKind::Restore,
+                name: "DP-1".to_string(),
+                mode: "2560x1440@144".to_string(),
+            },
+            &mut data,
+            &mut shared,
+        );
+
+        let start = tab.config.start_layout.expect("start layout");
+        let restore = tab.config.restore_layout.expect("restore layout");
+        assert_eq!(start.outputs["DP-1"].mode.as_deref(), Some("1920x1080@144"));
+        assert_eq!(
+            restore.outputs["DP-1"].mode.as_deref(),
+            Some("2560x1440@144")
         );
     }
 }

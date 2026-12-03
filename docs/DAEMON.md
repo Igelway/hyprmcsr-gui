@@ -72,8 +72,8 @@ inspection of other profiles.
 | `kanata.export` | `{path, setup}` | `{path}` (refuses to overwrite an existing file) |
 | `monitors.get` | `{}` | `{config, defaults, enabled, monitors, layouts, saved, error}` (each monitor includes `availableModes`) |
 | `monitors.set` | `{config}` | `{config}` (whole validated `monitors` object or `null`; semantic errors are `-32602`/`invalid_params`) |
-| `monitors.apply` | `{}` | `{enabled, applied, warnings}` (session-start layout) |
-| `monitors.restore` | `{}` | `{enabled, applied, warnings}` (restore layout) |
+| `monitors.apply` | `{}` | `{enabled, applied, warnings}` (session-start layout, debugging/RPC) |
+| `monitors.restore` | `{}` | `{enabled, applied, warnings}` (restore layout, debugging/RPC) |
 | `repositories.add` | `{name, repository}` | `{repositories}` (validated, atomic write) |
 | `repositories.update` | `{name, newName?, repository}` | `{repositories}` (rename/update, validates) |
 | `repositories.remove` | `{name}` | `{repositories}` |
@@ -208,12 +208,17 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      and optional `onDestroy` entries. Removing a raw entry also removes its
      generated PID onDestroy command.
 6. **Monitors tab**
-   - `monitors.get/set/apply/restore`: enable/disable, detected monitor list and
-     apply/restore now.
-   - A drag-and-drop canvas edits `startLayout`/`restoreLayout`: select a
-     monitor to set mode, position and scale, with snap-to-grid, “use current
-     positions” and reset-to-automatic actions. Changes stay in the editor until
-     Save. An advanced JSON view exposes the full `monitors` object.
+   - `monitors.get/set`: enable/disable and the detected monitor list.
+   - Each detected monitor has a **Session mode** and a **Restore mode** picker,
+     written to `startLayout`/`restoreLayout` as one entry per output. The
+     session applies all entries at start, so the mode is correct whichever
+     monitor Minecraft opens on.
+   - Advanced options hold a drag-and-drop canvas for positions and scale
+     (session/restore), with snap-to-grid, “use current positions” and
+     reset-to-automatic actions. Changes stay in the editor until Save. A raw
+     JSON view exposes the full `monitors` object.
+   - `monitors.apply`/`monitors.restore` remain RPC-only debugging helpers; the
+     tab does not expose them as normal actions.
 7. **Tools & Repos tab**
    - `jars.list` shows repository names/GitHub links and installed JARs. Open
      launches `xdg-open` (http(s) only) from the GUI.

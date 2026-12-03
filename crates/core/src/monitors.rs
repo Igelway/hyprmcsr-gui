@@ -801,6 +801,101 @@ mod tests {
         assert!(calls.iter().any(|call| call.contains("5120x246")));
     }
 
+    fn per_monitor_config() -> Monitors {
+        let mut start = MonitorLayout::default();
+        start.outputs.insert(
+            "DP-1".to_string(),
+            crate::config::MonitorOutput {
+                mode: Some("1280x720@120".to_string()),
+                position: Some("0x0".to_string()),
+                scale: Some(1.0),
+                ..Default::default()
+            },
+        );
+        start.outputs.insert(
+            "HDMI-A-1".to_string(),
+            crate::config::MonitorOutput {
+                mode: Some("1920x1080@60".to_string()),
+                position: Some("1280x0".to_string()),
+                scale: Some(1.0),
+                ..Default::default()
+            },
+        );
+        let mut restore = MonitorLayout::default();
+        restore.outputs.insert(
+            "DP-1".to_string(),
+            crate::config::MonitorOutput {
+                mode: Some("2560x1440@144".to_string()),
+                position: Some("0x0".to_string()),
+                scale: Some(1.0),
+                ..Default::default()
+            },
+        );
+        restore.outputs.insert(
+            "HDMI-A-1".to_string(),
+            crate::config::MonitorOutput {
+                mode: Some("1920x1080@60".to_string()),
+                position: Some("2560x0".to_string()),
+                scale: Some(1.0),
+                ..Default::default()
+            },
+        );
+
+        let mut config = Monitors::defaults();
+        config.enabled = Some(true);
+        // The per-monitor model must not depend on the legacy selection.
+        config.primary = None;
+        config.primary_start_mode = None;
+        config.primary_restore_mode = None;
+        config.primary_position = None;
+        config.secondary = None;
+        config.align_secondary = None;
+        config.restore_secondary = None;
+        config.start_layout = Some(start);
+        config.restore_layout = Some(restore);
+        config
+    }
+
+    #[test]
+    fn per_monitor_layouts_apply_without_legacy_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::new(dir.path());
+        let (fake, calls) = FakeHypr::new(vec![BEFORE, BEFORE]);
+        let hypr = Hyprland::with_runner(IpcMode::Lua, Box::new(fake));
+        let config = per_monitor_config();
+
+        let started = apply_start_with(&hypr, &store, &config).unwrap();
+        assert_eq!(started.applied.len(), 2);
+        assert!(
+            started
+                .applied
+                .iter()
+                .any(|entry| entry.output == "DP-1" && entry.mode == "1280x720@120")
+        );
+        assert!(started.applied.iter().any(|entry| {
+            entry.output == "HDMI-A-1" && entry.mode == "1920x1080@60" && entry.position == "1280x0"
+        }));
+
+        let restored = apply_restore_with(&hypr, &store, &config).unwrap();
+        assert_eq!(restored.applied.len(), 2);
+        assert!(
+            restored
+                .applied
+                .iter()
+                .any(|entry| entry.output == "DP-1" && entry.mode == "2560x1440@144")
+        );
+        assert!(
+            restored
+                .applied
+                .iter()
+                .any(|entry| { entry.output == "HDMI-A-1" && entry.position == "2560x0" })
+        );
+
+        let calls = calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|call| call.contains("1280x720@120")));
+        assert!(calls.iter().any(|call| call.contains("2560x0")));
+    }
+
     #[test]
     fn effective_layouts_derive_legacy_fields() {
         let dir = tempfile::tempdir().unwrap();

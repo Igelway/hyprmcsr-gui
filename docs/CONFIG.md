@@ -97,6 +97,9 @@ current contract.
   "stateDir": "",                      // optional string
   "monitors": {                        // optional session monitor layout
     "enabled": false,
+    // The GUI writes per-monitor session/restore modes to startLayout and
+    // restoreLayout (below). The legacy primary/secondary fields are still
+    // read for older profiles; explicit layouts take precedence.
     "primary": "DP-1",
     "primaryStartMode": "1920x1080@144",
     "primaryRestoreMode": "2560x1440@144",
@@ -277,42 +280,47 @@ effect when absent, so existing profiles are unchanged. It implements the
 behaviour of the user helper `~/.config/hypr/scripts/mcsr-monitors.sh` without
 calling the script or parsing shell output.
 
+The GUI's **Monitors** tab configures each detected monitor directly: a
+*session* mode (applied when a session starts) and a *restore* mode (applied
+when it ends). Both are written to `startLayout`/`restoreLayout`, with one entry
+per output. The legacy `primary`/`secondary` fields below are still read so
+older profiles keep working; explicit layouts take precedence.
+
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Apply/restore the layout with sessions |
-| `primary` | string | `"DP-1"` | Hyprland output switched for the session |
-| `primaryStartMode` | string | `"1920x1080@144"` | Mode on session start (`WxH` or `WxH@Hz`) |
-| `primaryRestoreMode` | string | `"2560x1440@144"` | Mode on destroy |
-| `primaryPosition` | string | `"2560x0"` | Position of the primary output (`XxY`) |
-| `scale` | number | `1.0` | Scale applied to the primary output |
-| `secondary` | string | `"HDMI-A-1"` | Output aligned next to the primary |
-| `alignSecondary` | bool | `true` | Move the secondary to the right of the primary |
-| `restoreSecondary` | bool | `true` | Remember/restore the secondary's Y position |
-| `startLayout` | object | none | Optional explicit visual layout for session start |
-| `restoreLayout` | object | none | Optional explicit visual layout for destroy |
+| `primary` | string | `"DP-1"` | Legacy: output switched for the session |
+| `primaryStartMode` | string | `"1920x1080@144"` | Legacy: mode on session start (`WxH` or `WxH@Hz`) |
+| `primaryRestoreMode` | string | `"2560x1440@144"` | Legacy: mode on destroy |
+| `primaryPosition` | string | `"2560x0"` | Legacy: position of the primary output (`XxY`) |
+| `scale` | number | `1.0` | Legacy: scale applied to the primary output |
+| `secondary` | string | `"HDMI-A-1"` | Legacy: output aligned next to the primary |
+| `alignSecondary` | bool | `true` | Legacy: move the secondary to the right of the primary |
+| `restoreSecondary` | bool | `true` | Legacy: remember/restore the secondary's Y position |
+| `startLayout` | object | none | Per-monitor session layout |
+| `restoreLayout` | object | none | Per-monitor restore layout |
 
-When `enabled` is true:
-
-1. `session.start` reads `hyprctl monitors -j`, remembers the secondary's Y in
-   `<stateDir>/monitors_restore` (only if no file exists yet), applies the
-   primary start mode/position/scale, re-reads the monitors and places the
-   secondary at `primary.x + primary width` / `primary.y` with scale `1`.
-2. `session.destroy` applies the primary restore mode/position/scale and moves
-   the secondary back to the remembered Y (then removes the state file).
-
-Each explicit layout has `outputs`, keyed by Hyprland output name:
+Each layout has `outputs`, keyed by Hyprland output name:
 `{ "mode": "WxH@Hz", "position": "XxY", "scale": 1.0 }`. Missing mode/position/
 scale fields are filled from the connected monitor; an output that is not
 connected must supply at least mode and position. An empty/absent layout falls
-back to the primary/secondary fields above. Explicit layouts take precedence
-over `primaryStartMode`/`primaryRestoreMode` and the automatic secondary
-alignment.
+back to the legacy primary/secondary fields above.
 
-The same layout can be applied and restored manually from the GUI's
-**Monitors** tab or with the `monitors.apply` / `monitors.restore` RPC methods.
-The GUI Monitors tab exposes these explicit layouts through its JSON editor.
-If a profile already runs `mcsr-monitors.sh` from `onStart`/`onDestroy`, remove
-those entries when enabling the built-in layout to avoid applying it twice.
+When `enabled` is true, `session.start` applies every output in `startLayout`
+before `onStart` and before Minecraft is launched, and `session.destroy` applies
+every output in `restoreLayout`. Setting all monitors means the session mode is
+already in place whichever monitor is focused when the game window appears, so
+it does not matter that Minecraft launches later. If `startLayout`/`restoreLayout`
+are absent, the legacy flow applies the primary mode/position/scale, remembers
+the secondary's Y in `<stateDir>/monitors_restore`, and aligns the secondary
+next to the primary; destroy restores both.
+
+The GUI never edits the legacy fields and preserves them (and any unknown keys)
+when it saves the per-monitor layouts. The `monitors.apply` / `monitors.restore`
+RPC methods remain available for debugging, but the GUI no longer exposes them
+as normal actions. If a profile already runs `mcsr-monitors.sh` from
+`onStart`/`onDestroy`, remove those entries when enabling the built-in layout to
+avoid applying it twice.
 
 ## Repositories JSON
 
