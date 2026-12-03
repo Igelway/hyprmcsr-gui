@@ -507,7 +507,9 @@ impl Tab {
                             Some(launcher_label),
                             Message::LauncherSelected
                         )
-                        .width(Length::Fixed(220.0)),
+                        .width(Length::Fixed(220.0))
+                        .style(style::dropdown)
+                        .menu_style(style::dropdown_menu),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -549,7 +551,9 @@ impl Tab {
                             row![
                                 t_muted("MCSR instance"),
                                 pick_list(options, Some(current), Message::InstanceSelected)
-                                    .width(Length::Fixed(280.0)),
+                                    .width(Length::Fixed(280.0))
+                                    .style(style::dropdown)
+                                    .menu_style(style::dropdown_menu),
                             ]
                             .spacing(10)
                             .align_y(Alignment::Center),
@@ -590,7 +594,9 @@ impl Tab {
                             row![
                                 t_muted("PrismLauncher instance"),
                                 pick_list(options, Some(current), Message::InstanceSelected)
-                                    .width(Length::Fixed(280.0)),
+                                    .width(Length::Fixed(280.0))
+                                    .style(style::dropdown)
+                                    .menu_style(style::dropdown_menu),
                             ]
                             .spacing(10)
                             .align_y(Alignment::Center),

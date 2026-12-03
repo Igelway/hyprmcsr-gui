@@ -219,7 +219,9 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         row![
             t_muted("Profile"),
             pick_list(names, Some(shared.profile.clone()), Message::SelectProfile)
-                .width(Length::Fixed(230.0)),
+                .width(Length::Fixed(230.0))
+                .style(style::dropdown)
+                .menu_style(style::dropdown_menu),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
