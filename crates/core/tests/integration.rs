@@ -524,6 +524,37 @@ fn mcsr_instances_list_and_wrapper_configure() {
 }
 
 #[test]
+fn sudo_destroy_failure_explains_nopasswd_requirement() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        profile.on_destroy = vec![config::Command::Simple(
+            "sudo input-remapper-control --command reload".to_string(),
+        )];
+    });
+    write_executable(
+        &fixture._dir.path().join("bin").join("sudo"),
+        "#!/bin/sh\nexit 1\n",
+    );
+
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let store = StateStore::from_paths(&fixture.paths);
+    let hypr = Hyprland::process();
+    let report = hyprmcsr_core::session::destroy(&fixture.paths, &profile, &hypr, &store, None)
+        .expect("destroy should report the failed command as a warning");
+
+    let warning = report
+        .warnings
+        .iter()
+        .find(|warning| warning.contains("sudo"))
+        .unwrap_or_else(|| panic!("no sudo warning in {:?}", report.warnings));
+    assert!(warning.contains("NOPASSWD"), "{warning}");
+    assert!(
+        warning.contains("cannot ask for a sudo password"),
+        "{warning}"
+    );
+}
+
+#[test]
 fn dependency_check_sees_fake_tools() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = fixture(|_| {});

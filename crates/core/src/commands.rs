@@ -109,6 +109,26 @@ impl CommandOutcome {
     }
 }
 
+fn uses_sudo(script: &str) -> bool {
+    script
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .any(|token| token == "sudo")
+}
+
+/// Returns an actionable explanation when `script` invokes `sudo`.
+///
+/// The daemon has no controlling terminal, so sudo can never prompt for a
+/// password here. Passwordless (`NOPASSWD`) rules work; anything else fails.
+pub fn sudo_hint(script: &str) -> Option<String> {
+    uses_sudo(script).then(|| {
+        format!(
+            "{script:?} uses sudo, but the daemon runs without a terminal and cannot ask for a \
+             sudo password; configure a NOPASSWD sudoers rule for this command, or run it \
+             outside the daemon"
+        )
+    })
+}
+
 pub fn condition_true(condition: &str, env: &ChildEnv) -> bool {
     let mut command = ProcessCommand::new("bash");
     command.arg("-c").arg(condition);
@@ -177,6 +197,9 @@ pub fn run_shell(
                 }
             }
             debug!(script, "spawning detached command");
+            if let Some(hint) = sudo_hint(script) {
+                warn!(script, "{hint}");
+            }
             let mut child = command
                 .spawn()
                 .map_err(|err| Error::Command(format!("cannot spawn {script:?}: {err}")))?;
@@ -219,6 +242,9 @@ pub fn run_shell(
                     .map_err(|err| Error::Command(format!("cannot run {script:?}: {err}")))?;
                 if !status.success() {
                     warn!(script, status = status.code(), "command failed");
+                    if let Some(hint) = sudo_hint(script) {
+                        return Err(Error::Command(hint));
+                    }
                 }
                 return Ok(CommandOutcome {
                     executed: true,
@@ -237,6 +263,9 @@ pub fn run_shell(
                     stderr = %stderr_text.trim(),
                     "command failed"
                 );
+                if let Some(hint) = sudo_hint(script) {
+                    return Err(Error::Command(hint));
+                }
             }
             Ok(CommandOutcome {
                 executed: true,
@@ -364,6 +393,15 @@ mod tests {
         let mut env = ChildEnv::new();
         env.insert("FOO", "bar");
         env
+    }
+
+    #[test]
+    fn sudo_hint_only_matches_real_sudo_invocations() {
+        assert!(sudo_hint("sudo true").is_some());
+        assert!(sudo_hint("env FOO=1 sudo -n true").is_some());
+        assert!(sudo_hint("input-remapper-control sudo reload").is_some());
+        assert!(sudo_hint("notsudo true").is_none());
+        assert!(sudo_hint("echo sudoers").is_none());
     }
 
     #[test]

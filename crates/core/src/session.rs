@@ -74,14 +74,6 @@ pub fn start(
         }
     }
 
-    if profile.require_sudo() {
-        let outcome =
-            crate::commands::run_shell("sudo -v", &ChildEnv::new(), None, RunMode::Wait, true)?;
-        if !outcome.success {
-            return Err(Error::Command("sudo authentication failed".to_string()));
-        }
-    }
-
     if profile
         .monitors
         .as_ref()
@@ -166,6 +158,11 @@ pub fn start(
     let log_dir = paths.log_dir()?;
 
     if options.start_tools && !profile.on_start.is_empty() {
+        for command in &profile.on_start {
+            if let Some(hint) = crate::commands::sudo_hint(command.exec()) {
+                report.warnings.push(hint);
+            }
+        }
         let results = crate::commands::run_commands(
             &profile.on_start,
             &env,
