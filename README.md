@@ -1,8 +1,10 @@
 # hyprmcsr (Rust)
 
-A Rust rewrite of the Bash `hyprmcsr` toolkit for Minecraft 1.16.1 speedrunning
-on Linux + Hyprland. The GUI is a first-class part of the project; the CLI still
-runs headless.
+A Rust rewrite of the Bash `hyprmcsr` toolkit for Minecraft speedrunning on
+Linux + Hyprland. It is built and tested against the 1.16.1 MCSR Ranked setup,
+but the Minecraft version is not hard-coded; see
+[Minecraft versions](#minecraft-versions). The GUI is a first-class part of the
+project; the CLI still runs headless.
 
 Configuration files, state paths, profile names, bind syntax, state-machine
 timing and the PrismLauncher wrapper contract are compatible with the Bash
@@ -47,7 +49,7 @@ crates/gui        native Iced desktop GUI (Rust): shared app state and routing,
 
 ## Build
 
-MSRV: Rust **1.85** (edition 2021). CI/latest toolchain is newer.
+MSRV: Rust **1.85** (edition 2024). CI/latest toolchain is newer.
 
 ```bash
 cargo build --release
@@ -150,6 +152,31 @@ Machine-readable commands: `status --json`, `profiles --json`,
   `--launch <id>` autolaunch and optional wrapper injection) via
   `minecraft.launcher: "mcsr"`.
 - Writes are atomic and validated before replacement.
+
+## Minecraft versions
+
+The session, observer and Hyprland integration are not tied to a Minecraft
+version. The instance is selected by the profile
+(`minecraft.prismLauncher.instanceId` or `minecraft.mcsrLauncher.instanceId`),
+and the state engine follows whichever instance the launcher starts.
+
+- **1.16.1 / MCSR Ranked is the primary target.** The Bash reference, Hermes and
+  the bundled JAR repositories (Ninjabrain-Bot, NinjaLink, PaceMan/Map-Check,
+  modcheck) are 1.16.1-focused, which is why the project describes itself as a
+  1.16.1 speedrunning toolkit.
+- **The state source, not the game version, is what matters.** The observer
+  watches `hermes/state.json` when it exists or a `hermes-*.jar` (excluding
+  `hermes-core*`) is installed, and otherwise the legacy `wpstateout.txt`. Any
+  version that emits one of these files in the same format works unchanged.
+- **Window matching is regex-based** (`minecraft.windowClassRegex` /
+  `minecraft.windowTitleRegex`), so it does not assume `Minecraft 1.16.1`.
+- **JAR downloads** prefer a release asset whose name contains `universal` or
+  `1.16.1`, then fall back to the first `.jar`. For another Minecraft version,
+  point the repository at a matching release.
+
+Versions other than 1.16.1 are not part of the test matrix. If one breaks,
+report it with the instance layout and the state file (`hermes/state.json` or
+`wpstateout.txt`) it produces.
 
 ## Known limitations
 
