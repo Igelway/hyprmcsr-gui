@@ -122,9 +122,10 @@ hyprmcsr mode apply tall --json
   the wall lock) is reported, not raised as an error.
 - **`mode apply`** applies a mode exactly, without the toggle. It is intended
   for testing and automation.
-- **`--force`** (or `HYPRMCSR_FORCE_MODE=1`) overrides the scaled-monitor
-  guard, which rejects a size that would exceed the physical-pixel limit at the
-  monitor scale.
+- **`--force`** (or `HYPRMCSR_FORCE_MODE=1`) bypasses the keypress and
+  wall-lock guard. It does **not** bypass the monitor-scale size check, which
+  rejects a size above the physical-pixel limit or with a non-integer logical
+  size at the monitor scale. Choose a valid size for that scale instead.
 
 ## GUI
 

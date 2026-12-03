@@ -269,8 +269,8 @@ Flatpak PrismLauncher works but is **not recommended** because of file-access
 and integration limits. Set `minecraft.prismLauncher.flatpak` to `true`; the
 data directory and launch command follow automatically. Host access to the state
 directory and the `hyprmcsr` binary (for example through FlatSeal) is still
-needed. See [../PACKAGING.md](../PACKAGING.md) for the packaging note; the
-dedicated Flatpak guide is planned for a later documentation batch.
+needed. See [../PACKAGING.md](../PACKAGING.md) for the packaging note and
+[Flatpak](./030-flatpak.md) for the dedicated guide.
 
 ## Next steps
 

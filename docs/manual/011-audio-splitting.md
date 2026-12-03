@@ -65,8 +65,8 @@ enable/disable actions, including the PipeWire restart prompt.
 ## Troubleshooting
 
 If audio is not split, check that PipeWire (and `pipewire-pulse`/`pactl`) is
-running and that the configured target sink exists. A dedicated troubleshooting
-page is part of a later documentation batch; the daemon error kinds are listed
+running and that the configured target sink exists. See the audio section in
+[Troubleshooting](./020-troubleshooting.md); the daemon error kinds are listed
 in [../DAEMON.md](../DAEMON.md).
 
 > **Historical / needs updating:** the archived guide describes the splitter as
