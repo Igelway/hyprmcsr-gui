@@ -3,7 +3,9 @@ use iced::{Element, Fill, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::settings::{self, Data, Reload};
+use crate::client::CallError;
+use crate::notice::{Level, Origin, Place};
+use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
@@ -16,7 +18,7 @@ pub struct Tab;
 pub enum Message {
     AdvancedAction(text_editor::Action),
     AdvancedValidate,
-    ValidateDone(Result<ValidateReport, String>),
+    ValidateDone(Result<ValidateReport, CallError>),
     AdvancedSave,
     AdvancedReload,
 }
@@ -53,28 +55,49 @@ impl Tab {
                             },
                         )
                     }
-                    Err(err) => shared.fail(format!("Invalid JSON: {err}")),
+                    Err(err) => shared.fail_settings(
+                        SettingsTab::Advanced,
+                        "advanced.validate",
+                        format!("Invalid JSON: {err}"),
+                    ),
                 }
             }
             Message::ValidateDone(result) => {
                 shared.busy = false;
+                shared.resolve(Origin::Settings, "advanced.validate");
                 match result {
-                    Ok(report) => {
-                        if report.valid {
-                            let warnings = report.warnings.join(" · ");
-                            shared.notice = if warnings.is_empty() {
+                    Ok(report) if report.valid => {
+                        let warnings = report.warnings.join(" · ");
+                        shared.notify(
+                            if warnings.is_empty() {
+                                Level::Success
+                            } else {
+                                Level::Warning
+                            },
+                            Origin::Settings,
+                            Place::SettingsTab(SettingsTab::Advanced),
+                            "advanced.validate",
+                            if warnings.is_empty() {
                                 "JSON is valid.".to_string()
                             } else {
                                 format!("JSON is valid · {warnings}")
-                            };
-                            shared.error.clear();
-                        } else {
-                            shared.error = format!("Invalid: {}", report.errors.join(" · "));
-                        }
+                            },
+                            None,
+                        );
+                        Task::none()
                     }
-                    Err(err) => shared.error = format!("Validate failed: {err}"),
+                    Ok(report) => shared.fail_settings(
+                        SettingsTab::Advanced,
+                        "advanced.validate",
+                        format!("Invalid: {}", report.errors.join(" · ")),
+                    ),
+                    Err(err) => shared.fail_settings_with(
+                        SettingsTab::Advanced,
+                        "advanced.validate",
+                        "Validate failed.",
+                        Some(err.details()),
+                    ),
                 }
-                Task::none()
             }
             Message::AdvancedSave => match parse_advanced(&data.advanced_json.text()) {
                 Ok((value, profile)) => {
@@ -84,10 +107,16 @@ impl Tab {
                         shared,
                         value,
                         "Profile JSON saved.",
+                        "advanced.save",
+                        SettingsTab::Advanced,
                         Reload::Config,
                     )
                 }
-                Err(err) => shared.fail(format!("Invalid profile JSON: {err}")),
+                Err(err) => shared.fail_settings(
+                    SettingsTab::Advanced,
+                    "advanced.save",
+                    format!("Invalid profile JSON: {err}"),
+                ),
             },
             Message::AdvancedReload => {
                 data.sync_advanced();
@@ -175,8 +204,12 @@ mod tests {
             &mut data,
             &mut shared,
         );
-        assert!(shared.error.is_empty(), "{}", shared.error);
-        assert!(shared.notice.contains("careful"), "{}", shared.notice);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert!(
+            shared.notice_text().contains("careful"),
+            "{}",
+            shared.notice_text()
+        );
 
         let _ = tab.update(
             Message::ValidateDone(Ok(ValidateReport {
@@ -187,7 +220,11 @@ mod tests {
             &mut data,
             &mut shared,
         );
-        assert!(shared.error.contains("broken"), "{}", shared.error);
+        assert!(
+            shared.error_text().contains("broken"),
+            "{}",
+            shared.error_text()
+        );
     }
 
     #[test]

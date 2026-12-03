@@ -5,8 +5,10 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
+use crate::client::CallError;
 use crate::data::{InstanceEntry, Instances};
-use crate::settings::{self, ConfirmAction, Data, Reload};
+use crate::notice::{Level, Origin, Place};
+use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{badge, card, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{
@@ -63,7 +65,7 @@ pub enum Message {
     CreateProfile,
     ProfileCreated {
         name: String,
-        result: Result<ProfilePath, String>,
+        result: Result<ProfilePath, CallError>,
     },
     DuplicateName(String),
     DuplicateProfile,
@@ -166,8 +168,6 @@ impl Tab {
                 if name == shared.profile {
                     return Task::none();
                 }
-                shared.error.clear();
-                shared.notice.clear();
                 Task::done(app::Message::SwitchProfile(name))
             }
             Message::NewProfileName(value) => {
@@ -177,15 +177,20 @@ impl Tab {
             Message::CreateProfile => {
                 let name = self.new_profile.trim().to_string();
                 if !settings::valid_name(&name) {
-                    return shared.fail(
+                    return shared.fail_settings(
+                        SettingsTab::Profile,
+                        "profiles.create",
                         "Invalid profile name. Use letters, numbers, dots, underscores and hyphens.",
                     );
                 }
                 if shared.profiles.iter().any(|entry| entry.name == name) {
-                    return shared.fail(format!("Profile “{name}” already exists."));
+                    return shared.fail_settings(
+                        SettingsTab::Profile,
+                        "profiles.create",
+                        format!("Profile “{name}” already exists."),
+                    );
                 }
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     None,
                     Request::ProfilesCreate {
@@ -207,13 +212,26 @@ impl Tab {
                 match result {
                     Ok(_) => {
                         self.new_profile.clear();
-                        shared.notice = format!("Profile “{name}” created.");
+                        shared.resolve(Origin::Settings, "profiles.create");
+                        shared.notify(
+                            Level::Success,
+                            Origin::Settings,
+                            Place::Toast,
+                            "profiles.create",
+                            format!("Profile “{name}” created."),
+                            None,
+                        );
                         Task::batch([
                             Task::done(app::Message::SwitchProfile(name)),
                             app::profiles_task(),
                         ])
                     }
-                    Err(err) => shared.fail(format!("Create profile failed: {err}")),
+                    Err(err) => shared.fail_settings_with(
+                        SettingsTab::Profile,
+                        "profiles.create",
+                        "Create profile failed.",
+                        Some(err.details()),
+                    ),
                 }
             }
             Message::DuplicateName(value) => {
@@ -223,10 +241,13 @@ impl Tab {
             Message::DuplicateProfile => {
                 let target = self.duplicate_name.trim().to_string();
                 if !settings::valid_name(&target) {
-                    return shared.fail("Invalid target profile name.");
+                    return shared.fail_settings(
+                        SettingsTab::Profile,
+                        "profiles.duplicate",
+                        "Invalid target profile name.",
+                    );
                 }
                 shared.busy = true;
-                shared.error.clear();
                 let label = format!("Profile copied to “{target}”.");
                 app::rpc_task(
                     None,
@@ -234,19 +255,32 @@ impl Tab {
                         from: shared.profile.clone(),
                         to: target,
                     },
-                    move |result| settings::done_message(label.clone(), Reload::Settings, result),
+                    move |result| {
+                        settings::done_message(
+                            label.clone(),
+                            "profiles.duplicate",
+                            SettingsTab::Profile,
+                            Reload::Settings,
+                            result,
+                        )
+                    },
                 )
             }
             Message::SetDefaultProfile => {
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     None,
                     Request::ProfilesDefault {
                         name: shared.profile.clone(),
                     },
                     |result| {
-                        settings::done_message("Default profile updated.", Reload::Settings, result)
+                        settings::done_message(
+                            "Default profile updated.",
+                            "profiles.default",
+                            SettingsTab::Profile,
+                            Reload::Settings,
+                            result,
+                        )
                     },
                 )
             }
@@ -263,13 +297,20 @@ impl Tab {
             Message::ConfirmDeleteProfile => {
                 data.confirm = None;
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     None,
                     Request::ProfilesDelete {
                         name: shared.profile.clone(),
                     },
-                    |result| settings::done_message("Profile deleted.", Reload::Settings, result),
+                    |result| {
+                        settings::done_message(
+                            "Profile deleted.",
+                            "profiles.delete",
+                            SettingsTab::Profile,
+                            Reload::Settings,
+                            result,
+                        )
+                    },
                 )
             }
             Message::ObserveEnabled(value) => {
@@ -357,13 +398,20 @@ impl Tab {
                 }
                 Task::none()
             }
-            Message::SaveProfile => {
-                settings::save_config(shared, &data.config, "Profile saved.", Reload::Config)
-            }
+            Message::SaveProfile => settings::save_config(
+                shared,
+                &data.config,
+                "Profile saved.",
+                "profiles.save",
+                SettingsTab::Profile,
+                Reload::Config,
+            ),
             Message::SaveAndRefresh => settings::save_config(
                 shared,
                 &data.config,
                 "Profile saved; instances reloaded.",
+                "profiles.save",
+                SettingsTab::Profile,
                 Reload::Settings,
             ),
             Message::ReloadConfig => settings::config_task(&shared.profile),

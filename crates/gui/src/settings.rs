@@ -1,11 +1,12 @@
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, text, text_editor,
+    Stack, button, column, container, horizontal_space, row, scrollable, text, text_editor,
 };
 use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
-use crate::client::Ignored;
+use crate::client::{CallError, Ignored};
 use crate::data::{self, Binds, Instances, MonitorData, ProfileDetail};
+use crate::notice::{self, Level, Origin, Place};
 use crate::style;
 use crate::ui::{t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
@@ -245,20 +246,24 @@ pub enum Message {
     Close,
     ConfigLoaded {
         profile: String,
-        result: Result<Box<ProfileDetail>, String>,
+        result: Result<Box<ProfileDetail>, CallError>,
     },
-    InstancesLoaded(Result<Instances, String>),
-    BindsLoaded(Result<Binds, String>),
-    MonitorsLoaded(Result<MonitorData, String>),
-    DepsLoaded(Result<DependencyCheckReport, String>),
-    AudioLoaded(Result<AudioStatusReport, String>),
-    VersionLoaded(Result<VersionReport, String>),
-    LogLoaded(Result<LogTailReport, String>),
+    InstancesLoaded(Result<Instances, CallError>),
+    BindsLoaded(Result<Binds, CallError>),
+    MonitorsLoaded(Result<MonitorData, CallError>),
+    DepsLoaded(Result<DependencyCheckReport, CallError>),
+    AudioLoaded(Result<AudioStatusReport, CallError>),
+    VersionLoaded(Result<VersionReport, CallError>),
+    LogLoaded(Result<LogTailReport, CallError>),
     Done {
         label: String,
+        action: String,
+        tab: SettingsTab,
         reload: Reload,
-        result: Result<(), String>,
+        result: Result<(), CallError>,
     },
+    NoticeDismiss(u64),
+    NoticeToggle(u64),
     ConfirmCancel,
 
     ProfileTab(profile_tab::Message),
@@ -347,11 +352,15 @@ pub fn tasks(profile: &str) -> Task<app::Message> {
 
 pub(crate) fn done_message(
     label: impl Into<String>,
+    action: &str,
+    tab: SettingsTab,
     reload: Reload,
-    result: Result<Ignored, String>,
+    result: Result<Ignored, CallError>,
 ) -> app::Message {
     app::Message::Settings(Message::Done {
         label: label.into(),
+        action: action.to_string(),
+        tab,
         reload,
         result: result.map(|_| ()),
     })
@@ -369,12 +378,14 @@ pub(crate) fn save_config(
     shared: &mut Shared,
     config: &Option<Profile>,
     label: &str,
+    action: &str,
+    tab: SettingsTab,
     reload: Reload,
 ) -> Task<app::Message> {
     let Some(value) = config_payload(config) else {
         return Task::none();
     };
-    save_config_value(shared, value, label, reload)
+    save_config_value(shared, value, label, action, tab, reload)
 }
 
 /// Sends an already serialized profile payload. Used by the advanced editor so
@@ -383,19 +394,24 @@ pub(crate) fn save_config_value(
     shared: &mut Shared,
     value: serde_json::Value,
     label: &str,
+    action: &str,
+    tab: SettingsTab,
     reload: Reload,
 ) -> Task<app::Message> {
     if shared.locked() {
-        shared.error = "Stop the running session before editing the profile.".to_string();
-        return Task::none();
+        return shared.warn_settings(
+            tab,
+            "settings.locked",
+            "Stop the running session before editing the profile.",
+        );
     }
     shared.busy = true;
-    shared.error.clear();
     let label = label.to_string();
+    let action = action.to_string();
     app::rpc_task(
         Some(shared.profile.clone()),
         Request::ConfigReplace { value, name: None },
-        move |result| done_message(label.clone(), reload, result),
+        move |result| done_message(label.clone(), &action, tab, reload, result),
     )
 }
 
@@ -471,8 +487,11 @@ impl Settings {
 
     pub fn update(&mut self, message: Message, shared: &mut Shared) -> Task<app::Message> {
         if shared.locked() && requires_unlocked(&message) {
-            shared.error = "Stop the running session before editing the profile.".to_string();
-            return Task::none();
+            return shared.warn_settings(
+                self.tab,
+                "settings.locked",
+                "Stop the running session before editing the profile.",
+            );
         }
 
         match message {
@@ -495,6 +514,7 @@ impl Settings {
                 }
                 match result {
                     Ok(detail) => {
+                        shared.resolve(Origin::Settings, "settings.config");
                         let detail = *detail;
                         self.data.config = Some(detail.config);
                         self.data.warnings = detail.warnings;
@@ -503,58 +523,139 @@ impl Settings {
                         shared.busy = false;
                         Task::none()
                     }
-                    Err(err) => shared.fail(format!("profile: {err}")),
+                    Err(err) => shared.fail_with(
+                        Origin::Settings,
+                        Place::Toast,
+                        "settings.config",
+                        "Could not load the profile.",
+                        Some(err.details()),
+                    ),
                 }
             }
             Message::InstancesLoaded(result) => match result {
                 Ok(instances) => {
+                    shared.resolve(Origin::Settings, "settings.instances");
                     self.profile_tab.load(instances);
                     Task::none()
                 }
-                Err(err) => shared.fail(format!("instances: {err}")),
+                Err(err) => shared.fail_with(
+                    Origin::Settings,
+                    Place::Toast,
+                    "settings.instances",
+                    "Could not load Minecraft instances.",
+                    Some(err.details()),
+                ),
             },
             Message::BindsLoaded(result) => match result {
                 Ok(binds) => {
+                    shared.resolve(Origin::Settings, "settings.binds");
                     self.data.apply_binds(&binds);
                     self.modes_tab.load_binds(binds);
                     Task::none()
                 }
-                Err(err) => shared.fail(format!("binds: {err}")),
+                Err(err) => shared.fail_with(
+                    Origin::Settings,
+                    Place::Toast,
+                    "settings.binds",
+                    "Could not load binds.",
+                    Some(err.details()),
+                ),
             },
             Message::MonitorsLoaded(result) => match result {
                 Ok(data) => {
+                    shared.resolve(Origin::Settings, "settings.monitors");
                     self.data.apply_monitors(data.config.clone());
                     self.monitors_tab.load(data);
                     Task::none()
                 }
-                Err(err) => shared.fail(format!("monitors: {err}")),
+                Err(err) => shared.fail_with(
+                    Origin::Settings,
+                    Place::Toast,
+                    "settings.monitors",
+                    "Could not load monitors.",
+                    Some(err.details()),
+                ),
             },
             Message::DepsLoaded(result) => {
-                if let Ok(value) = result {
-                    self.system_tab.deps = Some(value);
+                match result {
+                    Ok(value) => {
+                        shared.resolve(Origin::Settings, "settings.deps");
+                        self.system_tab.deps = Some(value);
+                    }
+                    Err(err) => {
+                        shared.notify(
+                            Level::Error,
+                            Origin::Settings,
+                            Place::Toast,
+                            "settings.deps",
+                            "Could not check dependencies.",
+                            Some(err.details()),
+                        );
+                    }
                 }
                 Task::none()
             }
             Message::AudioLoaded(result) => {
-                if let Ok(value) = result {
-                    self.system_tab.load_audio(value);
+                match result {
+                    Ok(value) => {
+                        shared.resolve(Origin::Settings, "settings.audio");
+                        self.system_tab.load_audio(value);
+                    }
+                    Err(err) => {
+                        shared.notify(
+                            Level::Error,
+                            Origin::Settings,
+                            Place::Toast,
+                            "settings.audio",
+                            "Could not read audio status.",
+                            Some(err.details()),
+                        );
+                    }
                 }
                 Task::none()
             }
             Message::VersionLoaded(result) => {
-                if let Ok(value) = result {
-                    self.system_tab.version = Some(value);
+                match result {
+                    Ok(value) => {
+                        shared.resolve(Origin::Settings, "settings.version");
+                        self.system_tab.version = Some(value);
+                    }
+                    Err(err) => {
+                        shared.notify(
+                            Level::Error,
+                            Origin::Settings,
+                            Place::Toast,
+                            "settings.version",
+                            "Could not read the version.",
+                            Some(err.details()),
+                        );
+                    }
                 }
                 Task::none()
             }
             Message::LogLoaded(result) => {
-                if let Ok(value) = result {
-                    self.system_tab.load_log(&value);
+                match result {
+                    Ok(value) => {
+                        shared.resolve(Origin::Settings, "settings.log");
+                        self.system_tab.load_log(&value);
+                    }
+                    Err(err) => {
+                        shared.notify(
+                            Level::Error,
+                            Origin::Settings,
+                            Place::Toast,
+                            "settings.log",
+                            "Could not read the daemon log.",
+                            Some(err.details()),
+                        );
+                    }
                 }
                 Task::none()
             }
             Message::Done {
                 label,
+                action,
+                tab,
                 reload,
                 result,
             } => {
@@ -562,18 +663,38 @@ impl Settings {
                 match result {
                     Ok(_) => {
                         self.data.clear_save();
-                        shared.notice = label;
-                        shared.error.clear();
+                        shared.resolve(Origin::Settings, &action);
+                        shared.notify(
+                            Level::Success,
+                            Origin::Settings,
+                            Place::Toast,
+                            action,
+                            label,
+                            None,
+                        );
                         self.reload_for(reload, shared)
                     }
                     Err(err) => {
                         self.data.restore_save();
-                        shared.fail(format!("{label} failed: {err}"))
+                        shared.fail_settings_with(
+                            tab,
+                            &action,
+                            format!("{} failed: {}", label.trim_end_matches('.'), err.summary()),
+                            Some(err.details()),
+                        )
                     }
                 }
             }
             Message::ConfirmCancel => {
                 self.data.confirm = None;
+                Task::none()
+            }
+            Message::NoticeDismiss(id) => {
+                shared.dismiss(id);
+                Task::none()
+            }
+            Message::NoticeToggle(id) => {
+                shared.toggle_detail(id);
                 Task::none()
             }
             Message::ProfileTab(message) => {
@@ -594,7 +715,7 @@ impl Settings {
         }
     }
 
-    pub fn view(&self, shared: &Shared) -> Element<'_, Message> {
+    pub fn view<'a>(&'a self, shared: &'a Shared) -> Element<'a, Message> {
         let header = row![
             column![
                 text("Settings").size(24),
@@ -666,30 +787,33 @@ impl Settings {
         if let Some((prompt, action)) = &self.data.confirm {
             stack = stack.push(confirm_bar(prompt, action));
         }
-        if !shared.error.is_empty() {
-            stack = stack.push(
-                container(text(shared.error.clone()).size(12))
-                    .padding(10)
-                    .width(Fill)
-                    .style(style::banner_error),
-            );
-        }
-        if !shared.notice.is_empty() {
-            stack = stack.push(
-                container(text(shared.notice.clone()).size(12))
-                    .padding(10)
-                    .width(Fill)
-                    .style(style::banner_notice),
-            );
+        for notice in shared.notices.at(Place::SettingsTab(self.tab)) {
+            stack = stack.push(notice::view(
+                notice,
+                Message::NoticeDismiss,
+                Message::NoticeToggle,
+            ));
         }
         stack = stack.push(scrollable(body).height(Fill).width(Fill));
 
-        container(stack)
+        let base: Element<'_, Message> = container(stack)
             .padding(18)
             .width(Fill)
             .height(Fill)
             .style(style::window)
-            .into()
+            .into();
+
+        let toasts = shared
+            .notices
+            .in_window(Origin::Settings)
+            .filter(|notice| notice.place == Place::Toast);
+        match notice::overlay(toasts, Message::NoticeDismiss, Message::NoticeToggle) {
+            Some(layer) => Stack::with_children([base, layer])
+                .width(Fill)
+                .height(Fill)
+                .into(),
+            None => base,
+        }
     }
 }
 
@@ -737,8 +861,9 @@ fn confirm_bar(prompt: &str, action: &ConfirmAction) -> Element<'static, Message
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, ProfileRefresh, Reload, Settings, config_payload};
+    use super::{Message, ProfileRefresh, Reload, Settings, SettingsTab, config_payload};
     use crate::app::Shared;
+    use crate::client::CallError;
     use crate::data::{Binds, MonitorData, ProfileDetail};
     use hyprmcsr_core::config::{Command, ModeConfig, Profile};
     use iced::widget::text_editor;
@@ -768,12 +893,18 @@ mod tests {
         settings
     }
 
-    fn done(label: &str, result: Result<(), String>) -> Message {
+    fn done(label: &str, action: &str, tab: SettingsTab, result: Result<(), CallError>) -> Message {
         Message::Done {
             label: label.to_string(),
+            action: action.to_string(),
+            tab,
             reload: Reload::Config,
             result,
         }
+    }
+
+    fn rejected() -> CallError {
+        CallError::message("rejected")
     }
 
     fn begin_mode_edit(settings: &mut Settings, shared: &mut Shared) {
@@ -887,7 +1018,7 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        assert!(shared.busy, "{}", shared.error);
+        assert!(shared.busy, "{}", shared.error_text());
         assert_eq!(
             settings
                 .data
@@ -902,12 +1033,21 @@ mod tests {
         );
 
         let _ = settings.update(
-            done("Mode saved.", Err("rejected".to_string())),
+            done(
+                "Mode saved.",
+                "modes.save",
+                SettingsTab::Modes,
+                Err(rejected()),
+            ),
             &mut shared,
         );
 
         assert!(!shared.busy);
-        assert!(shared.error.contains("rejected"), "{}", shared.error);
+        assert!(
+            shared.error_text().contains("rejected"),
+            "{}",
+            shared.error_text()
+        );
         assert_eq!(
             serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value"),
             old
@@ -932,9 +1072,12 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.update(done("Mode saved.", Ok(())), &mut shared);
+        let _ = settings.update(
+            done("Mode saved.", "modes.save", SettingsTab::Modes, Ok(())),
+            &mut shared,
+        );
 
-        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
         assert_eq!(
             settings
                 .data
@@ -975,18 +1118,27 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        assert!(shared.busy, "{}", shared.error);
+        assert!(shared.busy, "{}", shared.error_text());
         let edited = settings.data.config.as_ref().expect("profile");
         assert_eq!(edited.on_start.len(), 1);
         assert!(edited.on_destroy.is_empty());
 
         let _ = settings.update(
-            done("Program removed.", Err("rejected".to_string())),
+            done(
+                "Program removed.",
+                "programs.remove",
+                SettingsTab::Programs,
+                Err(rejected()),
+            ),
             &mut shared,
         );
 
         assert!(!shared.busy);
-        assert!(shared.error.contains("rejected"), "{}", shared.error);
+        assert!(
+            shared.error_text().contains("rejected"),
+            "{}",
+            shared.error_text()
+        );
         assert_eq!(
             serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value"),
             old
@@ -1003,9 +1155,17 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.update(done("Program removed.", Ok(())), &mut shared);
+        let _ = settings.update(
+            done(
+                "Program removed.",
+                "programs.remove",
+                SettingsTab::Programs,
+                Ok(()),
+            ),
+            &mut shared,
+        );
 
-        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
         let profile = settings.data.config.as_ref().expect("profile");
         assert_eq!(profile.on_start.len(), 1);
         assert_eq!(profile.on_start[0].exec(), "obs");
@@ -1042,7 +1202,7 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        assert!(shared.busy, "{}", shared.error);
+        assert!(shared.busy, "{}", shared.error_text());
         assert!(
             settings.data.config.as_ref().expect("profile").on_destroy[0]
                 .exec()
@@ -1050,12 +1210,21 @@ mod tests {
         );
 
         let _ = settings.update(
-            done("World cleanup settings saved.", Err("rejected".to_string())),
+            done(
+                "World cleanup settings saved.",
+                "system.world-cleanup",
+                SettingsTab::System,
+                Err(rejected()),
+            ),
             &mut shared,
         );
 
         assert!(!shared.busy);
-        assert!(shared.error.contains("rejected"), "{}", shared.error);
+        assert!(
+            shared.error_text().contains("rejected"),
+            "{}",
+            shared.error_text()
+        );
         let restored = settings.data.config.as_ref().expect("profile");
         assert_eq!(restored.on_destroy.len(), 1);
         assert_eq!(
@@ -1083,7 +1252,7 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        assert!(shared.busy, "{}", shared.error);
+        assert!(shared.busy, "{}", shared.error_text());
         assert_eq!(
             settings
                 .data
@@ -1096,12 +1265,21 @@ mod tests {
         );
 
         let _ = settings.update(
-            done("Profile JSON saved.", Err("rejected".to_string())),
+            done(
+                "Profile JSON saved.",
+                "advanced.save",
+                SettingsTab::Advanced,
+                Err(rejected()),
+            ),
             &mut shared,
         );
 
         assert!(!shared.busy);
-        assert!(shared.error.contains("rejected"), "{}", shared.error);
+        assert!(
+            shared.error_text().contains("rejected"),
+            "{}",
+            shared.error_text()
+        );
         assert_eq!(
             serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value"),
             old
@@ -1223,9 +1401,17 @@ mod tests {
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.update(done("Profile JSON saved.", Ok(())), &mut shared);
+        let _ = settings.update(
+            done(
+                "Profile JSON saved.",
+                "advanced.save",
+                SettingsTab::Advanced,
+                Ok(()),
+            ),
+            &mut shared,
+        );
 
-        assert!(shared.error.is_empty(), "{}", shared.error);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
         assert_eq!(
             settings
                 .data

@@ -1,9 +1,92 @@
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
+
+use hyprmcsr_core::client::ClientError;
+
+/// A cloneable error carried through iced messages. It keeps the structured
+/// RPC fields (method/code/kind) so the UI can show a short human message and
+/// put the raw text behind a "Details" affordance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallError {
+    pub message: String,
+    pub method: Option<String>,
+    pub code: Option<i32>,
+    pub kind: Option<String>,
+}
+
+impl CallError {
+    pub fn message(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            method: None,
+            code: None,
+            kind: None,
+        }
+    }
+
+    /// Short, user-facing text. The daemon's message is already written for
+    /// humans; the method/code/kind stay in [`Self::details`].
+    pub fn summary(&self) -> String {
+        if self.message.is_empty() {
+            return self
+                .kind
+                .clone()
+                .unwrap_or_else(|| "unknown error".to_string());
+        }
+        self.message.clone()
+    }
+
+    pub fn details(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some(method) = &self.method {
+            lines.push(format!("method: {method}"));
+        }
+        if let Some(code) = self.code {
+            lines.push(format!("code: {code}"));
+        }
+        if let Some(kind) = &self.kind {
+            lines.push(format!("kind: {kind}"));
+        }
+        lines.push(format!("message: {}", self.message));
+        lines.join("\n")
+    }
+}
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.summary())
+    }
+}
+
+impl From<ClientError> for CallError {
+    fn from(err: ClientError) -> Self {
+        match err {
+            ClientError::Rpc {
+                method,
+                code,
+                message,
+                kind,
+            } => Self {
+                message,
+                method: Some(method),
+                code: Some(code),
+                kind,
+            },
+            other => Self::message(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for CallError {
+    fn from(message: String) -> Self {
+        Self::message(message)
+    }
+}
 
 /// Marker used by RPCs whose reply body is not used. It accepts any JSON value,
 /// so the shared task can ignore the payload without falling back to `Value`.
@@ -21,19 +104,19 @@ use hyprmcsr_core::protocol::Request;
 
 /// Calls a daemon RPC for the given profile, starting the per-profile daemon
 /// through the `hyprmcsr` CLI when the socket is not answering yet.
-pub fn call<T: DeserializeOwned>(profile: Option<&str>, request: Request) -> Result<T, String> {
+pub fn call<T: DeserializeOwned>(profile: Option<&str>, request: Request) -> Result<T, CallError> {
     let mut env = Env::from_process();
     if let Some(profile) = profile {
         env.profile = Some(profile.to_string());
     }
-    let paths = Paths::discover(None, env).map_err(|err| err.to_string())?;
+    let paths = Paths::discover(None, env).map_err(|err| CallError::message(err.to_string()))?;
     if !hyprmcsr_core::client::is_running(&paths.socket_path()) {
-        let exe = find_cli_binary()?;
+        let exe = find_cli_binary().map_err(CallError::message)?;
         hyprmcsr_core::client::ensure_daemon_with(&exe, &paths, Duration::from_secs(12))
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| CallError::message(err.to_string()))?;
     }
     hyprmcsr_core::client::request(&paths.socket_path(), &request, Duration::from_secs(120))
-        .map_err(|err| err.to_string())
+        .map_err(CallError::from)
 }
 
 /// Stops the per-profile daemon if it is currently running. Unlike `call` it

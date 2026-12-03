@@ -3,7 +3,8 @@ use iced::{Alignment, Element, Task};
 use regex::Regex;
 
 use crate::app::{self, Shared};
-use crate::settings::{self, Data, Reload};
+use crate::client::CallError;
+use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_muted};
 use hyprmcsr_core::config::Command;
@@ -34,7 +35,7 @@ pub enum Message {
     ProgramCommand(String),
     ProgramRememberPid(bool),
     ProgramAdd,
-    ProgramsPreviewed(Result<ProgramsPreviewReport, String>),
+    ProgramsPreviewed(Result<ProgramsPreviewReport, CallError>),
     ProgramRemove(usize),
     RunJarToggle { name: String, enabled: bool },
 }
@@ -138,10 +139,13 @@ impl Tab {
             Message::ProgramAdd => {
                 let command = self.program_form.command.trim().to_string();
                 if command.is_empty() {
-                    return shared.fail("Please enter a command.");
+                    return shared.fail_settings(
+                        SettingsTab::Programs,
+                        "programs.add",
+                        "Please enter a command.",
+                    );
                 }
                 shared.busy = true;
-                shared.error.clear();
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::ProgramsPreview {
@@ -159,7 +163,11 @@ impl Tab {
             Message::ProgramsPreviewed(result) => match result {
                 Ok(plan) => {
                     let Some(mut profile) = data.config.clone() else {
-                        return shared.fail("Profile is not loaded yet.");
+                        return shared.fail_settings(
+                            SettingsTab::Programs,
+                            "programs.add",
+                            "Profile is not loaded yet.",
+                        );
                     };
                     profile.on_start.push(Command::Simple(plan.on_start));
                     if let Some(command) = plan.on_destroy {
@@ -172,9 +180,21 @@ impl Tab {
                         remember_pid: true,
                         ..ProgramForm::default()
                     };
-                    settings::save_config(shared, &data.config, "Program added.", Reload::Config)
+                    settings::save_config(
+                        shared,
+                        &data.config,
+                        "Program added.",
+                        "programs.add",
+                        SettingsTab::Programs,
+                        Reload::Config,
+                    )
                 }
-                Err(err) => shared.fail(format!("Add program failed: {err}")),
+                Err(err) => shared.fail_settings_with(
+                    SettingsTab::Programs,
+                    "programs.add",
+                    "Add program failed.",
+                    Some(err.details()),
+                ),
             },
             Message::ProgramRemove(index) => {
                 let Some(mut profile) = data.config.clone() else {
@@ -188,7 +208,14 @@ impl Tab {
                 data.begin_save();
                 data.config = Some(profile);
                 data.sync_advanced();
-                settings::save_config(shared, &data.config, "Program removed.", Reload::Config)
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "Program removed.",
+                    "programs.remove",
+                    SettingsTab::Programs,
+                    Reload::Config,
+                )
             }
             Message::RunJarToggle { name, enabled } => {
                 let Some(mut profile) = data.config.clone() else {
@@ -214,7 +241,14 @@ impl Tab {
                 } else {
                     "run-jar program disabled."
                 };
-                settings::save_config(shared, &data.config, label, Reload::Config)
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    label,
+                    "programs.run-jar",
+                    SettingsTab::Programs,
+                    Reload::Config,
+                )
             }
         }
     }

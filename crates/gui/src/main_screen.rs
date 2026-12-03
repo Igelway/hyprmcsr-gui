@@ -1,7 +1,11 @@
-use iced::widget::{Column, button, column, container, horizontal_space, pick_list, row, text};
+use iced::widget::{
+    Column, Stack, button, column, container, horizontal_space, pick_list, row, text,
+};
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
+use crate::client::CallError;
+use crate::notice::{self, Level, Origin, Place};
 use crate::style;
 use crate::ui::{card, status_dot, t_muted, t_warn};
 use hyprmcsr_core::protocol::{JarsRunReport, Request, SessionStartReport, SessionStopReport};
@@ -17,13 +21,15 @@ pub enum Message {
     StopSession,
     SessionDone {
         start: bool,
-        result: Result<(), String>,
+        result: Result<(), CallError>,
     },
     RunJar(String),
     RunJarDone {
         name: String,
-        result: Result<JarsRunReport, String>,
+        result: Result<JarsRunReport, CallError>,
     },
+    NoticeDismiss(u64),
+    NoticeToggle(u64),
 }
 
 impl Main {
@@ -32,21 +38,20 @@ impl Main {
             Message::OpenSettings => Task::done(app::Message::OpenSettings),
             Message::SelectProfile(name) => {
                 if shared.locked() {
-                    shared.error =
-                        "Stop the running session before editing the profile.".to_string();
-                    return Task::none();
+                    return shared.fail_main(
+                        Place::Toast,
+                        "session.locked",
+                        "Stop the running session before editing the profile.",
+                        None,
+                    );
                 }
                 if name == shared.profile {
                     return Task::none();
                 }
-                shared.error.clear();
-                shared.notice.clear();
                 Task::done(app::Message::SwitchProfile(name))
             }
             Message::StartSession => {
                 shared.busy = true;
-                shared.error.clear();
-                shared.notice.clear();
                 app::rpc_task::<SessionStartReport, _>(
                     Some(shared.profile.clone()),
                     Request::SessionStart {
@@ -63,8 +68,6 @@ impl Main {
             }
             Message::StopSession => {
                 shared.busy = true;
-                shared.error.clear();
-                shared.notice.clear();
                 app::rpc_task::<SessionStopReport, _>(
                     Some(shared.profile.clone()),
                     Request::SessionStop {},
@@ -78,30 +81,46 @@ impl Main {
             }
             Message::SessionDone { start, result } => {
                 shared.busy = false;
+                let action = if start {
+                    "session.start"
+                } else {
+                    "session.stop"
+                };
                 match result {
                     Ok(_) => {
-                        shared.notice = if start {
-                            "Session started.".to_string()
-                        } else {
-                            "Session stopped.".to_string()
-                        };
-                        shared.error.clear();
+                        shared.resolve(Origin::Main, action);
+                        shared.notify(
+                            Level::Success,
+                            Origin::Main,
+                            Place::Toast,
+                            action,
+                            if start {
+                                "Session started."
+                            } else {
+                                "Session stopped."
+                            },
+                            None,
+                        );
                         app::core_tasks(&shared.profile)
                     }
-                    Err(err) => shared.fail(format!(
-                        "{} failed: {err}",
-                        if start {
-                            "Start session"
-                        } else {
-                            "Stop session"
-                        }
-                    )),
+                    Err(err) => shared.fail_main(
+                        Place::MainSession,
+                        action,
+                        format!(
+                            "{}: {}",
+                            if start {
+                                "Could not start the session"
+                            } else {
+                                "Could not stop the session"
+                            },
+                            err.summary()
+                        ),
+                        Some(err.details()),
+                    ),
                 }
             }
             Message::RunJar(name) => {
                 shared.busy = true;
-                shared.error.clear();
-                shared.notice.clear();
                 let launch_name = name.clone();
                 app::rpc_task(
                     Some(shared.profile.clone()),
@@ -116,14 +135,35 @@ impl Main {
             }
             Message::RunJarDone { name, result } => {
                 shared.busy = false;
+                let action = format!("jars.run:{name}");
                 match result {
                     Ok(report) => {
-                        shared.notice = format!("Started {name} (pid {}).", report.pid);
-                        shared.error.clear();
+                        shared.resolve(Origin::Main, &action);
+                        shared.notify(
+                            Level::Success,
+                            Origin::Main,
+                            Place::Toast,
+                            action,
+                            format!("Started {name} (pid {}).", report.pid),
+                            None,
+                        );
                         app::jars_task(&shared.profile)
                     }
-                    Err(err) => shared.fail(format!("Launch {name} failed: {err}")),
+                    Err(err) => shared.fail_main(
+                        Place::Toast,
+                        &action,
+                        format!("Could not launch {name}: {}", err.summary()),
+                        Some(err.details()),
+                    ),
                 }
+            }
+            Message::NoticeDismiss(id) => {
+                shared.dismiss(id);
+                Task::none()
+            }
+            Message::NoticeToggle(id) => {
+                shared.toggle_detail(id);
+                Task::none()
             }
         }
     }
@@ -220,29 +260,53 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         stop.style(style::secondary_button)
     };
 
-    let hero = container(
-        column![
-            row![
-                status_dot(dot_color),
-                text(status_label).size(24),
-                horizontal_space(),
-                t_muted(format!("Profile {}", shared.profile)).size(12),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            t_muted(if running {
-                "Session active. Profile editing is locked until the session stops."
-            } else {
-                "Start a session to apply binds, monitors and tools."
-            })
-            .size(12),
-            row![start, stop].spacing(10),
+    let mut hero_content = column![
+        row![
+            status_dot(dot_color),
+            text(status_label).size(24),
+            horizontal_space(),
+            t_muted(format!("Profile {}", shared.profile)).size(12),
         ]
-        .spacing(12),
-    )
-    .padding(16)
-    .width(Fill)
-    .style(style::hero);
+        .spacing(10)
+        .align_y(Alignment::Center),
+        t_muted(if running {
+            "Session active. Profile editing is locked until the session stops."
+        } else {
+            "Start a session to apply binds, monitors and tools."
+        })
+        .size(12),
+        row![start, stop].spacing(10),
+    ]
+    .spacing(12);
+
+    for notice in shared.notices.at(Place::MainSession) {
+        let retry = match notice.action.as_str() {
+            "session.start" => Some(Message::StartSession),
+            "session.stop" => Some(Message::StopSession),
+            _ => None,
+        };
+        let mut block = column![notice::view(
+            notice,
+            Message::NoticeDismiss,
+            Message::NoticeToggle
+        )]
+        .spacing(6);
+        if let Some(message) = retry {
+            let retry_button = button(text("Retry")).style(style::secondary_button);
+            let retry_button = if shared.busy {
+                retry_button
+            } else {
+                retry_button.on_press(message)
+            };
+            block = block.push(retry_button);
+        }
+        hero_content = hero_content.push(block);
+    }
+
+    let hero = container(hero_content)
+        .padding(16)
+        .width(Fill)
+        .style(style::hero);
 
     let repositories = shared
         .jars
@@ -294,23 +358,6 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
 
     let mut stack = column![header, profile_row, hero, quick_card].spacing(14);
 
-    if !shared.error.is_empty() {
-        stack = stack.push(
-            container(text(shared.error.clone()).size(12))
-                .padding(10)
-                .width(Fill)
-                .style(style::banner_error),
-        );
-    }
-    if !shared.notice.is_empty() {
-        stack = stack.push(
-            container(text(shared.notice.clone()).size(12))
-                .padding(10)
-                .width(Fill)
-                .style(style::banner_notice),
-        );
-    }
-
     stack = stack.push(
         t_muted(
             "Modes are switched with Hyprland hotkeys. This window starts and stops the \
@@ -319,10 +366,22 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         .size(11),
     );
 
-    container(stack)
+    let base: Element<'_, Message> = container(stack)
         .padding(20)
         .width(Fill)
         .height(Fill)
         .style(style::window)
-        .into()
+        .into();
+
+    let toasts = shared
+        .notices
+        .in_window(Origin::Main)
+        .filter(|notice| notice.place == Place::Toast);
+    match notice::overlay(toasts, Message::NoticeDismiss, Message::NoticeToggle) {
+        Some(layer) => Stack::with_children([base, layer])
+            .width(Fill)
+            .height(Fill)
+            .into(),
+        None => base,
+    }
 }

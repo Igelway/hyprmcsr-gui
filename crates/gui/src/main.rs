@@ -3,6 +3,7 @@ mod client;
 mod data;
 mod main_screen;
 mod monitor_editor;
+mod notice;
 mod settings;
 mod style;
 mod ui;
