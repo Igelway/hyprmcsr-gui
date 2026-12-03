@@ -12,7 +12,7 @@ use crate::app::{self, Shared};
 use crate::client::{self, CallError, Ignored};
 use crate::data::{self, MonitorData};
 use crate::monitor_editor::{LayoutEditor, MonitorBox};
-use crate::settings::{self, Data, Reload, SettingsTab};
+use crate::settings::{self, Data, Reload, SettingsTab, json_editor};
 use crate::style;
 use crate::ui::{card, monitor_field, status_dot, t_accent, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{MonitorLayout, MonitorOutput, Monitors};
@@ -50,6 +50,7 @@ pub struct Editor {
     pub selected: Option<String>,
     pub snap: bool,
     pub advanced: bool,
+    pub expanded: bool,
     pub message: String,
     pub input_mode: String,
     pub input_x: String,
@@ -67,6 +68,7 @@ impl Default for Editor {
             selected: None,
             snap: true,
             advanced: false,
+            expanded: false,
             message: String::new(),
             input_mode: String::new(),
             input_x: String::new(),
@@ -103,6 +105,7 @@ pub enum Message {
     MonitorSetBool { field: String, value: bool },
     MonitorScaleText(String),
     MonitorAdvancedToggle,
+    MonitorEditorExpand,
     MonitorEditorKind(LayoutKind),
     MonitorSelect(String),
     MonitorCanvasDrag { name: String, position: String },
@@ -631,6 +634,13 @@ impl Tab {
             }
             Message::MonitorAdvancedToggle => {
                 self.editor.advanced = !self.editor.advanced;
+                if !self.editor.advanced {
+                    self.editor.expanded = false;
+                }
+                Task::none()
+            }
+            Message::MonitorEditorExpand => {
+                self.editor.expanded = !self.editor.expanded;
                 Task::none()
             }
             Message::MonitorEditorKind(kind) => {
@@ -864,6 +874,41 @@ impl Tab {
         let error = data_ref
             .and_then(|data| data.error.clone())
             .filter(|error| !error.is_empty());
+
+        if self.editor.advanced && self.editor.expanded {
+            let mut details = column![].spacing(8);
+            let mut has_details = false;
+            if let Some(error) = &error {
+                details = details.push(
+                    container(text(error.clone()).size(12))
+                        .padding(10)
+                        .width(Fill)
+                        .style(style::banner_error),
+                );
+                has_details = true;
+            }
+            if !self.editor.message.is_empty() {
+                details = details.push(t_accent(self.editor.message.clone()).size(12));
+                has_details = true;
+            }
+            let banner: Option<Element<'_, Message>> = has_details.then(|| details.into());
+            let actions = row![
+                button(text("Apply JSON"))
+                    .on_press(Message::MonitorJsonApply)
+                    .style(style::secondary_button),
+            ]
+            .spacing(8);
+            return json_editor::expanded(
+                "Raw monitor configuration (JSON)",
+                "Expanded editor. Apply JSON updates the editor; close it to save the monitors.",
+                &self.json,
+                Message::MonitorJsonAction,
+                banner,
+                actions.into(),
+                Message::MonitorEditorExpand,
+            );
+        }
+
         let monitors = data_ref
             .map(|data| data.monitors.clone())
             .unwrap_or_default();
@@ -1139,7 +1184,15 @@ impl Tab {
             }
             advanced_fields = advanced_fields
                 .push(rule::horizontal(1))
-                .push(t_muted("Raw configuration (JSON)").size(12))
+                .push(
+                    row![
+                        t_muted("Raw configuration (JSON)").size(12),
+                        space::horizontal(),
+                        json_editor::expand_button(Message::MonitorEditorExpand),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
                 .push(
                     text_editor(&self.json)
                         .on_action(Message::MonitorJsonAction)
@@ -1351,6 +1404,21 @@ mod tests {
         assert_eq!(header_layout(479.0), HeaderLayout::Stacked);
         assert_eq!(header_layout(480.0), HeaderLayout::Inline);
         assert_eq!(header_layout(980.0), HeaderLayout::Inline);
+    }
+
+    #[test]
+    fn hiding_advanced_options_closes_the_expanded_editor() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        tab.editor.advanced = true;
+
+        let _ = tab.update(Message::MonitorEditorExpand, &mut data, &mut shared);
+        assert!(tab.editor.expanded);
+
+        let _ = tab.update(Message::MonitorAdvancedToggle, &mut data, &mut shared);
+        assert!(!tab.editor.advanced);
+        assert!(!tab.editor.expanded);
     }
 
     #[test]
