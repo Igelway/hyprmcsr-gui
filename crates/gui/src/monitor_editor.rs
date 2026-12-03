@@ -1,5 +1,6 @@
 use iced::alignment;
 use iced::mouse;
+use iced::widget::Action;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Stroke, Text};
 use iced::{Color, Pixels, Point, Rectangle, Size};
 
@@ -185,22 +186,16 @@ impl canvas::Program<Message> for LayoutEditor {
     fn update(
         &self,
         state: &mut Self::State,
-        event: Event,
+        event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> (iced::event::Status, Option<Message>) {
-        use iced::event::Status;
-
+    ) -> Option<Action<Message>> {
         let mapping = self.mapping(bounds.size());
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let Some(local) = cursor.position_in(bounds) else {
-                    return (Status::Ignored, None);
-                };
+                let local = cursor.position_in(bounds)?;
                 let (world_x, world_y) = mapping.unproject(local);
-                let Some(hit) = self.hit(world_x, world_y) else {
-                    return (Status::Ignored, None);
-                };
+                let hit = self.hit(world_x, world_y)?;
                 let name = hit.name.clone();
                 state.drag = Some(DragState {
                     name: name.clone(),
@@ -211,14 +206,14 @@ impl canvas::Program<Message> for LayoutEditor {
                     width: hit.width,
                     height: hit.height,
                 });
-                (Status::Captured, Some(Message::MonitorSelect(name)))
+                Some(Action::publish(Message::MonitorSelect(name)).and_capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(drag) = &state.drag else {
-                    return (Status::Ignored, None);
+                    return None;
                 };
                 let Some(local) = cursor.position_in(bounds) else {
-                    return (Status::Captured, None);
+                    return Some(Action::capture());
                 };
                 let (world_x, world_y) = drag.mapping.unproject(local);
                 let dx = world_x - drag.start_world.0;
@@ -237,22 +232,22 @@ impl canvas::Program<Message> for LayoutEditor {
                         (drag.orig_y + dy).round() as i64,
                     )
                 };
-                (
-                    Status::Captured,
-                    Some(Message::MonitorCanvasDrag {
+                Some(
+                    Action::publish(Message::MonitorCanvasDrag {
                         name: drag.name.clone(),
                         position: format!("{x}x{y}"),
-                    }),
+                    })
+                    .and_capture(),
                 )
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if state.drag.take().is_some() {
-                    (Status::Captured, None)
+                    Some(Action::capture())
                 } else {
-                    (Status::Ignored, None)
+                    None
                 }
             }
-            _ => (Status::Ignored, None),
+            _ => None,
         }
     }
 
@@ -327,8 +322,8 @@ impl canvas::Program<Message> for LayoutEditor {
                 position: Point::new(center.x, center.y - font * 0.85),
                 color,
                 size: Pixels(font),
-                horizontal_alignment: alignment::Horizontal::Center,
-                vertical_alignment: alignment::Vertical::Center,
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
                 ..Text::default()
             });
             frame.fill_text(Text {
@@ -336,8 +331,8 @@ impl canvas::Program<Message> for LayoutEditor {
                 position: center,
                 color: style::muted(),
                 size: Pixels(font * 0.72),
-                horizontal_alignment: alignment::Horizontal::Center,
-                vertical_alignment: alignment::Vertical::Center,
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
                 ..Text::default()
             });
             frame.fill_text(Text {
@@ -349,8 +344,8 @@ impl canvas::Program<Message> for LayoutEditor {
                 position: Point::new(center.x, center.y + font * 0.85),
                 color: style::muted(),
                 size: Pixels(font * 0.66),
-                horizontal_alignment: alignment::Horizontal::Center,
-                vertical_alignment: alignment::Vertical::Center,
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
                 ..Text::default()
             });
         }

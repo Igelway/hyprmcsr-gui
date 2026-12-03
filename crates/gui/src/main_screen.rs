@@ -1,6 +1,4 @@
-use iced::widget::{
-    Column, Stack, button, column, container, horizontal_space, pick_list, row, text,
-};
+use iced::widget::{Column, Stack, button, column, container, pick_list, row, space, text};
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
@@ -184,7 +182,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
 
     let header = row![
         brand,
-        horizontal_space(),
+        space::horizontal(),
         button(text("Settings"))
             .on_press(Message::OpenSettings)
             .style(style::secondary_button),
@@ -266,7 +264,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         row![
             status_dot(dot_color),
             text(status_label).size(24),
-            horizontal_space(),
+            space::horizontal(),
             t_muted(format!("Profile {}", shared.profile)).size(12),
         ]
         .spacing(10)
@@ -336,7 +334,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         quick = quick.push(
             row![
                 column![text(name.clone()).size(14), t_muted(slug.clone()).size(11)].spacing(1),
-                horizontal_space(),
+                space::horizontal(),
                 launch,
             ]
             .spacing(10)
@@ -347,7 +345,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         column![
             row![
                 text("Quick launch").size(16),
-                horizontal_space(),
+                space::horizontal(),
                 t_muted("run-jar tools").size(11),
             ]
             .align_y(Alignment::Center),

@@ -1,4 +1,4 @@
-use iced::widget::{button, column, horizontal_rule, horizontal_space, row, text, text_input};
+use iced::widget::{button, column, row, rule, space, text, text_input};
 use iced::{Alignment, Element, Task};
 use regex::Regex;
 
@@ -195,7 +195,7 @@ impl Tab {
             repos = repos.push(
                 row![
                     column![text(name.clone()).size(14), t_muted(slug.clone()).size(11)].spacing(1),
-                    horizontal_space(),
+                    space::horizontal(),
                     button(text("Open"))
                         .on_press(Message::OpenRepo(slug.clone()))
                         .style(style::secondary_button),
@@ -220,7 +220,7 @@ impl Tab {
                 text("Repositories").size(17),
                 t_muted("Names from repositories.json; used by run-jar programs.").size(12),
                 repos,
-                horizontal_rule(1),
+                rule::horizontal(1),
                 text(form_title).size(15),
                 row![
                     column![

@@ -1,4 +1,4 @@
-use iced::widget::{button, column, horizontal_space, row, text, text_input, toggler};
+use iced::widget::{button, column, row, space, text, text_input, toggler};
 use iced::{Alignment, Element, Task};
 use regex::Regex;
 
@@ -269,7 +269,7 @@ impl Tab {
             runjars = runjars.push(
                 row![
                     column![text(program.name.clone()).size(15), t_muted(meta).size(11)].spacing(1),
-                    horizontal_space(),
+                    space::horizontal(),
                     toggler(program.enabled).on_toggle(move |enabled| Message::RunJarToggle {
                         name: program.name.clone(),
                         enabled,
@@ -301,7 +301,7 @@ impl Tab {
             entries = entries.push(
                 row![
                     t_muted(command).size(12),
-                    horizontal_space(),
+                    space::horizontal(),
                     button(text("Remove"))
                         .on_press(Message::ProgramRemove(index))
                         .style(style::danger_button),

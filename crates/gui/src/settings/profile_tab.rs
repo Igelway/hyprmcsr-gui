@@ -1,6 +1,5 @@
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, pick_list, row, text, text_input,
-    toggler,
+    button, column, container, pick_list, row, rule, space, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill, Length, Task};
 
@@ -439,7 +438,7 @@ impl Tab {
                     .into()
             };
             list = list.push(
-                row![labels, horizontal_space(), action]
+                row![labels, space::horizontal(), action]
                     .spacing(8)
                     .align_y(Alignment::Center),
             );
@@ -454,7 +453,7 @@ impl Tab {
                 t_muted("The running profile is locked. Stop the session to switch or edit.")
                     .size(12),
                 list,
-                horizontal_rule(1),
+                rule::horizontal(1),
                 row![
                     text_input("New profile name", &self.new_profile)
                         .on_input(Message::NewProfileName)

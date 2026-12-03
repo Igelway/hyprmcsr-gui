@@ -9,8 +9,9 @@ mod style;
 mod ui;
 
 fn main() -> iced::Result {
-    iced::daemon(app::App::title, app::App::update, app::App::view)
+    iced::daemon(app::App::new, app::App::update, app::App::view)
+        .title(app::App::title)
         .theme(app::App::theme)
         .subscription(app::App::subscription)
-        .run_with(app::App::new)
+        .run()
 }

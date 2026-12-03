@@ -1,4 +1,4 @@
-use iced::widget::{button, column, horizontal_space, row, text, text_input};
+use iced::widget::{button, column, row, space, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::{self, Shared};
@@ -347,7 +347,7 @@ impl Tab {
             list = list.push(
                 row![
                     meta,
-                    horizontal_space(),
+                    space::horizontal(),
                     button(text("Edit"))
                         .on_press(Message::ModeEdit(mode.name.clone()))
                         .style(style::secondary_button),
