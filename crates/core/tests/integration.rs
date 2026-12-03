@@ -25,7 +25,7 @@ impl EnvGuard {
         let mut saved = Vec::new();
         for (key, value) in pairs {
             saved.push((*key, std::env::var_os(key)));
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: the test holds ENV_LOCK while this guard mutates and restores the environment.
             unsafe { std::env::set_var(key, value) };
         }
         Self { saved }
@@ -36,9 +36,9 @@ impl Drop for EnvGuard {
     fn drop(&mut self) {
         for (key, value) in self.saved.drain(..).rev() {
             match value {
-                // FIXME: Audit that the environment access only happens in single-threaded code.
+                // SAFETY: the test holds ENV_LOCK while this guard mutates and restores the environment.
                 Some(value) => unsafe { std::env::set_var(key, value) },
-                // FIXME: Audit that the environment access only happens in single-threaded code.
+                // SAFETY: the test holds ENV_LOCK while this guard mutates and restores the environment.
                 None => unsafe { std::env::remove_var(key) },
             }
         }
@@ -452,7 +452,7 @@ fn generates_legacy_and_lua_binds() {
     assert!(calls.contains("-q keyword bind ,HOME,exec,/bin/hyprmcsr -h test toggle-binds"));
     assert!(calls.contains("-q keyword unbind ,H"));
 
-    // FIXME: Audit that the environment access only happens in single-threaded code.
+    // SAFETY: the test holds ENV_LOCK while this guard mutates and restores the environment.
     unsafe { std::env::set_var("FAKE_PROVIDER", "lua") };
     fs::write(&fixture.calls, "").unwrap();
     let hypr = Hyprland::process();

@@ -308,12 +308,12 @@ fn normalize_args(args: Vec<OsString>) -> Vec<OsString> {
             } else {
                 "HYPRMCSR_PROFILE"
             };
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: normalize_args runs from main before any thread is spawned.
             unsafe { std::env::set_var(key, &value) };
             continue;
         }
         if let Some(value) = text.strip_prefix("--profile=") {
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: normalize_args runs from main before any thread is spawned.
             unsafe { std::env::set_var("HYPRMCSR_PROFILE", value) };
             continue;
         }

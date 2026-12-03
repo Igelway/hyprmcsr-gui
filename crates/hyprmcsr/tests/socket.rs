@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -225,6 +226,8 @@ fn send_raw(socket: &Path, request: &str) -> Value {
     }
 }
 
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
 struct EnvGuard {
     key: &'static str,
     previous: Option<OsString>,
@@ -233,7 +236,7 @@ struct EnvGuard {
 impl EnvGuard {
     fn set(key: &'static str, value: &str) -> Self {
         let previous = std::env::var_os(key);
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: the test holds ENV_LOCK while this guard is alive.
         unsafe { std::env::set_var(key, value) };
         Self { key, previous }
     }
@@ -242,9 +245,9 @@ impl EnvGuard {
 impl Drop for EnvGuard {
     fn drop(&mut self) {
         match self.previous.take() {
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: the test holds ENV_LOCK while this guard is alive.
             Some(value) => unsafe { std::env::set_var(self.key, value) },
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: the test holds ENV_LOCK while this guard is alive.
             None => unsafe { std::env::remove_var(self.key) },
         }
     }
@@ -386,6 +389,9 @@ fn config_validate_with_unknown_profile_reports_invalid() {
 
 #[test]
 fn live_state_and_state_watch_expose_legacy_fields() {
+    let _env = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _lock = EnvGuard::set("HYPRMCSR_WALL_LOCK_MS", "600000");
     let (dir, paths) = fixture();
     let mc = dir.path().join("mc");
@@ -591,6 +597,9 @@ fn jars_run_keeps_daemon_responsive_during_a_slow_download() {
     repositories.jar.insert("Slow".into(), "owner/slow".into());
     config::save_repositories(&paths, &repositories).unwrap();
 
+    let _env = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let server = SlowJarServer::start(Duration::from_secs(5));
     let _api = EnvGuard::set("HYPRMCSR_GITHUB_API", &server.base);
     let _no_proxy = EnvGuard::set("NO_PROXY", "127.0.0.1,localhost");
