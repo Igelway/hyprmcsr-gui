@@ -43,19 +43,6 @@ again. The Bash version will rewrite the wrapper command back to its own
 `instance_wrapper.sh`. Because the wrapper is the only persistent change, this
 is safe.
 
-## Rename the old “planar-abuse” mode (optional)
-
-New profiles ship the mode as **`wide`** (same purpose, your own size). Existing
-profiles are still valid with the old key. To rename one, edit its JSON so both
-places use the new name:
-
-- `binds.modeSwitch["planar-abuse"]` → `binds.modeSwitch["wide"]`
-- `modeSwitch.modes["planar-abuse"]` → `modeSwitch.modes["wide"]`
-
-Keep the size and `onEnter`/`onExit` values unchanged. Start a new session after
-the rename so the Hyprland bind is registered with the new command. There is no
-automatic rewrite: profiles are user data.
-
 ## Things to know
 
 - The Rust daemon socket is `<stateDir>/daemon.sock`. `destroy` keeps
