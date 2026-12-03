@@ -81,6 +81,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Read the built-in manual
+    Man {
+        topic: Option<String>,
+        #[arg(long)]
+        list: bool,
+    },
     /// Session/observer/mode status
     Status {
         #[arg(long)]
@@ -325,6 +331,7 @@ fn normalize_args(args: Vec<OsString>) -> Vec<OsString> {
 fn dispatch(command: Cmd) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     match command {
         Cmd::Version { json } => cmd_version(json),
+        Cmd::Man { topic, list } => cmd_man(topic, list),
         Cmd::CheckDependencies => cmd_check_dependencies(),
         Cmd::Deps { json } => cmd_deps(json),
         Cmd::Setup {
@@ -406,6 +413,31 @@ fn cmd_version(json: bool) -> std::result::Result<i32, Box<dyn std::error::Error
         if let Some(commit) = info.commit {
             println!("git commit: {commit}");
         }
+    }
+    Ok(0)
+}
+
+fn cmd_man(
+    topic: Option<String>,
+    list: bool,
+) -> std::result::Result<i32, Box<dyn std::error::Error>> {
+    if list {
+        print!("{}", hyprmcsr::manual::render_list());
+        return Ok(0);
+    }
+    let Some(query) = topic else {
+        print!("{}", hyprmcsr::manual::render_index());
+        return Ok(0);
+    };
+    let Some(topic) = hyprmcsr::manual::find(&query) else {
+        eprintln!("error: unknown manual topic {query:?}");
+        eprintln!("run `hyprmcsr man --list` to see the available topics");
+        print!("{}", hyprmcsr::manual::render_list());
+        return Ok(2);
+    };
+    print!("{}", topic.content());
+    if !topic.content().ends_with('\n') {
+        println!();
     }
     Ok(0)
 }
