@@ -1528,7 +1528,7 @@ impl Tab {
 
     fn key_slot(&self, code: &str, units: f32, key_width: f32) -> Element<'_, Message> {
         let width = units * key_width;
-        let height = (key_width * 1.06).clamp(30.0, 38.0);
+        let height = (key_width * 1.12).clamp(32.0, 40.0);
         if code.is_empty() {
             return container(text(""))
                 .width(Length::Fixed(width))
@@ -1554,12 +1554,17 @@ impl Tab {
         let code_size = if key_width < 30.0 { 7.0 } else { 8.0 };
         container(
             button(
-                column![
-                    text(legend_short(code, self.legend)).size(short_size),
-                    t_muted(code.to_string()).size(code_size),
-                ]
+                container(
+                    column![
+                        text(legend_short(code, self.legend)).size(short_size),
+                        t_muted(code.to_string()).size(code_size),
+                    ]
+                    .width(Fill)
+                    .align_x(Alignment::Center),
+                )
                 .width(Fill)
-                .align_x(Alignment::Center),
+                .height(Fill)
+                .align_y(Alignment::Center),
             )
             .width(Fill)
             .height(Fill)
