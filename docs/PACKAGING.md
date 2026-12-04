@@ -8,9 +8,10 @@ Artifacts: `packaging/dist/`.
 
 The script:
 
-1. `cargo build --release` for `hyprmcsr` (CLI and daemon server) and the
-   native Iced GUI (`target/release/hyprmcsr-gui`).
-2. Stages `/usr/bin/{hyprmcsr,hyprmcsr-gui}`,
+1. `cargo build --release` for `hyprmcsr` (CLI and daemon server), the
+   native Iced GUI (`target/release/hyprmcsr-gui`) and the viewer
+   (`target/release/hyprmcsr-viewer`).
+2. Stages `/usr/bin/{hyprmcsr,hyprmcsr-gui,hyprmcsr-viewer}`,
    `/usr/share/applications/hyprmcsr.desktop`, the icon and docs.
 3. Produces a `.deb` with `dpkg-deb` (falls back to a `.tar.gz` when it is not
    installed).
@@ -20,7 +21,9 @@ The Iced GUI uses Vulkan through wgpu plus the usual Wayland/X11 client
 libraries. The `.deb` declares `libvulkan1`, `libxkbcommon0`,
 `libwayland-client0`, `libx11-6` and `libxcb1`; AppImage users still need the
 host's Vulkan driver. The CLI and daemon have no GUI dependency and can be
-packaged alone.
+packaged alone. The viewer renders through EGL/GLES2 (dlopened, so nothing shows
+up in `ldd`) and needs the host's EGL driver, hence the `libegl1` and
+`libwayland-egl1` dependencies.
 
 ## Automated release
 
@@ -61,6 +64,8 @@ existing tags. Both recipes require `git-cliff` to be installed.
 - [ ] `./packaging/package.sh`
 - [ ] Install the `.deb` in a clean VM; run `hyprmcsr --help`,
       `hyprmcsr version --json`, `hyprmcsr deps --json`.
+- [ ] Check that `dpkg -L hyprmcsr` contains `hyprmcsr-viewer` and that
+      `hyprmcsr-viewer --capture <output>` shows the monitor centre.
 - [ ] Launch the GUI; verify the compact main window and the separate Settings
       window against a real Hyprland session (legacy and Lua config providers).
 - [ ] Verify that profile switching/editing is disabled while a session runs.

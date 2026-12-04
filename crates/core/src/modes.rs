@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use tracing::{info, warn};
 
@@ -6,8 +6,10 @@ use crate::commands::{ChildEnv, RunMode, run_commands};
 use crate::config::{Profile, validate_size};
 use crate::error::{Error, Result};
 use crate::hyprland::{Hyprland, WindowPlacement};
+use crate::paths::Env;
 use crate::state::StateStore;
 use crate::state_machine::{binds_allowed_reason, read_live, wall_lock_from_env};
+use crate::viewer;
 
 const MAX_PHYSICAL_SIZE: f64 = 16384.0;
 
@@ -188,6 +190,15 @@ fn switch_impl(
         let commands = hooks(profile, &previous, false);
         let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
         log_failures("onExit", &results);
+        if viewer::resolved(profile, &previous).is_some()
+            && viewer::resolved(profile, &next).is_none()
+        {
+            // The viewer stays mapped and switches to black; mapping it again on
+            // the next switch would steal focus and warp the cursor.
+            if let Err(err) = viewer::set_visible(store, false) {
+                warn!(%err, "could not hide the viewer");
+            }
+        }
     }
 
     store.set_current_mode(&next)?;
@@ -210,6 +221,46 @@ fn switch_impl(
     let commands = hooks(profile, &next, true);
     let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
     log_failures("onEnter", &results);
+    if let Some(config) = viewer::resolved(profile, &next) {
+        // The capture source is the monitor the game window is centred on;
+        // `viewer.capture` overrides it.
+        let capture_monitor = match client.monitor.as_deref() {
+            Some(monitor_id) => hypr
+                .monitor_by_id_or_name(monitor_id)
+                .ok()
+                .flatten()
+                .map(|m| m.name),
+            None => None,
+        };
+        let wanted = viewer::launch_args(
+            config,
+            capture_monitor.as_deref(),
+            store,
+            &Env::from_process(),
+        );
+        if viewer::running(store) && viewer::args_match(store, &wanted) {
+            if let Err(err) = viewer::set_visible(store, true) {
+                warn!(%err, "could not show the viewer");
+            }
+        } else {
+            if let Err(err) = viewer::install_focus_rule(hypr) {
+                warn!(%err, "could not add the viewer no-focus rule");
+            }
+            viewer::start(
+                config,
+                capture_monitor.as_deref(),
+                store,
+                &hook_env,
+                &Env::from_process(),
+            );
+            if let Err(err) = viewer::set_visible(store, true) {
+                warn!(%err, "could not show the viewer");
+            }
+            // Hyprland focuses a new toplevel when it maps, so a freshly started
+            // viewer takes the keyboard from the game until we hand it back.
+            refocus_after_viewer(window_address.clone(), config.clone());
+        }
+    }
 
     info!(previous, next, width, height, exact, "mode applied");
     Ok(ModeOutcome {
@@ -286,6 +337,34 @@ pub fn hooks(profile: &Profile, mode: &str, entering: bool) -> Vec<crate::config
             }
         }
     }
+}
+
+/// Hands the keyboard back to the game once the viewer window is mapped. The
+/// viewer runs as a separate process, so we poll briefly for its window; the
+/// mode switch already focused the game, but that was before the viewer existed
+/// and Hyprland focuses a new toplevel when it maps.
+fn refocus_after_viewer(game_window: String, viewer_config: crate::config::ViewerConfig) {
+    std::thread::spawn(move || {
+        let hypr = Hyprland::process();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(100));
+            let Ok(clients) = hypr.clients() else {
+                return;
+            };
+            let Some(address) = clients
+                .iter()
+                .find(|client| client.class.as_deref() == Some(viewer::WINDOW_CLASS))
+                .map(|client| client.address.clone())
+            else {
+                continue;
+            };
+            viewer::prepare_window(&hypr, &address, &viewer_config);
+            if let Err(err) = hypr.focus_window(&game_window) {
+                warn!(%err, "could not hand focus back to the game window");
+            }
+            return;
+        }
+    });
 }
 
 fn log_failures(kind: &str, results: &[Result<crate::commands::CommandOutcome>]) {

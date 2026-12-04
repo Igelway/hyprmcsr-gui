@@ -39,6 +39,7 @@ single source of truth scoped to the profile whose state files it owns.
 | `last_monitor` | last monitor id | session |
 | `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
 | `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
+| `viewer.pid`, `viewer.log`, `viewer.args`, `viewer.visible` | running `hyprmcsr-viewer`, its arguments and whether it shows the image | session |
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
 
@@ -162,7 +163,8 @@ current contract.
       "size": "fullscreen",            // "WxH" | "fullscreen"
       "sensitivity": "0.0",            // string OR number, optional
       "onEnter": [ Command, ... ],
-      "onExit":  [ Command, ... ]
+      "onExit":  [ Command, ... ],
+      "viewer": { ... }                // optional, see "Mode viewer"
     },
     "modes": {
       "normal": {},
@@ -237,6 +239,77 @@ outside the daemon from a terminal that can prompt.
 
 Sensitivity accepts string or number and is re-emitted in the same JSON shape.
 It is only passed to Hyprland when configured (not empty and not `null`).
+
+### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
+
+Any mode (or `modeSwitch.default`) may declare a `viewer`. The viewer process is
+started once, when the game window is found at launch. Its window covers its
+output as a normal floating window at the bottom of the stack (leaving fullscreen
+right after mapping), so other windows — Ninjabrain, notes — stay visible on top
+of it; `size`/`position` can also shrink or move it. While no mode with a
+`viewer` is active it draws black; entering such a
+mode makes it draw the captured image, leaving it makes it black again (a
+one-byte state file, `$STATE_DIR/viewer.visible`). The window is never re-mapped
+or moved: Hyprland would focus the monitor of a newly mapped window and warp the
+cursor, which must not happen in the middle of a run. The process is stopped
+when the session is destroyed. Nothing is tied to a mode name: Boat Eye is just
+a mode with `zoom: [32, 2]`.
+
+Because the viewer keeps its monitor occupied for the whole session, `monitor`
+should point at a display you only use for the viewer — or `size`/`position`
+should keep the window small enough to leave room. Preloading only happens when
+every `viewer` block in the profile (including `modeSwitch.default`) is
+identical. A mode with different arguments starts its own viewer on the switch,
+as before.
+
+```jsonc
+"viewer": {
+  "monitor": "DP-2",                   // output name/index to show the viewer on; empty = a normal window
+  "capture": "DP-9",                   // output to capture; default = the game window's monitor
+  "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
+  "crop": [60, 540],                   // captured pixels (visible area); overrides zoom
+  "size": "960x540",                   // optional; "50%x50%" or "50%" of the monitor; default = whole monitor
+  "position": [100, 200],              // optional pixel offset from the monitor's top-left corner, default [0, 0]
+  "overlay": "~/mcsr/measuring_overlay.png", // optional; unset = generated ruler, "none" = off
+  "fps": 144                           // optional frame cap; default is uncapped, damage-driven
+}
+```
+
+`monitor` is a concrete output name (or index) picked in the Modes tab; the
+Monitors tab no longer knows a `primary`/`secondary` role, so there are no
+symbolic values. Without `monitor` the viewer opens as a normal window.
+
+`size` and `position` are optional and only affect the window, not the capture:
+without them the viewer fills its monitor from its top-left corner. Both are
+clamped, so the window always stays on the monitor.
+
+`zoom` and `crop` describe the same thing from two sides. `zoom` is the
+magnification: the captured region is `window / zoom` (Boat Eye's `[32, 2]` on a
+1920x1080 viewer shows 60x540 pixels). `crop` names that region directly, so the
+magnification follows from whatever size the window has — `crop: [60, 540]` keeps
+the same field of view when the viewer is smaller or moved. `crop` wins when both
+are set. Without either, the viewer shows the capture 1:1.
+
+Pointing `monitor` at the game's own output is what a one-monitor Boat Eye setup
+uses: the game (the narrow tall-res window) and the viewer share the output, the
+viewer is placed beside the game window with `size`/`position`. Because the
+viewer sits at the bottom of the stack, anything that covers the whole monitor —
+a fullscreen game — hides it.
+
+The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) captures the centre
+of the game window's monitor with `wlr-screencopy` (no portal, no picker) and
+shows that region magnified with nearest-neighbour scaling. The capture region
+is `crop`, or `viewerOutput / zoom`, centred on the capture monitor: the game
+window must be centred there, which `modeSwitch` does for non-fullscreen sizes,
+and the capture monitor must run at scale 1. The pointer is not captured.
+Because the viewer does not touch the obs-vkcapture socket, OBS can record via
+vkcapture at the same time. Startup failures are logged to `$STATE_DIR/viewer.log`
+and never fail the mode switch.
+
+The generated ruler assumes the Boat Eye crop: its band is 3/10 of the window
+width and its 18 blocks are labelled `9..1 | 1..9`, which is exactly 18 of the
+60 captured pixels. With a different `crop`/`zoom` the block labels no longer
+match pixels; use a PNG overlay for such setups.
 
 ### Deprecated-field semantics
 

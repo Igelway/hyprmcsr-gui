@@ -63,7 +63,8 @@ through the daemon; it preserves unknown top-level fields.
   command strings.
 - **`modeSwitch.default`**: the default mode (window size, optional sensitivity
   and optional `onEnter`/`onExit` hooks).
-- **`modeSwitch.modes`**: per-mode overrides for size, sensitivity and hooks.
+- **`modeSwitch.modes`**: per-mode overrides for size, sensitivity and hooks,
+  plus an optional `viewer` (a magnified monitor view, see `docs/CONFIG.md`).
 - **`minecraft`**: launcher backend, window matching, state observation and the
   post-start `onStart` hooks.
 - **`downloadRoot`**: optional JAR download root. Default:

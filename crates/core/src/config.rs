@@ -520,8 +520,54 @@ pub struct ModeConfig {
     pub on_enter: Vec<Command>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_exit: Vec<Command>,
+    /// Optional live viewer shown while this mode is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<ViewerConfig>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// A low-latency view of the game (monitor capture via wlr-screencopy). It is
+/// preloaded once when the game window appears and then toggles between the
+/// captured image and black, so a mode switch never maps a window. It centres a
+/// crop of the capture monitor, magnifies it with nearest-neighbour scaling and
+/// shows an optional overlay image. Nothing here is specific to one mode.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerConfig {
+    /// Output name (e.g. `DP-2`) or index of the monitor to show the viewer on.
+    /// Picked in the Modes tab. Without it the viewer opens as a normal window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<String>,
+    /// Output to capture (e.g. `DP-9`), the monitor the game window is centred
+    /// on. Default: the monitor of the game window at mode switch time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    /// Horizontal and vertical magnification, default `[1, 1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<[f64; 2]>,
+    /// Visible area in captured pixels, e.g. `[60, 540]` for Boat Eye: the
+    /// magnification then follows from the window size (`window / crop`), so
+    /// shrinking or moving the viewer keeps the same field of view. Wins over
+    /// `zoom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[u32; 2]>,
+    /// Window size on the monitor: `WxH` in pixels (e.g. `"960x540"`),
+    /// `P%xP%` of the monitor (e.g. `"50%x50%"`), or a single percentage for
+    /// both axes. Unset: the whole monitor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    /// Offset of the window's top-left corner from the monitor's top-left
+    /// corner, in pixels. Default `[0, 0]`. Clamped to the monitor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[i32; 2]>,
+    /// Overlay drawn over the whole viewer. Unset: the generated measuring
+    /// ruler; `none`: no overlay; otherwise a PNG path (`~` is expanded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<String>,
+    /// Frame rate cap, default 288.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1112,6 +1158,9 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
         for cmd in mode.on_enter.iter().chain(mode.on_exit.iter()) {
             validate_command(cmd)?;
         }
+        if let Some(viewer) = &mode.viewer {
+            validate_viewer(name, viewer)?;
+        }
     }
     for cmd in profile
         .on_start
@@ -1281,6 +1330,55 @@ fn validate_monitor_position(field: &str, value: &str) -> Result<()> {
     if x.parse::<i32>().is_err() || y.parse::<i32>().is_err() {
         return Err(Error::Config(format!(
             "invalid {field} {value:?}: X and Y must be integers"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_viewer(mode: &str, viewer: &ViewerConfig) -> Result<()> {
+    if let Some([x, y]) = viewer.zoom {
+        if !(x.is_finite() && y.is_finite() && x >= 1.0 && y >= 1.0) {
+            return Err(Error::Config(format!(
+                "modeSwitch.modes.{mode}.viewer.zoom must be two numbers >= 1"
+            )));
+        }
+    }
+    if viewer.fps == Some(0) {
+        return Err(Error::Config(format!(
+            "modeSwitch.modes.{mode}.viewer.fps must be positive"
+        )));
+    }
+    if let Some([w, h]) = viewer.crop {
+        if w == 0 || h == 0 {
+            return Err(Error::Config(format!(
+                "modeSwitch.modes.{mode}.viewer.crop must be two positive pixel sizes"
+            )));
+        }
+    }
+    if let Some(size) = viewer.size.as_deref().map(str::trim) {
+        if !size.is_empty() && crate::viewer::parse_window_size(size).is_none() {
+            return Err(Error::Config(format!(
+                "modeSwitch.modes.{mode}.viewer.size must be \"WxH\" (e.g. \"960x540\"), \
+                 \"P%xP%\" or a percentage, got {size:?}"
+            )));
+        }
+    }
+    if viewer
+        .monitor
+        .as_deref()
+        .is_some_and(|m| m.trim().is_empty())
+    {
+        return Err(Error::Config(format!(
+            "modeSwitch.modes.{mode}.viewer.monitor must not be empty"
+        )));
+    }
+    if viewer
+        .capture
+        .as_deref()
+        .is_some_and(|c| c.trim().is_empty())
+    {
+        return Err(Error::Config(format!(
+            "modeSwitch.modes.{mode}.viewer.capture must not be empty"
         )));
     }
     Ok(())
