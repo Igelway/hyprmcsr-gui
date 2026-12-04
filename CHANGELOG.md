@@ -2,6 +2,30 @@
 
 All notable changes are documented here. Versions come from git tags.
 
+## [0.3.1] - 2026-12-04
+
+### Added
+
+- Per-mode viewer via hyprmcsr-viewer (vkcapture, EGL DMA-BUF)
+- **viewer:** Capture via wlr-screencopy instead of the vkcapture socket
+- **viewer:** Preload once, toggle between image and black
+- **gui:** Per-mode viewer settings in the modes tab
+- **viewer:** Generate the measuring ruler as the default overlay
+- **viewer:** "second monitor" as the default viewer target
+- **viewer:** Keep the viewer below other windows
+- **viewer:** "primary" monitor, optional window size and position
+- **viewer:** Fixed crop, so resizing the viewer keeps the field of view
+
+### Changed
+
+- **gui:** Drop the per-mode capture picker
+
+### Fixed
+
+- **viewer:** Draw the ruler's vertical centre line
+- **viewer:** Ruler centre line spans the full height
+- **core:** React to state changes without a debounce delay
+
 ## [0.3.0] - 2026-12-04
 
 ### Added
