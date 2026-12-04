@@ -27,7 +27,7 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
   access). The one-time setup commands are behind a disclosure and must be run
   in a terminal. `sudo` is only for that setup; do not run the session with
   sudo. On systemd 258+ `uinput` may be a system group.
-- **Keyboard**: a generic keyboard (compact MCSR keys or full, QWERTY/QWERTZ/
+- **Keyboard**: a generic ANSI-style keyboard without a numpad (QWERTY/QWERTZ/
   AZERTY labels) shows bound keys. Clicking a key opens the binding editor.
   The legend only changes on-screen labels, never the stored Kanata name.
 - **Binding editor**: capture the trigger with **Press key** (Escape cancels),

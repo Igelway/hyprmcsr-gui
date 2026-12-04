@@ -44,22 +44,6 @@ impl LegendLayout {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BoardSize {
-    #[default]
-    Compact,
-    Full,
-}
-
-impl BoardSize {
-    fn label(self) -> &'static str {
-        match self {
-            BoardSize::Compact => "MCSR-relevant keys",
-            BoardSize::Full => "Full keyboard",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Editor {
     index: Option<usize>,
@@ -81,7 +65,6 @@ pub struct Tab {
     pub confirm_disable: bool,
     pub editor: Option<Editor>,
     pub legend: LegendLayout,
-    pub board: BoardSize,
     pub raw_mode: bool,
     pub raw: text_editor::Content,
     pub import_path: String,
@@ -106,7 +89,6 @@ impl Default for Tab {
             confirm_disable: false,
             editor: None,
             legend: LegendLayout::Qwerty,
-            board: BoardSize::Compact,
             raw_mode: false,
             raw: text_editor::Content::new(),
             import_path: String::new(),
@@ -153,7 +135,6 @@ pub enum Message {
     SaveEditor,
     CancelEditor,
     Legend(LegendLayout),
-    Board(BoardSize),
     ShowSetup(bool),
     ShowPermissions(bool),
     SetRawMode(bool),
@@ -548,10 +529,6 @@ impl Tab {
             }
             Message::Legend(layout) => {
                 self.legend = layout;
-                Task::none()
-            }
-            Message::Board(board) => {
-                self.board = board;
                 Task::none()
             }
             Message::ShowSetup(value) => {
@@ -1462,22 +1439,8 @@ impl Tab {
 
     fn board_view(&self) -> Element<'_, Message> {
         let mut content = column![
-            row![
-                column![
-                    text("Keyboard").size(17),
-                    t_muted("Click a key to edit its binding. Bound keys are highlighted.").size(12),
-                ]
-                .spacing(3)
-                .width(Fill),
-                button(text(format!("View: {}", self.board.label())))
-                    .on_press(Message::Board(match self.board {
-                        BoardSize::Compact => BoardSize::Full,
-                        BoardSize::Full => BoardSize::Compact,
-                    }))
-                    .style(style::secondary_button),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            text("Keyboard").size(17),
+            t_muted("Click a key to edit its binding. Bound keys are highlighted.").size(12),
             row![
                 t_muted("Legend layout").size(11),
                 layout_button(self.legend, LegendLayout::Qwerty, Message::Legend),
@@ -1493,18 +1456,25 @@ impl Tab {
         ]
         .spacing(10);
 
-        for line in board_rows(self.board).iter().copied() {
+        let mut keyboard = column![].spacing(6);
+        for line in KEYBOARD_ROWS.iter().copied() {
             let mut keys = row![].spacing(4);
             for (code, width) in line {
                 keys = keys.push(self.key_button(code, *width));
             }
-            content = content.push(keys);
+            keyboard = keyboard.push(keys);
         }
+        content = content.push(
+            container(keyboard)
+                .padding(10)
+                .width(Fill)
+                .style(style::inset),
+        );
 
         let unbound = self
             .remaps
             .iter()
-            .filter(|row| !board_contains(self.board, &row.source))
+            .filter(|row| !keyboard_contains(&row.source))
             .collect::<Vec<_>>();
         if !unbound.is_empty() {
             let mut extra = row![].spacing(6);
@@ -1515,7 +1485,7 @@ impl Tab {
                         .style(style::secondary_button),
                 );
             }
-            content = content.push(t_muted("Bound keys outside this view").size(11));
+            content = content.push(t_muted("Bound keys outside this keyboard").size(11));
             content = content.push(extra);
         }
 
@@ -1530,7 +1500,7 @@ impl Tab {
     fn key_button(&self, code: &str, width: f32) -> Element<'_, Message> {
         if code.is_empty() {
             return container(text(""))
-                .width(Length::Fixed(38.0 * width))
+                .width(Length::Fixed(34.0 * width))
                 .height(Length::Fixed(36.0))
                 .into();
         }
@@ -1557,7 +1527,7 @@ impl Tab {
             .width(Fill)
             .align_x(Alignment::Center),
         )
-        .width(Length::Fixed(38.0 * width))
+        .width(Length::Fixed(34.0 * width))
         .height(Length::Fixed(36.0))
         .padding(2)
         .on_press(Message::KeyClicked(code.to_string()))
@@ -1945,7 +1915,10 @@ fn target_suggestions(search: &str) -> Vec<&'static str> {
     matches
 }
 
-const COMPACT_ROWS: &[&[(&str, f32)]] = &[
+/// A generic ANSI-style keyboard without a numpad. Empty codes are visual
+/// spacers used to align the navigation and arrow clusters; the unit widths
+/// keep the rows the same total width.
+const KEYBOARD_ROWS: &[&[(&str, f32)]] = &[
     &[
         ("esc", 1.0),
         ("f1", 1.0),
@@ -1960,79 +1933,7 @@ const COMPACT_ROWS: &[&[(&str, f32)]] = &[
         ("f10", 1.0),
         ("f11", 1.0),
         ("f12", 1.0),
-    ],
-    &[
-        ("1", 1.0),
-        ("2", 1.0),
-        ("3", 1.0),
-        ("4", 1.0),
-        ("5", 1.0),
-        ("6", 1.0),
-        ("7", 1.0),
-        ("8", 1.0),
-        ("9", 1.0),
-        ("0", 1.0),
-        ("-", 1.0),
-        ("=", 1.0),
-        ("bspc", 1.6),
-    ],
-    &[
-        ("caps", 1.6),
-        ("a", 1.0),
-        ("s", 1.0),
-        ("d", 1.0),
-        ("f", 1.0),
-        ("g", 1.0),
-        ("h", 1.0),
-        ("j", 1.0),
-        ("k", 1.0),
-        ("l", 1.0),
-        (";", 1.0),
-        ("'", 1.0),
-        ("ret", 1.8),
-    ],
-    &[
-        ("lsft", 1.9),
-        ("z", 1.0),
-        ("x", 1.0),
-        ("c", 1.0),
-        ("v", 1.0),
-        ("b", 1.0),
-        ("n", 1.0),
-        ("m", 1.0),
-        (",", 1.0),
-        (".", 1.0),
-        ("/", 1.0),
-        ("rsft", 1.9),
-    ],
-    &[
-        ("lctl", 1.3),
-        ("lmet", 1.3),
-        ("lalt", 1.3),
-        ("spc", 6.0),
-        ("ralt", 1.3),
-        ("rmet", 1.3),
-        ("menu", 1.3),
-        ("rctl", 1.3),
-    ],
-    &[("up", 1.0), ("left", 1.0), ("down", 1.0), ("rght", 1.0)],
-];
-
-const FULL_ROWS: &[&[(&str, f32)]] = &[
-    &[
-        ("esc", 1.0),
-        ("f1", 1.0),
-        ("f2", 1.0),
-        ("f3", 1.0),
-        ("f4", 1.0),
-        ("f5", 1.0),
-        ("f6", 1.0),
-        ("f7", 1.0),
-        ("f8", 1.0),
-        ("f9", 1.0),
-        ("f10", 1.0),
-        ("f11", 1.0),
-        ("f12", 1.0),
+        ("", 2.1),
         ("prtsc", 1.0),
         ("slck", 1.0),
         ("pause", 1.0),
@@ -2052,6 +1953,7 @@ const FULL_ROWS: &[&[(&str, f32)]] = &[
         ("-", 1.0),
         ("=", 1.0),
         ("bspc", 1.6),
+        ("", 0.5),
         ("ins", 1.0),
         ("home", 1.0),
         ("pgup", 1.0),
@@ -2071,6 +1973,7 @@ const FULL_ROWS: &[&[(&str, f32)]] = &[
         ("[", 1.0),
         ("]", 1.0),
         ("\\", 1.2),
+        ("", 0.5),
         ("del", 1.0),
         ("end", 1.0),
         ("pgdn", 1.0),
@@ -2088,10 +1991,10 @@ const FULL_ROWS: &[&[(&str, f32)]] = &[
         ("l", 1.0),
         (";", 1.0),
         ("'", 1.0),
-        ("ret", 1.8),
+        ("ret", 2.0),
     ],
     &[
-        ("lsft", 1.9),
+        ("lsft", 2.3),
         ("z", 1.0),
         ("x", 1.0),
         ("c", 1.0),
@@ -2102,33 +2005,29 @@ const FULL_ROWS: &[&[(&str, f32)]] = &[
         (",", 1.0),
         (".", 1.0),
         ("/", 1.0),
-        ("rsft", 1.9),
+        ("rsft", 2.3),
+        ("", 0.5),
+        ("", 1.0),
         ("up", 1.0),
     ],
     &[
         ("lctl", 1.3),
         ("lmet", 1.3),
         ("lalt", 1.3),
-        ("spc", 6.0),
+        ("spc", 5.5),
         ("ralt", 1.3),
         ("rmet", 1.3),
         ("menu", 1.3),
         ("rctl", 1.3),
+        ("", 0.5),
         ("left", 1.0),
         ("down", 1.0),
         ("rght", 1.0),
     ],
 ];
 
-fn board_rows(board: BoardSize) -> &'static [&'static [(&'static str, f32)]] {
-    match board {
-        BoardSize::Compact => COMPACT_ROWS,
-        BoardSize::Full => FULL_ROWS,
-    }
-}
-
-fn board_contains(board: BoardSize, code: &str) -> bool {
-    board_rows(board)
+fn keyboard_contains(code: &str) -> bool {
+    KEYBOARD_ROWS
         .iter()
         .any(|line| line.iter().any(|(key, _)| key.eq_ignore_ascii_case(code)))
 }
@@ -2328,7 +2227,7 @@ fn code_to_kanata(code: key::Code) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoardSize, Editor, LegendLayout, Message, Tab};
+    use super::{Editor, LegendLayout, Message, Tab};
     use crate::app::Shared;
     use crate::settings::Data;
     use hyprmcsr_core::kanata::Setup;
@@ -2420,13 +2319,12 @@ mod tests {
     }
 
     #[test]
-    fn board_sizes_and_layouts_stay_generic() {
+    fn legend_labels_stay_generic() {
         let tab = Tab {
             legend: LegendLayout::Qwertz,
-            board: BoardSize::Full,
             ..Tab::default()
         };
         assert_eq!(tab.legend.label(), "QWERTZ");
-        assert_eq!(tab.board.label(), "Full keyboard");
+        assert!(super::keyboard_contains("ret"));
     }
 }
