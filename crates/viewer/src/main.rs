@@ -519,6 +519,17 @@ fn generated_overlay() -> u32 {
         }
     }
 
+    // Vertical centre line: 5 px wide, its right edge on the band's centre
+    // (matches the ruler image: columns 955..959 at 1920 width).
+    let line_right = x0 + band_w / 2;
+    for x in line_right - 5..line_right {
+        for y in y0..y0 + BAND_H {
+            let at = ((y * W + x) * 4) as usize;
+            pixels[at..at + 3].fill(255);
+            pixels[at + 3] = 255;
+        }
+    }
+
     for segment in 0..SEGMENTS {
         let digit = if segment < 9 {
             9 - segment
