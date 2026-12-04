@@ -188,6 +188,10 @@ pub struct Tab {
     pub show_export: bool,
     pub show_advanced: bool,
     pub dirty: bool,
+    pub pending_import: Option<String>,
+    pub load_status: Option<String>,
+    previous_setup: Option<Setup>,
+    reloading_for_profile: bool,
     initialized: bool,
 }
 
@@ -218,6 +222,10 @@ impl Default for Tab {
             show_export: false,
             show_advanced: false,
             dirty: false,
+            pending_import: None,
+            load_status: None,
+            previous_setup: None,
+            reloading_for_profile: false,
             initialized: false,
         }
     }
@@ -265,6 +273,8 @@ pub enum Message {
     RawAction(text_editor::Action),
     ImportPath(String),
     Import,
+    ConfirmImport,
+    CancelImport,
     OpenImportPicker,
     OpenExportPicker,
     PickerDirectory(PathBuf),
@@ -340,8 +350,45 @@ fn settings_message(message: Message) -> app::Message {
 }
 
 impl Tab {
-    pub fn reset(&mut self) {
+    /// The profile changed. The Kanata config itself is shared by every profile,
+    /// so unsaved editor changes are kept instead of being dropped silently.
+    /// Without unsaved changes the tab is reloaded from the shared file and the
+    /// next status load reports whether that file was unchanged.
+    pub fn profile_switch(&mut self) {
+        if self.dirty {
+            self.check = None;
+            self.message = None;
+            self.confirm_disable = false;
+            self.editor = None;
+            self.picker = None;
+            self.pending_import = None;
+            self.import_error = false;
+            self.import_status = Some(
+                "Unsaved edits kept; the Kanata config is shared across profiles. Apply to write \
+                 them."
+                    .to_string(),
+            );
+            self.load_status = None;
+            self.reloading_for_profile = false;
+            return;
+        }
+        let previous = (!self.raw_mode).then(|| self.visual_setup());
         *self = Self::default();
+        self.previous_setup = previous;
+        self.reloading_for_profile = true;
+    }
+
+    fn start_import(&mut self, path: String, shared: &mut Shared) -> Task<app::Message> {
+        self.message = None;
+        self.import_status = None;
+        self.import_error = false;
+        self.pending_import = None;
+        shared.busy = true;
+        app::rpc_task(
+            Some(shared.profile.clone()),
+            Request::KanataImport { path },
+            |result| settings_message(Message::Imported(result)),
+        )
     }
 
     fn visual_setup(&self) -> Setup {
@@ -376,6 +423,7 @@ impl Tab {
         self.message = None;
         self.confirm_disable = false;
         self.dirty = true;
+        self.load_status = None;
     }
 
     /// Plain-text snapshot for bug reports. Every field the screen shows as a
@@ -716,15 +764,24 @@ impl Tab {
                     );
                     return Task::none();
                 }
-                self.message = None;
+                if self.dirty {
+                    self.pending_import = Some(path);
+                    self.import_status = None;
+                    self.import_error = false;
+                    return Task::none();
+                }
+                self.start_import(path, shared)
+            }
+            Message::ConfirmImport => {
+                let Some(path) = self.pending_import.take() else {
+                    return Task::none();
+                };
+                self.start_import(path, shared)
+            }
+            Message::CancelImport => {
+                self.pending_import = None;
                 self.import_status = None;
-                self.import_error = false;
-                shared.busy = true;
-                app::rpc_task(
-                    Some(shared.profile.clone()),
-                    Request::KanataImport { path },
-                    |result| settings_message(Message::Imported(result)),
-                )
+                Task::none()
             }
             Message::OpenImportPicker => {
                 self.open_picker(PickerMode::Import);
@@ -926,6 +983,18 @@ impl Tab {
                                 status.custom_executable.clone().unwrap_or_default();
                             self.initialized = true;
                             self.dirty = false;
+                            if self.reloading_for_profile {
+                                self.reloading_for_profile = false;
+                                let unchanged = self.previous_setup.as_ref() == Some(&status.setup);
+                                self.previous_setup = None;
+                                self.load_status = Some(if unchanged {
+                                    "Shared config unchanged; the editor was reloaded from the same \
+                                     shared file."
+                                        .to_string()
+                                } else {
+                                    "Editor reloaded from the shared config.".to_string()
+                                });
+                            }
                         }
                         self.status = Some(status);
                         Task::none()
@@ -983,6 +1052,8 @@ impl Tab {
                         self.message = None;
                         self.check = None;
                         self.dirty = false;
+                        self.pending_import = None;
+                        self.load_status = None;
                         Task::batch([
                             crate::settings::config_task(&shared.profile),
                             load_task(&shared.profile),
@@ -1146,7 +1217,8 @@ impl Tab {
                         shared.resolve(crate::notice::Origin::Settings, "input.import");
                         let warnings = report.warnings.join(" ");
                         self.import_status = Some(format!(
-                            "Imported {}{}",
+                            "Imported from {}{} — loaded into the editor only; nothing is written \
+                             until Apply.",
                             report.path,
                             if warnings.is_empty() {
                                 String::new()
@@ -1177,11 +1249,10 @@ impl Tab {
                         }
                         self.dirty = true;
                         self.check = None;
+                        self.pending_import = None;
                         self.import_error = false;
-                        self.message = Some(
-                            "Imported config loaded. Validate and Apply to write it; nothing has been saved yet."
-                                .to_string(),
-                        );
+                        self.message = None;
+                        self.load_status = None;
                     }
                     Err(err) => {
                         shared.resolve(crate::notice::Origin::Settings, "input.import");
@@ -1430,6 +1501,10 @@ impl Tab {
             );
         }
 
+        if let Some(load) = &self.load_status {
+            content = content.push(t_muted(load.clone()).size(11));
+        }
+
         content = content
             .push(card(self.board_view(shared)))
             .push(card(self.list_view()))
@@ -1463,11 +1538,33 @@ impl Tab {
         }
         content = content.push(state);
         content = content.push(
-            t_muted(
-                "One shared config for all profiles. Apply backs up the previous managed file, \
-                 writes hyprmcsr.kbd and replaces only hyprmcsr's start/stop pair in this profile.",
+            container(
+                column![
+                    row![
+                        t_muted("Shared (all profiles): ").size(11),
+                        text("$CONFIG_ROOT/kanata/hyprmcsr.kbd")
+                            .font(Font::MONOSPACE)
+                            .size(11),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                    t_muted("Per profile: hyprmcsr's managed onStart/onDestroy pair only.").size(11),
+                    t_muted(
+                        "Apply backs up the previous managed file to hyprmcsr.kbd.bak, then writes \
+                         the shared config.",
+                    )
+                    .size(11),
+                    t_muted(
+                        "Advanced: other layer formats, macros, deflocalkeys and tap-hold belong in \
+                         Advanced / raw config or manual profile integration, not this visual editor.",
+                    )
+                    .size(11),
+                ]
+                .spacing(3),
             )
-            .size(11),
+            .padding(10)
+            .width(Fill)
+            .style(style::inset),
         );
 
         if let Some(check) = &self.check {
@@ -1638,6 +1735,30 @@ impl Tab {
         .spacing(8)
         .align_y(Alignment::Center);
         let mut content = column![header].spacing(8);
+        if let Some(path) = &self.pending_import {
+            content = content.push(
+                container(
+                    column![
+                        t_warn("Importing replaces your unsaved editor changes. Continue?")
+                            .size(11),
+                        t_muted(format!("From: {path}")).size(11),
+                        row![
+                            button(text("Replace editor"))
+                                .on_press(Message::ConfirmImport)
+                                .style(style::danger_button),
+                            button(text("Cancel"))
+                                .on_press(Message::CancelImport)
+                                .style(style::secondary_button),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .width(Fill)
+                .style(style::banner_lock),
+            );
+        }
         if let Some(status) = &self.import_status {
             let label: Element<'_, Message> = if self.import_error {
                 t_danger(status.clone()).size(11).into()
@@ -1671,7 +1792,9 @@ impl Tab {
                 ]
                 .spacing(8),
             );
-            content = content.push(t_muted("Nothing is written until you Apply.").size(11));
+            content = content.push(
+                t_muted("Loaded into the editor only; nothing is written until Apply.").size(11),
+            );
         }
         card(content)
     }
@@ -1722,6 +1845,13 @@ impl Tab {
         .align_y(Alignment::Center);
         let mut content = column![header].spacing(8);
         if self.show_advanced {
+            content = content.push(
+                t_muted(
+                    "Other layer formats, macros, deflocalkeys and tap-hold belong here or in the \
+                     manual profile integration, not the simple visual editor.",
+                )
+                .size(11),
+            );
             content = content.push(
                 row![
                     t_muted(if self.raw_mode {
@@ -2801,13 +2931,12 @@ mod tests {
     }
 
     #[test]
-    fn reset_restores_the_visible_starter_list() {
-        let mut tab = Tab::default();
-        let mut data = Data::default();
-        let mut shared = Shared::default();
-        let _ = tab.update(Message::ClearRemaps, &mut data, &mut shared);
-        assert!(tab.remaps.is_empty());
-        tab.reset();
+    fn profile_switch_restores_the_visible_starter_list() {
+        let mut tab = Tab {
+            remaps: Vec::new(),
+            ..Tab::default()
+        };
+        tab.profile_switch();
         assert!(tab.remaps.iter().any(|row| row.source == "caps"));
     }
 
@@ -2914,5 +3043,126 @@ mod tests {
         };
         assert_eq!(tab.legend.label(), "QWERTZ");
         assert!(super::main_keyboard_contains("ret"));
+    }
+
+    fn remap_row(source: &str, target: &str) -> super::RemapRow {
+        super::RemapRow {
+            label: super::human_label(source),
+            source: source.to_string(),
+            target: target.to_string(),
+        }
+    }
+
+    #[test]
+    fn import_with_unsaved_changes_requires_confirmation() {
+        let mut tab = Tab {
+            dirty: true,
+            import_path: "~/custom.kbd".to_string(),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::Import, &mut data, &mut shared);
+        assert_eq!(tab.pending_import.as_deref(), Some("~/custom.kbd"));
+        assert!(!shared.busy);
+        assert!(tab.import_status.is_none());
+    }
+
+    #[test]
+    fn confirming_an_import_starts_the_request() {
+        let mut tab = Tab {
+            dirty: true,
+            import_path: "/tmp/custom.kbd".to_string(),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::Import, &mut data, &mut shared);
+        let _ = tab.update(Message::ConfirmImport, &mut data, &mut shared);
+        assert!(tab.pending_import.is_none());
+        assert!(shared.busy);
+    }
+
+    #[test]
+    fn profile_switch_keeps_unsaved_editor_edits() {
+        let mut tab = Tab {
+            toggle_key: "f9".to_string(),
+            remaps: vec![remap_row("caps", "esc")],
+            dirty: true,
+            ..Tab::default()
+        };
+        tab.profile_switch();
+        assert_eq!(tab.toggle_key, "f9");
+        assert_eq!(tab.remaps.len(), 1);
+        assert!(tab.dirty);
+        assert!(
+            tab.import_status
+                .as_deref()
+                .is_some_and(|status| status.contains("Unsaved edits kept"))
+        );
+    }
+
+    #[test]
+    fn profile_switch_notes_an_unchanged_shared_config() {
+        let mut tab = Tab {
+            toggle_key: "f8".to_string(),
+            remaps: vec![remap_row("caps", "ret")],
+            ..Tab::default()
+        };
+        tab.profile_switch();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::StatusLoaded {
+                profile: shared.profile.clone(),
+                result: Box::new(Ok(status_with(Setup {
+                    toggle_key: "f8".to_string(),
+                    remaps: vec![hyprmcsr_core::kanata::Remap {
+                        source: "caps".to_string(),
+                        target: "ret".to_string(),
+                    }],
+                    raw: None,
+                }))),
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(
+            tab.load_status
+                .as_deref()
+                .is_some_and(|status| status.contains("unchanged"))
+        );
+    }
+
+    #[test]
+    fn profile_switch_notes_a_reloaded_editor() {
+        let mut tab = Tab {
+            toggle_key: "f8".to_string(),
+            remaps: vec![remap_row("caps", "ret")],
+            ..Tab::default()
+        };
+        tab.profile_switch();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::StatusLoaded {
+                profile: shared.profile.clone(),
+                result: Box::new(Ok(status_with(Setup {
+                    toggle_key: "f8".to_string(),
+                    remaps: vec![hyprmcsr_core::kanata::Remap {
+                        source: "caps".to_string(),
+                        target: "esc".to_string(),
+                    }],
+                    raw: None,
+                }))),
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(
+            tab.load_status
+                .as_deref()
+                .is_some_and(|status| status.contains("reloaded"))
+        );
     }
 }

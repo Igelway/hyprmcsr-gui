@@ -15,14 +15,27 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 `onStart`/`onDestroy` pair in the current profile. It never touches your global
 `~/.config/kanata/kanata.kbd`.
 
+### What is shared and what is per profile
+
+- **Shared (all profiles):** `$CONFIG_ROOT/kanata/hyprmcsr.kbd`. Every profile
+  reads the same file, so a remap saved from one profile is active for all.
+- **Per profile:** only hyprmcsr's managed `onStart`/`onDestroy` pair in the
+  current profile. Apply replaces exactly that pair and leaves your other
+  commands untouched.
+- **Apply** backs up the previous managed file to
+  `$CONFIG_ROOT/kanata/hyprmcsr.kbd.bak`, then writes the shared config. It
+  refuses to overwrite an unmanaged file at the shared path.
+
+The Input tab shows this shared/per-profile summary next to **Apply**.
+
 The tab is ordered for the common flow: **Use Kanata → (only on problems) status
 → Keyboard → Remaps → Apply → Import / Export / Advanced**.
 
 The visual editor intentionally builds only a **simple two-layer config** for
-common remaps. For macros, extra layers, `deflocalkeys`, tap-hold or other
+common remaps. For other layer formats, macros, `deflocalkeys`, tap-hold or other
 advanced constructs, use **Advanced / raw config**, the manual profile
-integration below, or Kanata outside this tab. **Apply** affects only the
-managed shared file (the previous managed copy is backed up) and hyprmcsr's own
+integration below, or Kanata outside this tab. **Apply** affects only the managed
+shared file (the previous managed copy is backed up) and hyprmcsr's own
 start/stop pair in the current profile; it does not touch your global
 `~/.config/kanata/kanata.kbd`, other profiles, or unmanaged files.
 
@@ -73,13 +86,24 @@ start/stop pair in the current profile; it does not touch your global
 - **Stop Kanata now** ends the tracked process immediately without changing
   the profile. It stays visible in the Apply section while the setup is applied.
 - **Import** is a secondary, collapsed section. It loads an existing `.kbd`;
-  **Browse…** opens a path picker. If the file uses only the generated
+  **Browse…** opens a path picker. The status line shows the source path and
+  states that the file enters the editor only — nothing is written until you
+  **Apply**. If the editor already has unsaved changes, Import asks for
+  confirmation before replacing them. If the file uses only the generated
   default/remap structure it opens in the visual editor; anything else (macros,
   extra aliases, `deflocalkeys`) opens in the raw view and is written unchanged
   apart from the managed marker.
+- **Switching profiles** reloads the shared config because it is not
+  profile-scoped. The tab reports whether the shared config was unchanged or the
+  editor was reloaded from it. If the editor has unsaved changes, they are kept
+  with a note instead of being dropped, since the config is shared by all
+  profiles.
 - **Advanced / raw config** is a secondary, collapsed section that holds the raw
-  config text, the custom executable path and the documentation links. The
-  visual and raw views are alternatives, not merged.
+  config text, the custom executable path and the documentation links. It is the
+  escape hatch for other layer formats, macros, `deflocalkeys` and tap-hold,
+  which do not belong in the simple visual editor. You can also use the manual
+  profile integration below. The visual and raw views are alternatives, not
+  merged.
 - **Export a copy** is a secondary, collapsed section. It saves the preview to a
   path you choose (or pick a folder with **Browse…**) and refuses to overwrite an
   existing file.
