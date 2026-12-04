@@ -365,7 +365,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             "Start a session to apply binds, monitors and tools."
         })
         .size(12),
-        row![start, stop, start_minecraft].spacing(10),
+        row![start, stop].spacing(10),
     ]
     .spacing(12);
 
@@ -449,6 +449,8 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     );
 
     let mut stack = column![header, profile_row, hero, quick_card].spacing(14);
+
+    stack = stack.push(start_minecraft);
 
     stack = stack.push(
         t_muted("Modes switch with Hyprland hotkeys; configure everything in Settings.").size(11),
