@@ -39,6 +39,7 @@ single source of truth scoped to the profile whose state files it owns.
 | `last_monitor` | last monitor id | session |
 | `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
 | `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
+| `viewer.pid`, `viewer.log`, `viewer.args`, `viewer.visible` | running `hyprmcsr-viewer`, its arguments and whether it shows the image | session |
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
 
@@ -162,7 +163,8 @@ current contract.
       "size": "fullscreen",            // "WxH" | "fullscreen"
       "sensitivity": "0.0",            // string OR number, optional
       "onEnter": [ Command, ... ],
-      "onExit":  [ Command, ... ]
+      "onExit":  [ Command, ... ],
+      "viewer": { ... }                // optional, see "Mode viewer"
     },
     "modes": {
       "normal": {},
@@ -237,6 +239,50 @@ outside the daemon from a terminal that can prompt.
 
 Sensitivity accepts string or number and is re-emitted in the same JSON shape.
 It is only passed to Hyprland when configured (not empty and not `null`).
+
+### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
+
+Any mode (or `modeSwitch.default`) may declare a `viewer`. The viewer process is
+started once, when the game window is found at launch. Its window covers its
+output as a normal floating window at the bottom of the stack (leaving fullscreen
+right after mapping), so other windows — Ninjabrain, notes — stay visible on top
+of it. While no mode with a `viewer` is active it draws black; entering such a
+mode makes it draw the captured image, leaving it makes it black again (a
+one-byte state file, `$STATE_DIR/viewer.visible`). The window is never re-mapped
+or moved: Hyprland would focus the monitor of a newly mapped window and warp the
+cursor, which must not happen in the middle of a run. The process is stopped
+when the session is destroyed. Nothing is tied to a mode name: Boat Eye is just
+a mode with `zoom: [32, 2]`.
+
+Because the viewer occupies its monitor for the whole session, `monitor` should
+point at a display you only use for the viewer. Preloading only happens when
+every `viewer` block in the profile (including `modeSwitch.default`) is
+identical. A mode with different arguments starts its own viewer on the switch,
+as before.
+
+```jsonc
+"viewer": {
+  "monitor": "DP-2",                   // output name/index, or "secondary" = the monitor the game is not on
+  "capture": "DP-9",                   // output to capture; default = the game window's monitor
+  "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
+  "overlay": "~/mcsr/measuring_overlay.png", // optional; unset = generated ruler, "none" = off
+  "fps": 144                           // optional frame cap; default is uncapped, damage-driven
+}
+```
+
+`monitor: "secondary"` resolves at start time: the Monitors tab's secondary
+output when it is connected, otherwise the first enabled output that is not the
+capture monitor.
+
+The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) captures the centre
+of the game window's monitor with `wlr-screencopy` (no portal, no picker) and
+shows that region magnified with nearest-neighbour scaling. The capture region
+is `viewerOutput / zoom`, centred on the capture monitor: the game window must be
+centred there, which `modeSwitch` does for non-fullscreen sizes, and the capture
+monitor must run at scale 1. The pointer is not captured. Because the viewer
+does not touch the obs-vkcapture socket, OBS can record via vkcapture at the
+same time. Startup failures are logged to `$STATE_DIR/viewer.log` and never fail
+the mode switch.
 
 ### Deprecated-field semantics
 

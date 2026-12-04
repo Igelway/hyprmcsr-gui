@@ -520,8 +520,40 @@ pub struct ModeConfig {
     pub on_enter: Vec<Command>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_exit: Vec<Command>,
+    /// Optional live viewer shown while this mode is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<ViewerConfig>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// A low-latency view of the game (monitor capture via wlr-screencopy),
+/// started when a mode is entered and stopped when it is left. It centres a
+/// crop of the capture monitor, magnifies it with nearest-neighbour scaling
+/// and shows an optional overlay image. Nothing here is specific to one mode.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerConfig {
+    /// Output name (e.g. `DP-2`) or index of the monitor to show the viewer on.
+    /// `secondary` picks the monitor the game is not on (the Monitors tab's
+    /// secondary output when it is connected). Without it the viewer opens as a
+    /// normal window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<String>,
+    /// Output to capture (e.g. `DP-9`), the monitor the game window is centred
+    /// on. Default: the monitor of the game window at mode switch time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    /// Horizontal and vertical magnification, default `[1, 1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<[f64; 2]>,
+    /// Overlay drawn over the whole viewer. Unset: the generated measuring
+    /// ruler; `none`: no overlay; otherwise a PNG path (`~` is expanded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<String>,
+    /// Frame rate cap, default 288.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1112,6 +1144,9 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
         for cmd in mode.on_enter.iter().chain(mode.on_exit.iter()) {
             validate_command(cmd)?;
         }
+        if let Some(viewer) = &mode.viewer {
+            validate_viewer(name, viewer)?;
+        }
     }
     for cmd in profile
         .on_start
@@ -1281,6 +1316,40 @@ fn validate_monitor_position(field: &str, value: &str) -> Result<()> {
     if x.parse::<i32>().is_err() || y.parse::<i32>().is_err() {
         return Err(Error::Config(format!(
             "invalid {field} {value:?}: X and Y must be integers"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_viewer(mode: &str, viewer: &ViewerConfig) -> Result<()> {
+    if let Some([x, y]) = viewer.zoom {
+        if !(x.is_finite() && y.is_finite() && x >= 1.0 && y >= 1.0) {
+            return Err(Error::Config(format!(
+                "modeSwitch.modes.{mode}.viewer.zoom must be two numbers >= 1"
+            )));
+        }
+    }
+    if viewer.fps == Some(0) {
+        return Err(Error::Config(format!(
+            "modeSwitch.modes.{mode}.viewer.fps must be positive"
+        )));
+    }
+    if viewer
+        .monitor
+        .as_deref()
+        .is_some_and(|m| m.trim().is_empty())
+    {
+        return Err(Error::Config(format!(
+            "modeSwitch.modes.{mode}.viewer.monitor must not be empty"
+        )));
+    }
+    if viewer
+        .capture
+        .as_deref()
+        .is_some_and(|c| c.trim().is_empty())
+    {
+        return Err(Error::Config(format!(
+            "modeSwitch.modes.{mode}.viewer.capture must not be empty"
         )));
     }
     Ok(())
