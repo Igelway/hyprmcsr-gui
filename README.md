@@ -63,8 +63,13 @@ GUI (native Iced):
 
 ```bash
 cargo build -p hyprmcsr-gui
-cargo build --release          # CLI, daemon and GUI together
+cargo build --release          # CLI, daemon, GUI and viewer together
 ```
+
+`hyprmcsr-viewer` (the boat-eye viewer used by `modeSwitch.modes.<mode>.viewer`)
+is built from the same workspace. It is installed next to `hyprmcsr` (the core
+prefers the binary beside the running executable, then `PATH`), so the `.deb`
+and AppImage ship it.
 
 The GUI is split into a compact, deliberately non-scrolling main window and a
 separate **Settings** window. The main window only shows the profile, the live

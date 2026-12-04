@@ -75,6 +75,8 @@ pub struct Client {
     pub class: Option<String>,
     pub title: Option<String>,
     pub monitor: Option<String>,
+    /// 0 = normal, 1 = maximized, 2 = fullscreen, 3 = both.
+    pub fullscreen: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +120,8 @@ struct RawClient {
     title: Option<String>,
     #[serde(default)]
     monitor: Option<Value>,
+    #[serde(default)]
+    fullscreen: i64,
 }
 
 #[derive(Deserialize)]
@@ -267,6 +271,22 @@ impl Hyprland {
 
     pub fn set_window_prop(&self, address: &str, prop: &str, value: &str) -> Result<()> {
         self.run_mode_call(|ipc| Ok(setprop_call(ipc, address, prop, value)))
+    }
+
+    /// Adds a `no_focus` window rule for a class at runtime. Like the binds, it
+    /// lives in the running compositor only (a reload removes it).
+    pub fn add_no_focus_rule(&self, name: &str, class: &str) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(no_focus_rule_call(ipc, name, class)))
+    }
+
+    /// Leaves fullscreen/maximized state (both internal and client).
+    pub fn unset_fullscreen(&self, address: &str) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(unset_fullscreen_call(ipc, address)))
+    }
+
+    /// Moves a window to the top (`top = false`: bottom) of the stack.
+    pub fn alter_zorder(&self, address: &str, bottom: bool) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(alter_zorder_call(ipc, address, bottom)))
     }
 
     pub fn move_cursor(&self, x: f64, y: f64) -> Result<()> {
@@ -644,6 +664,70 @@ pub fn setprop_call(mode: IpcMode, address: &str, prop: &str, value: &str) -> Ve
     }
 }
 
+/// Adds a `no_focus` rule for a window class. Legacy IPC uses `keyword`, the
+/// Lua IPC the `hl.window_rule` table. Runtime only: a reload drops it.
+pub fn no_focus_rule_call(mode: IpcMode, name: &str, class: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "keyword".into(),
+            "windowrule".into(),
+            format!("no_focus,class:^({class})$"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.window_rule({{ name = {}, match = {{ class = {} }}, no_focus = true }})",
+                lua_string(name),
+                lua_string(&format!("^{class}$"))
+            ),
+        ],
+    }
+}
+
+/// Leaves fullscreen. Lua uses the `fullscreen` toggle (called only while the
+/// window is fullscreen), legacy the explicit `fullscreenstate 0 0`.
+pub fn unset_fullscreen_call(mode: IpcMode, address: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "fullscreenstate".into(),
+            format!("0 0,address:{address}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.fullscreen({{ window = {} }}))",
+                lua_string(&format!("address:{address}"))
+            ),
+        ],
+    }
+}
+
+pub fn alter_zorder_call(mode: IpcMode, address: &str, bottom: bool) -> Vec<String> {
+    let mode_name = if bottom { "bottom" } else { "top" };
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "alterzorder".into(),
+            format!("{},address:{address}", if bottom { "b" } else { "t" }),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.alter_zorder({{ mode = {}, window = {} }}))",
+                lua_string(mode_name),
+                lua_string(&format!("address:{address}"))
+            ),
+        ],
+    }
+}
+
 pub fn move_cursor_call(mode: IpcMode, x: f64, y: f64) -> Vec<String> {
     let x = format_number(x);
     let y = format_number(y);
@@ -729,6 +813,7 @@ pub fn parse_clients(raw: &str) -> Result<Vec<Client>> {
                 Value::String(s) => s,
                 other => other.to_string(),
             }),
+            fullscreen: client.fullscreen,
         })
         .collect())
 }
@@ -995,6 +1080,47 @@ mod tests {
         assert_eq!(
             move_cursor_call(IpcMode::Legacy, 960.0, 540.5),
             vec!["-q", "dispatch", "movecursor", "960", "540.5"]
+        );
+        assert_eq!(
+            no_focus_rule_call(IpcMode::Legacy, "viewer", "hyprmcsr-viewer"),
+            vec![
+                "-q",
+                "keyword",
+                "windowrule",
+                "no_focus,class:^(hyprmcsr-viewer)$"
+            ]
+        );
+        assert_eq!(
+            no_focus_rule_call(IpcMode::Lua, "viewer", "hyprmcsr-viewer"),
+            vec![
+                "-q",
+                "eval",
+                "hl.window_rule({ name = [==[viewer]==], match = { class = [==[^hyprmcsr-viewer$]==] }, no_focus = true })"
+            ]
+        );
+        assert_eq!(
+            unset_fullscreen_call(IpcMode::Legacy, "0x1"),
+            vec!["-q", "dispatch", "fullscreenstate", "0 0,address:0x1"]
+        );
+        assert_eq!(
+            unset_fullscreen_call(IpcMode::Lua, "0x1"),
+            vec![
+                "-q",
+                "eval",
+                "hl.dispatch(hl.dsp.window.fullscreen({ window = [==[address:0x1]==] }))"
+            ]
+        );
+        assert_eq!(
+            alter_zorder_call(IpcMode::Lua, "0x1", true),
+            vec![
+                "-q",
+                "eval",
+                "hl.dispatch(hl.dsp.window.alter_zorder({ mode = [==[bottom]==], window = [==[address:0x1]==] }))"
+            ]
+        );
+        assert_eq!(
+            alter_zorder_call(IpcMode::Legacy, "0x1", false),
+            vec!["-q", "dispatch", "alterzorder", "t,address:0x1"]
         );
     }
 
