@@ -72,27 +72,28 @@ impl MinecraftLaunchPlan {
     }
 }
 
-/// Resolves the configured launcher without spawning anything. Used both by
-/// session auto-launch and the explicit `minecraft.launch` RPC.
-pub fn plan_minecraft_launch(paths: &Paths, profile: &Profile) -> Result<MinecraftLaunchPlan> {
+/// Resolves the configured launcher without spawning anything. `Ok(None)` means
+/// the profile is simply not configured to auto-launch an instance (Prism
+/// without an `instanceId`); the explicit RPC turns that into a typed error.
+pub fn plan_minecraft_launch(
+    paths: &Paths,
+    profile: &Profile,
+) -> Result<Option<MinecraftLaunchPlan>> {
     match profile.minecraft.launcher() {
-        LauncherBackend::Mcsr => Ok(MinecraftLaunchPlan::Mcsr(mcsrlauncher::launch_plan(
+        LauncherBackend::Mcsr => Ok(Some(MinecraftLaunchPlan::Mcsr(mcsrlauncher::launch_plan(
             profile, &paths.env,
-        )?)),
+        )?))),
         LauncherBackend::Prism => {
-            let instance_id = prism::resolve_instance_ids(paths, profile)?
+            let Some(instance_id) = prism::resolve_instance_ids(paths, profile)?
                 .into_iter()
                 .next()
-                .ok_or_else(|| {
-                    Error::Config(
-                        "minecraft.prismLauncher.instanceId is not set, so Minecraft cannot be launched"
-                            .to_string(),
-                    )
-                })?;
-            Ok(MinecraftLaunchPlan::Prism {
+            else {
+                return Ok(None);
+            };
+            Ok(Some(MinecraftLaunchPlan::Prism {
                 prism_ctx: PrismContext::resolve(profile, &paths.env),
                 instance_id,
-            })
+            }))
         }
     }
 }
@@ -338,16 +339,28 @@ pub fn start(
             LauncherBackend::Mcsr => "MCSR Launcher",
             LauncherBackend::Prism => "PrismLauncher",
         };
-        match plan_minecraft_launch(paths, profile)
-            .and_then(|plan| launch_minecraft(&plan, &env, &log_dir))
-        {
-            Ok(launched) => {
-                report.autolaunch = Some(launched.instance_id);
-                info!(launcher = label, "autolaunched Minecraft instance");
+        let plan = match plan_minecraft_launch(paths, profile) {
+            Ok(plan) => plan,
+            Err(err) => {
+                if backend == LauncherBackend::Prism {
+                    return Err(err);
+                }
+                report
+                    .warnings
+                    .push(format!("could not autolaunch {label}: {err}"));
+                None
             }
-            Err(err) => report
-                .warnings
-                .push(format!("could not autolaunch {label}: {err}")),
+        };
+        if let Some(plan) = plan {
+            match launch_minecraft(&plan, &env, &log_dir) {
+                Ok(launched) => {
+                    report.autolaunch = Some(launched.instance_id);
+                    info!(launcher = label, "autolaunched Minecraft instance");
+                }
+                Err(err) => report
+                    .warnings
+                    .push(format!("could not autolaunch {label}: {err}")),
+            }
         }
     }
 
@@ -586,7 +599,12 @@ pub fn launch_minecraft_session(
             return Err(Error::Session("Minecraft is already running".to_string()));
         }
     }
-    let plan = plan_minecraft_launch(&engine.paths, &profile)?;
+    let plan = plan_minecraft_launch(&engine.paths, &profile)?.ok_or_else(|| {
+        Error::Config(
+            "minecraft.prismLauncher.instanceId is not set, so Minecraft cannot be launched"
+                .to_string(),
+        )
+    })?;
     let prism_ctx = PrismContext::resolve(&profile, &engine.paths.env);
     let env = launch_env(&engine.paths, &profile, &engine.store, &prism_ctx)?;
     let log_dir = engine.paths.log_dir()?;
