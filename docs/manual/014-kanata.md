@@ -34,8 +34,6 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
   then search the target list (human label and Kanata name both match) or turn
   on **Advanced** for raw Kanata names and actions. Invalid rows are blocked
   inline before Apply.
-- **Presets** load a known-good list without applying it: MCSR essentials,
-  Caps Lock → Enter, and arrows → function keys.
 - The generated config always contains a **default layer** (active at startup)
   and a **remap layer**. The toggle key (default `f8`) switches between them,
   so remaps only apply while the remap layer is on. Auto-switching on Minecraft

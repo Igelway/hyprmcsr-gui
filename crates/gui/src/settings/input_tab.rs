@@ -60,47 +60,6 @@ impl BoardSize {
     }
 }
 
-struct Preset {
-    title: &'static str,
-    summary: &'static str,
-    rows: &'static [(&'static str, &'static str)],
-}
-
-const PRESETS: &[Preset] = &[
-    Preset {
-        title: "MCSR essentials",
-        summary: "Caps Lock to Enter, Meta to 0, F10 to F4 and the common letter/arrow function keys.",
-        rows: &[
-            ("caps", "ret"),
-            ("lmet", "0"),
-            ("v", "f3"),
-            ("f10", "f4"),
-            ("t", "f16"),
-            ("a", "f15"),
-            ("g", "f18"),
-            ("h", "f17"),
-            ("up", "f19"),
-            ("left", "f14"),
-            ("down", "f23"),
-        ],
-    },
-    Preset {
-        title: "Caps Lock to Enter",
-        summary: "A single low-risk remap that is easy to undo.",
-        rows: &[("caps", "ret")],
-    },
-    Preset {
-        title: "Arrow keys to function keys",
-        summary: "Move the arrow keys out of the way of inventory and crafting screens.",
-        rows: &[
-            ("up", "f19"),
-            ("down", "f23"),
-            ("left", "f14"),
-            ("rght", "f4"),
-        ],
-    },
-];
-
 #[derive(Debug, Clone)]
 pub struct Editor {
     index: Option<usize>,
@@ -180,7 +139,6 @@ fn rows(entries: &[(&str, &str)]) -> Vec<RemapRow> {
 pub enum Message {
     SetEnabled(bool),
     ToggleKey(String),
-    ApplyPreset(usize),
     ClearRemaps,
     OpenNewRemap,
     EditRemap(usize),
@@ -236,7 +194,6 @@ impl Message {
             self,
             Message::SetEnabled(_)
                 | Message::ToggleKey(_)
-                | Message::ApplyPreset(_)
                 | Message::ClearRemaps
                 | Message::OpenNewRemap
                 | Message::RemoveRemap(_)
@@ -476,19 +433,6 @@ impl Tab {
             Message::ToggleKey(value) => {
                 self.toggle_key = value;
                 self.edited();
-                Task::none()
-            }
-            Message::ApplyPreset(index) => {
-                if let Some(preset) = PRESETS.get(index) {
-                    self.remaps = rows(preset.rows);
-                    self.dirty = true;
-                    self.check = None;
-                    self.message = Some(format!(
-                        "Loaded the \"{}\" preset. Apply is still required.",
-                        preset.title
-                    ));
-                    self.confirm_disable = false;
-                }
                 Task::none()
             }
             Message::ClearRemaps => {
@@ -1326,16 +1270,6 @@ impl Tab {
                 )
             });
 
-        let presets_card = card(
-            column![
-                text("Presets").size(17),
-                t_muted("Start from a known-good MCSR list, then adjust individual keys. Loading a preset replaces the current list but does not apply anything.")
-                    .size(12),
-                preset_buttons(),
-            ]
-            .spacing(10),
-        );
-
         let board_card = card(self.board_view());
 
         let list_card = card(self.list_view());
@@ -1506,7 +1440,7 @@ impl Tab {
         if let Some(permissions_card) = permissions_card {
             content = content.push(permissions_card);
         }
-        content = content.push(presets_card).push(board_card).push(list_card);
+        content = content.push(board_card).push(list_card);
         if let Some(editor_card) = editor_card {
             content = content.push(editor_card);
         }
@@ -1864,19 +1798,6 @@ fn permission_chip(label: &str, ok: bool) -> Element<'static, Message> {
     } else {
         t_warn(format!("{label}: {value} ")).size(11).into()
     }
-}
-
-fn preset_buttons() -> Element<'static, Message> {
-    let mut row = row![].spacing(8);
-    for (index, preset) in PRESETS.iter().enumerate() {
-        let label = format!("{}\n{}", preset.title, preset.summary);
-        row = row.push(
-            button(text(label).size(12))
-                .on_press(Message::ApplyPreset(index))
-                .style(style::secondary_button),
-        );
-    }
-    row.into()
 }
 
 fn layout_button(
@@ -2455,7 +2376,7 @@ mod tests {
         let mut shared = Shared::default();
         let _ = tab.update(Message::ClearRemaps, &mut data, &mut shared);
         assert!(tab.remaps.is_empty());
-        let _ = tab.update(Message::ApplyPreset(0), &mut data, &mut shared);
+        tab.reset();
         assert!(tab.remaps.iter().any(|row| row.source == "caps"));
     }
 
