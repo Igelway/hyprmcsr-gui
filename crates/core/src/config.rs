@@ -13,6 +13,9 @@ use crate::protocol::ValidateReport;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+pub const WORLD_CLEANUP_DEFAULT_REGEX: &str = "^Random Speedrun ";
+pub const WORLD_CLEANUP_DEFAULT_KEEP: u32 = 50;
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -24,6 +27,11 @@ pub struct Profile {
     pub state_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitors: Option<Monitors>,
+    /// Structured automatic world cleanup. When absent, a managed legacy
+    /// `$HYPRMCSR delete-old-worlds "<regex>" <keep>` onDestroy command is used
+    /// as a read-only fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_cleanup: Option<WorldCleanup>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_start: Vec<Command>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -43,6 +51,32 @@ pub struct Profile {
 impl Profile {
     pub fn auto_destroy_on_exit(&self) -> bool {
         self.auto_destroy_on_exit.unwrap_or(true)
+    }
+
+    /// The cleanup that applies on session stop. A present `worldCleanup`
+    /// object wins even when it disables cleanup; only an absent object falls
+    /// back to a managed legacy onDestroy command.
+    pub fn effective_world_cleanup(&self) -> Option<WorldCleanup> {
+        self.world_cleanup
+            .clone()
+            .or_else(|| self.legacy_world_cleanup().map(|(_, cleanup)| cleanup))
+    }
+
+    /// Finds the first managed legacy world-cleanup command and its index.
+    pub fn legacy_world_cleanup(&self) -> Option<(usize, WorldCleanup)> {
+        self.on_destroy
+            .iter()
+            .enumerate()
+            .find_map(|(index, command)| {
+                parse_legacy_world_cleanup(command.exec()).map(|cleanup| (index, cleanup))
+            })
+    }
+
+    /// Removes managed legacy world-cleanup commands, preserving every other
+    /// onDestroy command and its order.
+    pub fn remove_legacy_world_cleanup(&mut self) {
+        self.on_destroy
+            .retain(|command| parse_legacy_world_cleanup(command.exec()).is_none());
     }
 
     pub fn observe_state_enabled(&self) -> bool {
@@ -346,6 +380,91 @@ impl Monitors {
             extra: self.extra.clone(),
         }
     }
+}
+
+/// Optional automatic world cleanup. All fields are optional so older profiles
+/// and partial objects keep working; missing values use the documented
+/// defaults. Unknown fields are preserved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldCleanup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regex: Option<String>,
+    /// Kept as a signed value so an invalid negative keep reaches validation
+    /// as a typed configuration error instead of a deserialization failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<i64>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl WorldCleanup {
+    pub fn defaults() -> Self {
+        Self {
+            enabled: Some(false),
+            regex: Some(WORLD_CLEANUP_DEFAULT_REGEX.to_string()),
+            keep: Some(WORLD_CLEANUP_DEFAULT_KEEP as i64),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
+
+    pub fn regex(&self) -> &str {
+        self.regex
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(WORLD_CLEANUP_DEFAULT_REGEX)
+    }
+
+    pub fn keep(&self) -> u32 {
+        match self.keep {
+            Some(value) if (0..=u32::MAX as i64).contains(&value) => value as u32,
+            Some(_) => 0,
+            None => WORLD_CLEANUP_DEFAULT_KEEP,
+        }
+    }
+
+    /// Fills missing fields with defaults without discarding unknown fields.
+    pub fn with_defaults(&self) -> Self {
+        Self {
+            enabled: Some(self.enabled()),
+            regex: Some(self.regex().to_string()),
+            keep: Some(self.keep() as i64),
+            extra: self.extra.clone(),
+        }
+    }
+}
+
+/// Parses the legacy managed onDestroy command used by older GUI versions:
+/// `$HYPRMCSR delete-old-worlds "<regex>" <keep>`. Only commands that mention
+/// hyprmcsr are considered managed.
+pub fn parse_legacy_world_cleanup(command: &str) -> Option<WorldCleanup> {
+    if !command.contains("$HYPRMCSR") && !command.to_lowercase().contains("hyprmcsr") {
+        return None;
+    }
+    let pattern = regex::Regex::new(
+        r#"(?i)delete-old-worlds\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))\s+(\d+)"#,
+    )
+    .ok()?;
+    let captures = pattern.captures(command)?;
+    let regex = captures
+        .get(1)
+        .or_else(|| captures.get(2))
+        .or_else(|| captures.get(3))?
+        .as_str()
+        .to_string();
+    let keep = captures.get(4)?.as_str().parse::<u32>().ok()?;
+    Some(WorldCleanup {
+        enabled: Some(true),
+        regex: Some(regex),
+        keep: Some(keep as i64),
+        extra: BTreeMap::new(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -934,6 +1053,10 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
         validate_monitors(monitors)?;
     }
 
+    if let Some(cleanup) = &profile.world_cleanup {
+        validate_world_cleanup(cleanup)?;
+    }
+
     if let Some(pattern) = profile.minecraft.window_class_regex.as_deref() {
         regex::Regex::new(pattern)
             .map_err(|err| Error::Config(format!("invalid windowClassRegex: {err}")))?;
@@ -1032,6 +1155,19 @@ fn validate_mcsr_launcher(launcher: Option<&McsrLauncher>) -> Result<()> {
 fn validate_command(cmd: &Command) -> Result<()> {
     if cmd.exec().trim().is_empty() {
         return Err(Error::Config("command has an empty exec field".to_string()));
+    }
+    Ok(())
+}
+
+pub fn validate_world_cleanup(cleanup: &WorldCleanup) -> Result<()> {
+    regex::Regex::new(cleanup.regex())
+        .map_err(|err| Error::Config(format!("invalid worldCleanup.regex: {err}")))?;
+    if let Some(keep) = cleanup.keep {
+        if !(0..=u32::MAX as i64).contains(&keep) {
+            return Err(Error::Config(format!(
+                "invalid worldCleanup.keep {keep}: expected a non-negative integer"
+            )));
+        }
     }
     Ok(())
 }
@@ -1458,6 +1594,82 @@ mod tests {
         let valid = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","autoLaunch":true,"instanceId":"rsg"}}}"#;
         let profile: Profile = serde_json::from_str(valid).unwrap();
         validate_profile(&profile).unwrap();
+    }
+
+    #[test]
+    fn world_cleanup_roundtrip_preserves_unknown_fields_and_defaults() {
+        let raw = r#"{
+          "worldCleanup": {
+            "enabled": true,
+            "regex": "^Run ",
+            "keep": 12,
+            "futureCleanup": {"a": 1}
+          }
+        }"#;
+        let value = roundtrip(raw);
+        assert_eq!(value["worldCleanup"]["enabled"], true);
+        assert_eq!(value["worldCleanup"]["regex"], "^Run ");
+        assert_eq!(value["worldCleanup"]["keep"], 12);
+        assert_eq!(value["worldCleanup"]["futureCleanup"]["a"], 1);
+
+        let profile: Profile = serde_json::from_str(r#"{"worldCleanup":{}}"#).unwrap();
+        let cleanup = profile.world_cleanup.as_ref().unwrap();
+        assert!(!cleanup.enabled());
+        assert_eq!(cleanup.regex(), WORLD_CLEANUP_DEFAULT_REGEX);
+        assert_eq!(cleanup.keep(), WORLD_CLEANUP_DEFAULT_KEEP);
+        validate_profile(&profile).unwrap();
+    }
+
+    #[test]
+    fn world_cleanup_rejects_invalid_regex_and_keep() {
+        let bad_regex: Profile =
+            serde_json::from_str(r#"{"worldCleanup":{"enabled":true,"regex":"["}}"#).unwrap();
+        assert!(validate_profile(&bad_regex).is_err());
+
+        let bad_keep: Profile =
+            serde_json::from_str(r#"{"worldCleanup":{"enabled":true,"keep":-1}}"#).unwrap();
+        assert!(validate_profile(&bad_keep).is_err());
+
+        let too_large: Profile =
+            serde_json::from_str(r#"{"worldCleanup":{"enabled":true,"keep":4294967296}}"#).unwrap();
+        assert!(validate_profile(&too_large).is_err());
+    }
+
+    #[test]
+    fn legacy_world_cleanup_is_a_read_only_fallback() {
+        let raw = r#"{
+          "onDestroy": [
+            "echo keep",
+            "$HYPRMCSR delete-old-worlds \"^Old \" 7",
+            "$HYPRMCSR delete-old-worlds \"^New \" 2"
+          ]
+        }"#;
+        let mut profile: Profile = serde_json::from_str(raw).unwrap();
+        let (index, cleanup) = profile.legacy_world_cleanup().unwrap();
+        assert_eq!(index, 1);
+        assert!(cleanup.enabled());
+        assert_eq!(cleanup.regex(), "^Old ");
+        assert_eq!(cleanup.keep(), 7);
+
+        let effective = profile.effective_world_cleanup().unwrap();
+        assert_eq!(effective.regex(), "^Old ");
+
+        profile.remove_legacy_world_cleanup();
+        assert_eq!(profile.on_destroy.len(), 1);
+        assert_eq!(profile.on_destroy[0].exec(), "echo keep");
+    }
+
+    #[test]
+    fn structured_world_cleanup_wins_over_legacy() {
+        let raw = r#"{
+          "worldCleanup": {"enabled": false, "regex": "^Structured ", "keep": 3},
+          "onDestroy": ["$HYPRMCSR delete-old-worlds \"^Legacy \" 9"]
+        }"#;
+        let profile: Profile = serde_json::from_str(raw).unwrap();
+        let cleanup = profile.effective_world_cleanup().unwrap();
+        assert!(!cleanup.enabled());
+        assert_eq!(cleanup.regex(), "^Structured ");
+        assert_eq!(cleanup.keep(), 3);
     }
 
     fn _assert_serde() {

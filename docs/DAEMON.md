@@ -239,10 +239,11 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
    - Deprecated-field warnings plus the full profile JSON editor with
      Validate (`config.validateValue`), Save (`config.replace`) and Reload.
 9. **System tab**
-   - Audio splitter (`audio.*`), world cleanup (adds/removes
-     `$HYPRMCSR delete-old-worlds "<regex>" <keep>` in `onDestroy`, plus an
-     immediate confirmed `worlds.delete`), dependency check, version and daemon
-     log tail.
+   - Audio splitter (`audio.*`), world cleanup, dependency check, version and
+     daemon log tail. Automatic cleanup is stored as the profile's structured
+     `worldCleanup` object; the tab also runs a confirmed immediate
+     `worlds.delete`. Saving removes the managed legacy
+     `$HYPRMCSR delete-old-worlds "<regex>" <keep>` entry from `onDestroy`.
    - Hyprland option **floating windows**: stored in
      `$XDG_CONFIG_HOME/hyprmcsr/gui.json`. When a window opens (and when the
      option is toggled) the GUI finds its windows by pid and calls the core
@@ -250,5 +251,10 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      legacy and Lua IPC providers.
 
 Session start/destroy applies the `monitors` layout before `onStart` and
-restores it after `onDestroy` when `monitors.enabled` is true. Failures are
-reported as session warnings, not fatal errors.
+restores it after `onDestroy` when `monitors.enabled` is true. On destroy,
+automatic world cleanup runs once after the ordinary `onDestroy` commands when
+the profile's `worldCleanup.enabled` is true (or a managed legacy command is the
+fallback); an unresolvable Minecraft root is a warning, not a failed stop. The
+immediate `worlds.delete` RPC is unchanged and remains explicit (`regex`,
+`keep`, optional `minecraftRoot`). Failures are reported as session warnings,
+not fatal errors.

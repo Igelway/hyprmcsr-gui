@@ -155,15 +155,28 @@ hyprmcsr delete-old-worlds <regex> <keep>
   ```
 
   This keeps the 50 newest matching worlds and deletes the rest.
-- You can call it from `onDestroy` in the profile. The command environment
+- You can still call it from `onDestroy` in the profile. The command environment
   provides `$HYPRMCSR`:
 
   ```json
   "onDestroy": ["$HYPRMCSR delete-old-worlds \"^Random Speedrun \" 50"]
   ```
 
-- The GUI **System** tab adds or removes the same `onDestroy` entry and can run
-  a confirmed cleanup immediately.
+- The GUI **System** tab stores automatic cleanup as the profile's structured
+  `worldCleanup` object and can run a confirmed cleanup immediately:
+
+  ```json
+  "worldCleanup": {
+    "enabled": true,
+    "regex": "^Random Speedrun ",
+    "keep": 50
+  }
+  ```
+
+  The daemon reads this object directly on session stop, so automatic cleanup
+  does not depend on `$HYPRMCSR` or a generated shell command. Profiles that
+  still have the old managed `onDestroy` command keep working; saving in the
+  GUI migrates the values to `worldCleanup` and removes the legacy entry.
 
 ## Run JAR files
 

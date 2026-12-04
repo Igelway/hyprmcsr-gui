@@ -1,6 +1,5 @@
 use iced::widget::{button, column, container, row, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Task};
-use regex::Regex;
 
 use crate::app::{self, Shared};
 use crate::client;
@@ -8,7 +7,7 @@ use crate::docs;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, doc_link, t_danger, t_muted, t_ok, t_warn};
-use hyprmcsr_core::config::{Command, Profile};
+use hyprmcsr_core::config::{Profile, WorldCleanup};
 use hyprmcsr_core::protocol::{
     AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
 };
@@ -55,32 +54,6 @@ impl Message {
     }
 }
 
-fn find_world_cleanup(profile: &Profile) -> Option<(String, u64)> {
-    let re =
-        Regex::new(r#"(?i)delete-old-worlds\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))\s+(\d+)"#)
-            .ok()?;
-    for command in &profile.on_destroy {
-        let command = command.exec();
-        if !command.contains("$HYPRMCSR") && !command.to_lowercase().contains("hyprmcsr") {
-            continue;
-        }
-        if let Some(caps) = re.captures(command) {
-            let regex = caps
-                .get(1)
-                .or_else(|| caps.get(2))
-                .or_else(|| caps.get(3))
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default();
-            let keep = caps
-                .get(4)
-                .and_then(|m| m.as_str().parse::<u64>().ok())
-                .unwrap_or(0);
-            return Some((regex, keep));
-        }
-    }
-    None
-}
-
 impl Tab {
     pub fn load_audio(&mut self, status: AudioStatusReport) {
         if let Some(target) = status.target.as_deref() {
@@ -99,28 +72,13 @@ impl Tab {
         let Some(profile) = config else {
             return;
         };
-        if let Some((regex, keep)) = find_world_cleanup(profile) {
-            self.world_cleanup_enabled = true;
-            self.world_regex = regex;
-            self.world_keep = keep.to_string();
-        } else {
+        let Some(cleanup) = profile.effective_world_cleanup() else {
             self.world_cleanup_enabled = false;
-        }
-    }
-
-    pub fn find_world_cleanup(&self, data: &Data) -> Option<(String, u64)> {
-        data.config.as_ref().and_then(find_world_cleanup)
-    }
-
-    fn world_cleanup_command(&self) -> String {
-        let regex = if self.world_regex.trim().is_empty() {
-            ".*".to_string()
-        } else {
-            self.world_regex.trim().to_string()
+            return;
         };
-        let keep = self.world_keep.trim().parse::<u64>().unwrap_or(0);
-        let escaped = regex.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("$HYPRMCSR delete-old-worlds \"{escaped}\" {keep}")
+        self.world_cleanup_enabled = cleanup.enabled();
+        self.world_regex = cleanup.regex().to_string();
+        self.world_keep = cleanup.keep().to_string();
     }
 
     pub fn update(
@@ -194,16 +152,24 @@ impl Tab {
                 }
                 data.begin_save();
                 let profile = data.config.as_mut().expect("profile checked above");
-                profile.on_destroy.retain(|command| {
-                    let text = command.exec();
-                    !(text.contains("delete-old-worlds")
-                        && (text.contains("$HYPRMCSR") || text.to_lowercase().contains("hyprmcsr")))
+                profile.remove_legacy_world_cleanup();
+                let regex = if self.world_regex.trim().is_empty() {
+                    ".*".to_string()
+                } else {
+                    self.world_regex.trim().to_string()
+                };
+                let keep = self.world_keep.trim().parse::<u32>().unwrap_or(0);
+                let extra = profile
+                    .world_cleanup
+                    .as_ref()
+                    .map(|cleanup| cleanup.extra.clone())
+                    .unwrap_or_default();
+                profile.world_cleanup = Some(WorldCleanup {
+                    enabled: Some(self.world_cleanup_enabled),
+                    regex: Some(regex),
+                    keep: Some(keep as i64),
+                    extra,
                 });
-                if self.world_cleanup_enabled {
-                    profile
-                        .on_destroy
-                        .push(Command::Simple(self.world_cleanup_command()));
-                }
                 data.sync_advanced();
                 settings::save_config(
                     shared,
@@ -332,9 +298,17 @@ impl Tab {
             .spacing(10),
         );
 
-        let cleanup = self.find_world_cleanup(data);
+        let cleanup = data
+            .config
+            .as_ref()
+            .and_then(|profile| profile.effective_world_cleanup())
+            .filter(|cleanup| cleanup.enabled());
         let cleanup_status = match &cleanup {
-            Some((regex, keep)) => format!("Current: {regex} · keep {keep} newest worlds"),
+            Some(cleanup) => format!(
+                "Current: {} · keep {} newest worlds",
+                cleanup.regex(),
+                cleanup.keep()
+            ),
             None => "Automatic cleanup is off.".to_string(),
         };
         let cleanup_card = card(
