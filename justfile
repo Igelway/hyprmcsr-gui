@@ -9,9 +9,9 @@ check:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
 
-# Release build of the CLI/daemon and the GUI.
+# Release build of the CLI/daemon, the GUI and the viewer.
 build:
-    cargo build --release -p hyprmcsr -p hyprmcsr-gui
+    cargo build --release -p hyprmcsr -p hyprmcsr-gui -p hyprmcsr-viewer
 
 # Build the .deb (and an AppImage when appimagetool is available).
 package:
