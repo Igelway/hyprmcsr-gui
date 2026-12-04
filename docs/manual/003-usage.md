@@ -162,7 +162,7 @@ hyprmcsr delete-old-worlds <regex> <keep>
   "onDestroy": ["$HYPRMCSR delete-old-worlds \"^Random Speedrun \" 50"]
   ```
 
-- The GUI **Profile** tab stores automatic cleanup as the profile's structured
+- The GUI **System** tab stores automatic cleanup as the profile's structured
   `worldCleanup` object and can run a confirmed cleanup immediately:
 
   ```json
