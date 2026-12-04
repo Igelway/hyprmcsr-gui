@@ -160,12 +160,13 @@ that can prompt. See the "Commands and sudo" section in
 
 ### Input remapping (Kanata)
 
-The GUI **Input** tab writes one Kanata config per profile to
-`$CONFIG_ROOT/kanata/<profile>.kbd` and adds its own start/stop commands to
-`onStart`/`onDestroy`. The generated config has a default layer and a remap
-layer joined by an always-present toggle key. There is no new profile key.
-Applying validates the generated config with `kanata --check` first; disabling
-removes only the managed file and commands. See [Kanata](./014-kanata.md) and
+The GUI **Input** tab writes one shared Kanata config for all profiles to
+`$CONFIG_ROOT/kanata/hyprmcsr.kbd` and adds its own start/stop commands to the
+current profile's `onStart`/`onDestroy`. The generated config has a default
+layer and a remap layer joined by an always-present toggle key. There is no new
+profile key. Applying validates with `kanata --check` first and backs up a
+previous managed config; pausing keeps the config, permanent removal deletes
+it, and old per-profile files are kept. See [Kanata](./014-kanata.md) and
 [../CONFIG.md](../CONFIG.md).
 
 ### Launcher backend: PrismLauncher or MCSR Launcher

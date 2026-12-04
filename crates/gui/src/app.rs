@@ -177,6 +177,7 @@ pub enum Message {
     JarsLoaded(Result<JarsInfo, CallError>),
     SetFloatWindow(bool),
     SetStopDaemonOnExit(bool),
+    KeyEvent(iced::keyboard::Event),
 
     Main(main_screen::Message),
     Settings(settings::Message),
@@ -288,6 +289,7 @@ impl App {
             window::close_events().map(Message::WindowClosed),
             window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
             iced::time::every(Duration::from_secs(2)).map(|_| Message::Tick),
+            iced::keyboard::listen().map(Message::KeyEvent),
         ])
     }
 
@@ -451,6 +453,15 @@ impl App {
                     None,
                 );
                 Task::none()
+            }
+            Message::KeyEvent(event) => {
+                if self.settings_id.is_none() || self.settings.tab != SettingsTab::Input {
+                    return Task::none();
+                }
+                self.settings.update(
+                    settings::Message::InputTab(settings::input_tab::Message::KeyEvent(event)),
+                    &mut self.shared,
+                )
             }
             Message::Main(message) => self.main.update(message, &mut self.shared),
             Message::Settings(message) => self.settings.update(message, &mut self.shared),

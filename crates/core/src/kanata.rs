@@ -1,3 +1,4 @@
+use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
@@ -16,7 +17,6 @@ use crate::session;
 pub const MANAGED_MARKER: &str = ";; Managed by hyprmcsr (Settings > Input)";
 const PID_NAME: &str = "hyprmcsr-kanata";
 const INSTALL_HINT: &str = "Install Kanata from https://github.com/jtroo/kanata (or your distribution's package manager) and make sure `kanata` is on PATH.";
-const PERMISSION_HINT: &str = "Kanata needs read access to /dev/input and access to /dev/uinput. Add your user to the input and uinput groups, install the uinput udev rule (KERNEL==\"uinput\", MODE=\"0660\", GROUP=\"uinput\"), and log in again. The daemon has no terminal, so sudo only works with a NOPASSWD rule.";
 pub const DEFAULT_TOGGLE_KEY: &str = "f8";
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -31,17 +31,36 @@ pub struct Remap {
 
 /// One guided remap setup: a default layer and a remap layer joined by a
 /// toggle key. Remaps only apply while the remap layer is toggled on.
+///
+/// `raw` carries an imported or advanced config verbatim. When it is set the
+/// visual `toggle_key`/`remaps` fields are ignored for rendering, so constructs
+/// the visual editor does not model are preserved instead of dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Setup {
     pub toggle_key: String,
     pub remaps: Vec<Remap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionReport {
+    pub input_group: bool,
+    pub uinput_group: bool,
+    pub uinput_device: bool,
+    pub uinput_access: bool,
+    pub ready: bool,
+    pub setup_commands: Vec<String>,
+    pub guidance: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusReport {
     pub available: bool,
+    pub enabled: bool,
     pub config_path: String,
     pub managed: bool,
     pub applied: bool,
@@ -50,6 +69,12 @@ pub struct StatusReport {
     pub warnings: Vec<String>,
     pub install_hint: String,
     pub permission_hint: String,
+    pub executable: Option<String>,
+    pub executable_source: String,
+    pub custom_executable: Option<String>,
+    pub version: Option<String>,
+    pub permissions: PermissionReport,
+    pub legacy_config: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -67,6 +92,7 @@ pub struct ApplyReport {
     pub config_path: String,
     pub on_start: String,
     pub on_destroy: String,
+    pub backup_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -74,6 +100,7 @@ pub struct ApplyReport {
 pub struct DisableReport {
     pub removed: bool,
     pub config_removed: bool,
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -82,24 +109,77 @@ pub struct ExportReport {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    pub path: String,
+    pub config: String,
+    pub setup: Option<Setup>,
+    pub raw: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnabledReport {
+    pub enabled: bool,
+    pub removed: bool,
+    pub stopped: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutableReport {
+    pub executable: Option<String>,
+    pub source: String,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GlobalSettings {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    executable: Option<String>,
+}
+
+/// The single Kanata config shared by every profile. The old per-profile path
+/// is still read for migration but is never deleted automatically.
 pub fn config_path(paths: &Paths) -> PathBuf {
+    paths.config_root.join("kanata").join("hyprmcsr.kbd")
+}
+
+pub fn legacy_config_path(paths: &Paths) -> PathBuf {
     paths
         .config_root
         .join("kanata")
         .join(format!("{}.kbd", paths.profile))
 }
 
-fn relative_config(paths: &Paths) -> String {
-    format!("$CONFIG_ROOT/kanata/{}.kbd", paths.profile)
+fn relative_config() -> &'static str {
+    "$CONFIG_ROOT/kanata/hyprmcsr.kbd"
 }
 
-fn plan(paths: &Paths) -> Result<programs::ProgramPlan> {
-    let command = format!("kanata --cfg \"{}\"", relative_config(paths));
-    programs::preview(PID_NAME, &command, true)
+fn settings_path(paths: &Paths) -> PathBuf {
+    paths.config_root.join("kanata").join("settings.json")
 }
 
-fn is_managed_start(command: &str, profile: &str) -> bool {
-    command.contains(&format!("$CONFIG_ROOT/kanata/{profile}.kbd"))
+fn read_settings(paths: &Paths) -> Option<GlobalSettings> {
+    let text = fs::read_to_string(settings_path(paths)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_settings(paths: &Paths, settings: &GlobalSettings) -> Result<()> {
+    let path = settings_path(paths);
+    let text = serde_json::to_vec_pretty(settings)
+        .map_err(|err| Error::Config(format!("cannot encode Kanata settings: {err}")))?;
+    config::atomic_write(&path, &text)
+}
+
+fn is_managed_start(command: &str) -> bool {
+    command.contains("$CONFIG_ROOT/kanata/")
+        && command.contains(".kbd")
         && command.contains(&format!("$STATE_DIR/{PID_NAME}.pid"))
 }
 
@@ -130,17 +210,186 @@ fn mentions_kanata(command: &str) -> bool {
     })
 }
 
-fn remove_managed_commands(profile: &mut Profile, name: &str) {
+fn remove_managed_commands(profile: &mut Profile) {
     profile
         .on_start
-        .retain(|command| !is_managed_start(command.exec(), name));
+        .retain(|command| !is_managed_start(command.exec()));
     profile
         .on_destroy
         .retain(|command| !is_managed_destroy(command.exec()));
 }
 
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+fn resolve_executable(value: &str) -> Option<PathBuf> {
+    if value.contains('/') {
+        let path = PathBuf::from(value);
+        return is_executable(&path).then_some(path);
+    }
+    deps::find_command(value)
+}
+
+fn known_candidates(paths: &Paths) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(home) = &paths.env.home {
+        candidates.push(home.join(".cargo/bin/kanata"));
+        candidates.push(home.join(".local/bin/kanata"));
+    }
+    for path in [
+        "/usr/bin/kanata",
+        "/usr/local/bin/kanata",
+        "/opt/kanata/kanata",
+        "/usr/lib/kanata/kanata",
+    ] {
+        candidates.push(PathBuf::from(path));
+    }
+    candidates
+}
+
+fn detect_executable(paths: &Paths) -> (Option<PathBuf>, String) {
+    if let Some(custom) = read_settings(paths).and_then(|settings| settings.executable) {
+        if let Some(path) = resolve_executable(&custom) {
+            return (Some(path), "custom path".to_string());
+        }
+    }
+    if let Some(path) = deps::find_command("kanata") {
+        return (Some(path), "PATH".to_string());
+    }
+    for candidate in known_candidates(paths) {
+        if is_executable(&candidate) {
+            return (Some(candidate), "known location".to_string());
+        }
+    }
+    (None, "not found".to_string())
+}
+
+fn version_of(executable: &Path) -> Option<String> {
+    let output = ProcessCommand::new(executable)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+fn current_groups() -> Vec<u32> {
+    unsafe {
+        let count = libc::getgroups(0, std::ptr::null_mut());
+        if count <= 0 {
+            return Vec::new();
+        }
+        let mut groups = vec![0 as libc::gid_t; count as usize];
+        let written = libc::getgroups(count, groups.as_mut_ptr());
+        if written < 0 {
+            return Vec::new();
+        }
+        groups.truncate(written as usize);
+        groups
+    }
+}
+
+fn gid_for(name: &str) -> Option<u32> {
+    let name = CString::new(name).ok()?;
+    unsafe {
+        let group = libc::getgrnam(name.as_ptr());
+        if group.is_null() {
+            None
+        } else {
+            Some((*group).gr_gid as u32)
+        }
+    }
+}
+
+fn user_in_group(groups: &[u32], name: &str) -> bool {
+    gid_for(name).is_some_and(|gid| groups.contains(&gid))
+}
+
+fn uinput_access() -> bool {
+    let path = CString::new("/dev/uinput").expect("static path has no nul");
+    unsafe { libc::access(path.as_ptr(), libc::R_OK | libc::W_OK) == 0 }
+}
+
+fn permissions() -> PermissionReport {
+    let groups = current_groups();
+    let input_group = user_in_group(&groups, "input");
+    let uinput_group = user_in_group(&groups, "uinput");
+    let uinput_device = Path::new("/dev/uinput").exists();
+    let access = uinput_access();
+    let ready = input_group && uinput_group && uinput_device && access;
+
+    let mut guidance = Vec::new();
+    if !input_group || !uinput_group {
+        guidance.push(
+            "Your user is not in the input/uinput groups. Add both groups, then log out and back \
+             in so the new membership applies."
+                .to_string(),
+        );
+    }
+    if !uinput_device {
+        guidance.push(
+            "The /dev/uinput device is missing. Load the uinput kernel module first.".to_string(),
+        );
+    } else if !access {
+        guidance.push(
+            "This user cannot read and write /dev/uinput yet. Install the udev rule and reload \
+             udev, then replug the keyboard if needed."
+                .to_string(),
+        );
+    }
+    guidance.push(
+        "Kanata can run as your normal user; sudo is only needed for this one-time setup. Never \
+         run the session with sudo."
+            .to_string(),
+    );
+    guidance.push(
+        "On systemd 258+ the uinput group may be a system group. If it does not exist, create it \
+         with `sudo groupadd -r uinput` before adding yourself."
+            .to_string(),
+    );
+
+    PermissionReport {
+        input_group,
+        uinput_group,
+        uinput_device,
+        uinput_access: access,
+        ready,
+        setup_commands: vec![
+            "sudo groupadd -r uinput 2>/dev/null || true".to_string(),
+            "sudo usermod -aG input,uinput \"$USER\"".to_string(),
+            "echo 'KERNEL==\"uinput\", MODE=\"0660\", GROUP=\"uinput\"' | sudo tee /etc/udev/rules.d/99-uinput.rules"
+                .to_string(),
+            "sudo modprobe uinput".to_string(),
+            "sudo udevadm control --reload-rules && sudo udevadm trigger".to_string(),
+        ],
+        guidance,
+    }
+}
+
 pub fn render(setup: &Setup) -> Result<String> {
     validate_setup(setup)?;
+    if let Some(raw) = &setup.raw {
+        let mut config = String::new();
+        if !raw.trim_start().starts_with(MANAGED_MARKER) {
+            config.push_str(MANAGED_MARKER);
+            config.push('\n');
+        }
+        config.push_str(raw.trim_end());
+        config.push('\n');
+        return Ok(config);
+    }
     let toggle = setup.toggle_key.trim();
     let mut config = String::new();
     config.push_str(MANAGED_MARKER);
@@ -182,6 +431,14 @@ pub fn render(setup: &Setup) -> Result<String> {
 }
 
 pub fn validate_setup(setup: &Setup) -> Result<()> {
+    if let Some(raw) = &setup.raw {
+        if raw.trim().is_empty() {
+            return Err(Error::Config(
+                "the imported Kanata config is empty".to_string(),
+            ));
+        }
+        return Ok(());
+    }
     validate_remaps(&setup.remaps)?;
     let toggle = setup.toggle_key.trim();
     if toggle.is_empty() {
@@ -202,6 +459,17 @@ pub fn validate_setup(setup: &Setup) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Validates a single Kanata key/action token for inline editor feedback.
+pub fn validate_key(value: &str) -> Result<()> {
+    if is_key_token(value) {
+        Ok(())
+    } else {
+        Err(Error::Config(format!(
+            "invalid Kanata key name {value:?}; use a name such as caps, ret, f3 or S-1"
+        )))
+    }
 }
 
 fn validate_remaps(remaps: &[Remap]) -> Result<()> {
@@ -269,6 +537,7 @@ pub fn parse_setup(config: &str) -> Option<Setup> {
             .zip(target_keys.iter().cloned())
             .map(|(source, target)| Remap { source, target })
             .collect(),
+        raw: None,
     })
 }
 
@@ -309,11 +578,33 @@ fn block_tokens(config: &str, header: &str, skip: usize) -> Option<Vec<String>> 
     None
 }
 
-pub fn check(setup: &Setup) -> CheckReport {
+fn without_comments(config: &str) -> String {
+    config
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(";;"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Importing a config only loads it into the visual editor when rendering the
+/// parsed rows reproduces the same file. Anything else (extra aliases, defcfg
+/// options, macros) falls back to the raw view so nothing is silently dropped.
+fn is_visual_equivalent(config: &str) -> bool {
+    let Some(setup) = parse_setup(config) else {
+        return false;
+    };
+    match render(&setup) {
+        Ok(rendered) => without_comments(&rendered) == without_comments(config),
+        Err(_) => false,
+    }
+}
+
+pub fn check(paths: &Paths, setup: &Setup) -> CheckReport {
     match render(setup) {
-        Ok(config) => check_config(&config),
+        Ok(config) => check_config(paths, &config),
         Err(err) => CheckReport {
-            available: deps::find_command("kanata").is_some(),
+            available: detect_executable(paths).0.is_some(),
             valid: false,
             output: err.to_string(),
             install_hint: INSTALL_HINT.to_string(),
@@ -321,12 +612,14 @@ pub fn check(setup: &Setup) -> CheckReport {
     }
 }
 
-pub fn check_config(config: &str) -> CheckReport {
-    let Some(kanata) = deps::find_command("kanata") else {
+pub fn check_config(paths: &Paths, config: &str) -> CheckReport {
+    let (executable, _) = detect_executable(paths);
+    let Some(kanata) = executable else {
         return CheckReport {
             available: false,
             valid: false,
-            output: "kanata was not found on PATH.".to_string(),
+            output: "kanata was not found on PATH, in a known location or at the custom path."
+                .to_string(),
             install_hint: INSTALL_HINT.to_string(),
         };
     };
@@ -384,8 +677,9 @@ fn temp_config_path() -> PathBuf {
 
 pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
     let path = config_path(paths);
+    let legacy = legacy_config_path(paths);
     let mut warnings = Vec::new();
-    let (config, managed, setup) = match fs::read_to_string(&path) {
+    let (config, managed, setup, legacy_config) = match fs::read_to_string(&path) {
         Ok(text) => {
             let managed = text.contains(MANAGED_MARKER);
             if !managed {
@@ -399,18 +693,31 @@ pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
             } else {
                 Setup::default()
             };
-            (Some(text), managed, setup)
+            (Some(text), managed, setup, None)
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (None, false, Setup::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            match fs::read_to_string(&legacy) {
+                Ok(text) if text.contains(MANAGED_MARKER) => {
+                    warnings.push(format!(
+                        "Using the old per-profile config at {}. Applying writes it to the shared \
+                         config and keeps the old file.",
+                        legacy.display()
+                    ));
+                    let setup = parse_setup(&text).unwrap_or_default();
+                    (Some(text), true, setup, Some(legacy.display().to_string()))
+                }
+                _ => (None, false, Setup::default(), None),
+            }
+        }
         Err(err) => {
             warnings.push(format!("could not read {}: {err}", path.display()));
-            (None, false, Setup::default())
+            (None, false, Setup::default(), None)
         }
     };
     let applied = profile
         .on_start
         .iter()
-        .any(|command| is_managed_start(command.exec(), &paths.profile))
+        .any(|command| is_managed_start(command.exec()))
         && profile
             .on_destroy
             .iter()
@@ -421,8 +728,18 @@ pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
                 .to_string(),
         );
     }
+    let settings = read_settings(paths);
+    let enabled = settings
+        .as_ref()
+        .map(|settings| settings.enabled)
+        .unwrap_or(managed || applied);
+    let custom_executable = settings.and_then(|settings| settings.executable);
+    let (executable, executable_source) = detect_executable(paths);
+    let version = executable.as_deref().and_then(version_of);
+    let permission_report = permissions();
     StatusReport {
-        available: deps::find_command("kanata").is_some(),
+        available: executable.is_some(),
+        enabled,
         config_path: path.display().to_string(),
         managed,
         applied,
@@ -430,8 +747,26 @@ pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
         setup,
         warnings,
         install_hint: INSTALL_HINT.to_string(),
-        permission_hint: PERMISSION_HINT.to_string(),
+        permission_hint: permission_report
+            .guidance
+            .first()
+            .cloned()
+            .unwrap_or_default(),
+        executable: executable.map(|path| path.display().to_string()),
+        executable_source,
+        custom_executable,
+        version,
+        permissions: permission_report,
+        legacy_config,
     }
+}
+
+fn plan(executable: Option<&Path>) -> Result<programs::ProgramPlan> {
+    let executable = executable
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "kanata".to_string());
+    let command = format!("\"{executable}\" --cfg \"{}\"", relative_config());
+    programs::preview(PID_NAME, &command, true)
 }
 
 pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Result<ApplyReport> {
@@ -457,7 +792,7 @@ pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Resul
         }
     };
 
-    let check = check_config(&config);
+    let check = check_config(&paths, &config);
     if !check.available {
         return Err(Error::Dependency(format!(
             "{} {}",
@@ -468,17 +803,20 @@ pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Resul
         return Err(Error::Config(check.output));
     }
 
-    let plan = plan(&paths)?;
+    let executable = detect_executable(&paths).0;
+    let plan = plan(executable.as_deref())?;
     let mut profile = engine.profile().clone();
-    if let Some(existing) = profile.on_start.iter().find(|command| {
-        !is_managed_start(command.exec(), &paths.profile) && mentions_kanata(command.exec())
-    }) {
+    if let Some(existing) = profile
+        .on_start
+        .iter()
+        .find(|command| !is_managed_start(command.exec()) && mentions_kanata(command.exec()))
+    {
         return Err(Error::Config(format!(
             "the profile already starts Kanata in onStart ({}); remove that entry before using the guided setup",
             existing.exec()
         )));
     }
-    remove_managed_commands(&mut profile, &paths.profile);
+    remove_managed_commands(&mut profile);
     profile
         .on_start
         .push(Command::Simple(plan.on_start.clone()));
@@ -486,6 +824,12 @@ pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Resul
         profile.on_destroy.push(Command::Simple(command.clone()));
     }
 
+    let backup_path = previous.as_ref().and_then(|text| {
+        let backup = path.with_file_name("hyprmcsr.kbd.bak");
+        config::atomic_write(&backup, text.as_bytes())
+            .ok()
+            .map(|_| backup.display().to_string())
+    });
     config::atomic_write(&path, config.as_bytes())?;
     if let Err(err) = config::save_profile(&paths, &profile) {
         restore_config(&path, previous.as_deref());
@@ -493,10 +837,15 @@ pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Resul
     }
     engine.set_profile(profile);
 
+    let mut settings = read_settings(&paths).unwrap_or_default();
+    settings.enabled = true;
+    let _ = write_settings(&paths, &settings);
+
     Ok(ApplyReport {
         config_path: path.display().to_string(),
         on_start: plan.on_start,
         on_destroy: plan.on_destroy.unwrap_or_default(),
+        backup_path,
     })
 }
 
@@ -506,7 +855,7 @@ pub fn disable(engine: &mut Engine, session_running: bool) -> Result<DisableRepo
     let path = config_path(&paths);
     let mut profile = engine.profile().clone();
     let before = profile.on_start.len() + profile.on_destroy.len();
-    remove_managed_commands(&mut profile, &paths.profile);
+    remove_managed_commands(&mut profile);
     let removed = before != profile.on_start.len() + profile.on_destroy.len();
     if removed {
         config::save_profile(&paths, &profile)?;
@@ -530,16 +879,131 @@ pub fn disable(engine: &mut Engine, session_running: bool) -> Result<DisableRepo
             });
         }
     };
+    let stopped = stop(&paths).unwrap_or(false);
+    let mut settings = read_settings(&paths).unwrap_or_default();
+    settings.enabled = false;
+    let _ = write_settings(&paths, &settings);
 
     Ok(DisableReport {
         removed,
         config_removed,
+        stopped,
+    })
+}
+
+/// Pauses Kanata without deleting the shared config: removes the managed
+/// start/stop pair from the current profile and stops the tracked process.
+pub fn set_enabled(
+    engine: &mut Engine,
+    session_running: bool,
+    enabled: bool,
+) -> Result<EnabledReport> {
+    let paths = engine.paths.clone();
+    let mut settings = read_settings(&paths).unwrap_or_default();
+    if enabled {
+        settings.enabled = true;
+        write_settings(&paths, &settings)?;
+        return Ok(EnabledReport {
+            enabled: true,
+            removed: false,
+            stopped: false,
+        });
+    }
+    session::ensure_idle(session_running, "change the Kanata setting")?;
+    let mut profile = engine.profile().clone();
+    let before = profile.on_start.len() + profile.on_destroy.len();
+    remove_managed_commands(&mut profile);
+    let removed = before != profile.on_start.len() + profile.on_destroy.len();
+    if removed {
+        config::save_profile(&paths, &profile)?;
+        engine.set_profile(profile);
+    }
+    let stopped = stop(&paths).unwrap_or(false);
+    settings.enabled = false;
+    write_settings(&paths, &settings)?;
+    Ok(EnabledReport {
+        enabled: false,
+        removed,
+        stopped,
+    })
+}
+
+pub fn set_executable(paths: &Paths, value: &str) -> Result<ExecutableReport> {
+    let mut settings = read_settings(paths).unwrap_or_default();
+    let trimmed = value.trim();
+    settings.executable = if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    };
+    write_settings(paths, &settings)?;
+    let (executable, source) = detect_executable(paths);
+    let version = executable.as_deref().and_then(version_of);
+    Ok(ExecutableReport {
+        executable: executable.map(|path| path.display().to_string()),
+        source,
+        version,
+    })
+}
+
+/// Stops the process tracked by the managed PID file, if any. This is the
+/// emergency "Stop Kanata now" action; it does not change the profile.
+pub fn stop(paths: &Paths) -> Result<bool> {
+    let pid_file = paths.state_dir.join(format!("{PID_NAME}.pid"));
+    let Ok(text) = fs::read_to_string(&pid_file) else {
+        return Ok(false);
+    };
+    let _ = fs::remove_file(&pid_file);
+    let Ok(pid) = text.trim().parse::<i32>() else {
+        return Ok(false);
+    };
+    if pid <= 1 {
+        return Ok(false);
+    }
+    let rc = unsafe { libc::kill(pid, libc::SIGTERM) };
+    Ok(rc == 0)
+}
+
+pub fn import(paths: &Paths, target: &str) -> Result<ImportReport> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err(Error::Config(
+            "enter the path of the Kanata config to import".to_string(),
+        ));
+    }
+    let path = paths::expand_tilde(target, &paths.env);
+    let config = fs::read_to_string(&path).map_err(|source| Error::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let visual = is_visual_equivalent(&config);
+    let setup = visual.then(|| parse_setup(&config)).flatten();
+    let mut warnings = Vec::new();
+    if !config.contains(MANAGED_MARKER) {
+        warnings.push(
+            "This file is not managed by hyprmcsr yet; applying will add the managed marker."
+                .to_string(),
+        );
+    }
+    if !visual {
+        warnings.push(
+            "This config uses constructs the visual editor does not model, so it opens in the \
+             raw view and is applied unchanged (apart from the marker)."
+                .to_string(),
+        );
+    }
+    Ok(ImportReport {
+        path: path.display().to_string(),
+        config,
+        setup,
+        raw: !visual,
+        warnings,
     })
 }
 
 pub fn export(paths: &Paths, setup: &Setup, target: &str) -> Result<ExportReport> {
     let config = render(setup)?;
-    let check = check_config(&config);
+    let check = check_config(paths, &config);
     if check.available && !check.valid {
         return Err(Error::Config(check.output));
     }
@@ -595,6 +1059,7 @@ mod tests {
         Setup {
             toggle_key: DEFAULT_TOGGLE_KEY.to_string(),
             remaps: remaps(),
+            raw: None,
         }
     }
 
@@ -615,9 +1080,22 @@ mod tests {
                 source: ";".to_string(),
                 target: "'".to_string(),
             }],
+            raw: None,
         };
         let config = render(&punctuation).expect("render punctuation keys");
         assert_eq!(parse_setup(&config), Some(punctuation));
+    }
+
+    #[test]
+    fn raw_setup_is_preserved_and_marked() {
+        let raw = "(defcfg\n  process-unmapped-keys yes\n)\n(defsrc a)\n(deflayer base a)\n";
+        let setup = Setup {
+            raw: Some(raw.to_string()),
+            ..Setup::default()
+        };
+        let config = render(&setup).expect("render raw");
+        assert!(config.starts_with(MANAGED_MARKER));
+        assert!(config.contains("(deflayer base a)"));
     }
 
     #[test]
@@ -625,6 +1103,7 @@ mod tests {
         let with = |remaps: Vec<Remap>| Setup {
             toggle_key: "f8".to_string(),
             remaps,
+            raw: None,
         };
         assert!(validate_setup(&with(Vec::new())).is_err());
         assert!(
@@ -672,6 +1151,7 @@ mod tests {
             validate_setup(&Setup {
                 toggle_key: String::new(),
                 remaps: remaps(),
+                raw: None,
             })
             .is_err()
         );
@@ -696,7 +1176,7 @@ mod tests {
             ],
             ..Profile::default()
         };
-        remove_managed_commands(&mut profile, "default");
+        remove_managed_commands(&mut profile);
         assert_eq!(profile.on_start.len(), 1);
         assert_eq!(profile.on_start[0].exec(), "obs");
         assert_eq!(profile.on_destroy.len(), 1);
@@ -704,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_uses_the_per_profile_config_and_pid() {
+    fn plan_uses_the_shared_config_and_pid() {
         let dir = tempfile::tempdir().unwrap();
         let env = paths::Env {
             config_home: Some(dir.path().join("cfg")),
@@ -716,9 +1196,9 @@ mod tests {
             profile: Some("ranked".to_string()),
         };
         fs::create_dir_all(dir.path().join("run")).unwrap();
-        let paths = Paths::discover(Some("ranked"), env).unwrap();
-        let plan = plan(&paths).expect("plan");
-        assert!(plan.on_start.contains("$CONFIG_ROOT/kanata/ranked.kbd"));
+        let _ = Paths::discover(Some("ranked"), env).unwrap();
+        let plan = plan(None).expect("plan");
+        assert!(plan.on_start.contains("$CONFIG_ROOT/kanata/hyprmcsr.kbd"));
         assert!(plan.on_start.contains("$STATE_DIR/hyprmcsr-kanata.pid"));
         assert!(
             plan.on_destroy
@@ -727,6 +1207,7 @@ mod tests {
                 .contains("$STATE_DIR/hyprmcsr-kanata.pid")
         );
     }
+
     fn test_engine(dir: &std::path::Path) -> Engine {
         let env = paths::Env {
             config_home: Some(dir.join("cfg")),
@@ -769,11 +1250,11 @@ mod tests {
     }
 
     #[test]
-    fn disable_removes_only_managed_entries_and_file() {
+    fn disable_removes_only_managed_entries_and_shared_file() {
         let dir = tempfile::tempdir().unwrap();
         let mut engine = test_engine(dir.path());
         let paths = engine.paths.clone();
-        let plan = plan(&paths).unwrap();
+        let plan = plan(None).unwrap();
         let profile = Profile {
             on_start: vec![
                 Command::Simple(plan.on_start),
@@ -806,5 +1287,50 @@ mod tests {
         assert!(!report.removed);
         assert!(!report.config_removed);
         assert_eq!(fs::read_to_string(&path).unwrap(), "user config\n");
+    }
+
+    #[test]
+    fn migration_reads_the_legacy_config_without_deleting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_engine(dir.path()).paths;
+        let legacy = legacy_config_path(&paths);
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, render(&setup()).unwrap()).unwrap();
+
+        let report = status(&paths, &Profile::default());
+        assert_eq!(report.setup, setup());
+        assert_eq!(
+            report.legacy_config.as_deref(),
+            Some(legacy.to_str().unwrap())
+        );
+        assert!(legacy.exists());
+
+        let imported = import(&paths, legacy.to_str().unwrap()).unwrap();
+        assert!(!imported.raw);
+        assert_eq!(imported.setup, Some(setup()));
+    }
+
+    #[test]
+    fn import_falls_back_to_raw_for_unknown_constructs() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_engine(dir.path()).paths;
+        let file = dir.path().join("custom.kbd");
+        fs::write(
+            &file,
+            "(defcfg\n process-unmapped-keys yes\n)\n(defsrc a)\n(deflayer base a)\n(defalias extra (macro a))\n",
+        )
+        .unwrap();
+        let imported = import(&paths, file.to_str().unwrap()).unwrap();
+        assert!(imported.raw);
+        assert!(imported.setup.is_none());
+        assert!(imported.config.contains("(defalias extra"));
+    }
+
+    #[test]
+    fn validation_key_tokens_are_shared_with_the_gui() {
+        assert!(validate_key("S-1").is_ok());
+        assert!(validate_key("ret").is_ok());
+        assert!(validate_key("ret ) (").is_err());
+        assert!(validate_key("").is_err());
     }
 }

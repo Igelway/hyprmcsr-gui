@@ -514,6 +514,9 @@ impl Settings {
 
         match message {
             Message::SwitchTab(tab) => {
+                if self.tab == SettingsTab::Input && tab != SettingsTab::Input {
+                    self.input_tab.cancel_capture();
+                }
                 self.tab = tab;
                 match tab {
                     SettingsTab::Monitors => monitors_tab::load_task(&shared.profile),

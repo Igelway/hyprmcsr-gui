@@ -873,7 +873,10 @@ fn dispatch(
                 engine.profile(),
             ))?)
         }
-        Request::KanataValidate { setup } => Ok(serde_json::to_value(kanata::check(&setup))?),
+        Request::KanataValidate { setup } => {
+            let engine = lock(&shared.engine);
+            Ok(serde_json::to_value(kanata::check(&engine.paths, &setup))?)
+        }
         Request::KanataApply { setup } => {
             let mut engine = lock(&shared.engine);
             let report = kanata::apply(&mut engine, session_running, &setup)?;
@@ -887,6 +890,26 @@ fn dispatch(
         Request::KanataExport { path, setup } => {
             let engine = lock(&shared.engine);
             let report = kanata::export(&engine.paths, &setup, &path)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::KanataSetEnabled { enabled } => {
+            let mut engine = lock(&shared.engine);
+            let report = kanata::set_enabled(&mut engine, session_running, enabled)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::KanataSetExecutable { path } => {
+            let engine = lock(&shared.engine);
+            let report = kanata::set_executable(&engine.paths, &path)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::KanataStop {} => {
+            let engine = lock(&shared.engine);
+            let stopped = kanata::stop(&engine.paths)?;
+            Ok(serde_json::to_value(stopped)?)
+        }
+        Request::KanataImport { path } => {
+            let engine = lock(&shared.engine);
+            let report = kanata::import(&engine.paths, &path)?;
             Ok(serde_json::to_value(report)?)
         }
         Request::RepositoriesAdd { name, repository } => Ok(serde_json::to_value(

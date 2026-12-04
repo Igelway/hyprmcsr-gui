@@ -1,4 +1,7 @@
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::keyboard::{self, key};
+use iced::widget::{
+    button, column, container, row, scrollable, space, text, text_editor, text_input, toggler,
+};
 use iced::{Alignment, Element, Fill, Font, Length, Task};
 
 use crate::app::{self, Shared};
@@ -8,8 +11,8 @@ use crate::style;
 use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
 use hyprmcsr_core::kanata::{self, DEFAULT_TOGGLE_KEY, Remap, Setup};
 use hyprmcsr_core::protocol::{
-    KanataApplyReport, KanataCheckReport, KanataDisableReport, KanataExportReport,
-    KanataStatusReport, Request,
+    KanataApplyReport, KanataCheckReport, KanataDisableReport, KanataEnabledReport,
+    KanataExecutableReport, KanataExportReport, KanataImportReport, KanataStatusReport, Request,
 };
 
 const KANATA_DOCS: &str =
@@ -23,6 +26,91 @@ pub struct RemapRow {
     pub target: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LegendLayout {
+    #[default]
+    Qwerty,
+    Qwertz,
+    Azerty,
+}
+
+impl LegendLayout {
+    fn label(self) -> &'static str {
+        match self {
+            LegendLayout::Qwerty => "QWERTY",
+            LegendLayout::Qwertz => "QWERTZ",
+            LegendLayout::Azerty => "AZERTY",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoardSize {
+    #[default]
+    Compact,
+    Full,
+}
+
+impl BoardSize {
+    fn label(self) -> &'static str {
+        match self {
+            BoardSize::Compact => "MCSR-relevant keys",
+            BoardSize::Full => "Full keyboard",
+        }
+    }
+}
+
+struct Preset {
+    title: &'static str,
+    summary: &'static str,
+    rows: &'static [(&'static str, &'static str)],
+}
+
+const PRESETS: &[Preset] = &[
+    Preset {
+        title: "MCSR essentials",
+        summary: "Caps Lock to Enter, Meta to 0, F10 to F4 and the common letter/arrow function keys.",
+        rows: &[
+            ("caps", "ret"),
+            ("lmet", "0"),
+            ("v", "f3"),
+            ("f10", "f4"),
+            ("t", "f16"),
+            ("a", "f15"),
+            ("g", "f18"),
+            ("h", "f17"),
+            ("up", "f19"),
+            ("left", "f14"),
+            ("down", "f23"),
+        ],
+    },
+    Preset {
+        title: "Caps Lock to Enter",
+        summary: "A single low-risk remap that is easy to undo.",
+        rows: &[("caps", "ret")],
+    },
+    Preset {
+        title: "Arrow keys to function keys",
+        summary: "Move the arrow keys out of the way of inventory and crafting screens.",
+        rows: &[
+            ("up", "f19"),
+            ("down", "f23"),
+            ("left", "f14"),
+            ("rght", "f4"),
+        ],
+    },
+];
+
+#[derive(Debug, Clone)]
+pub struct Editor {
+    index: Option<usize>,
+    source: String,
+    target: String,
+    recording: bool,
+    advanced: bool,
+    message: Option<String>,
+}
+
 pub struct Tab {
     pub status: Option<KanataStatusReport>,
     pub toggle_key: String,
@@ -32,6 +120,17 @@ pub struct Tab {
     pub export_status: Option<String>,
     pub message: Option<String>,
     pub confirm_disable: bool,
+    pub editor: Option<Editor>,
+    pub legend: LegendLayout,
+    pub board: BoardSize,
+    pub raw_mode: bool,
+    pub raw: text_editor::Content,
+    pub import_path: String,
+    pub import_status: Option<String>,
+    pub custom_executable: String,
+    pub show_setup: bool,
+    pub show_permissions: bool,
+    pub dirty: bool,
     initialized: bool,
 }
 
@@ -46,40 +145,31 @@ impl Default for Tab {
             export_status: None,
             message: None,
             confirm_disable: false,
+            editor: None,
+            legend: LegendLayout::Qwerty,
+            board: BoardSize::Compact,
+            raw_mode: false,
+            raw: text_editor::Content::new(),
+            import_path: String::new(),
+            import_status: None,
+            custom_executable: String::new(),
+            show_setup: false,
+            show_permissions: false,
+            dirty: false,
             initialized: false,
         }
     }
 }
 
 fn starter_rows() -> Vec<RemapRow> {
-    rows([
-        ("Caps Lock sends Enter", "caps", "ret"),
-        ("Left Meta sends 0", "lmet", "0"),
-        ("F10 sends F4", "f10", "f4"),
-    ])
+    rows(&[("caps", "ret"), ("lmet", "0"), ("f10", "f4")])
 }
 
-fn guide_rows() -> Vec<RemapRow> {
-    rows([
-        ("Caps Lock sends Enter", "caps", "ret"),
-        ("Left Meta sends 0", "lmet", "0"),
-        ("V sends F3", "v", "f3"),
-        ("F10 sends F4", "f10", "f4"),
-        ("T sends F16", "t", "f16"),
-        ("A sends F15", "a", "f15"),
-        ("G sends F18", "g", "f18"),
-        ("H sends F17", "h", "f17"),
-        ("Arrow Up sends F19", "up", "f19"),
-        ("Arrow Left sends F14", "left", "f14"),
-        ("Arrow Down sends F23", "down", "f23"),
-    ])
-}
-
-fn rows<const N: usize>(entries: [(&str, &str, &str); N]) -> Vec<RemapRow> {
+fn rows(entries: &[(&str, &str)]) -> Vec<RemapRow> {
     entries
-        .into_iter()
-        .map(|(label, source, target)| RemapRow {
-            label: label.to_string(),
+        .iter()
+        .map(|(source, target)| RemapRow {
+            label: human_label(source),
             source: source.to_string(),
             target: target.to_string(),
         })
@@ -88,49 +178,73 @@ fn rows<const N: usize>(entries: [(&str, &str, &str); N]) -> Vec<RemapRow> {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    SetEnabled(bool),
     ToggleKey(String),
-    PhysicalKey(usize, String),
-    TargetKey(usize, String),
-    AddRemap,
-    RemoveRemap(usize),
-    ResetStarter,
-    LoadGuideExample,
+    ApplyPreset(usize),
     ClearRemaps,
+    OpenNewRemap,
+    EditRemap(usize),
+    RemoveRemap(usize),
+    KeyClicked(String),
+    EditorSource(String),
+    EditorTarget(String),
+    StartCapture,
+    CancelCapture,
+    KeyEvent(keyboard::Event),
+    ToggleAdvancedEditor,
+    SaveEditor,
+    CancelEditor,
+    Legend(LegendLayout),
+    Board(BoardSize),
+    ShowSetup(bool),
+    ShowPermissions(bool),
+    SetRawMode(bool),
+    UseVisualEditor,
+    RawAction(text_editor::Action),
+    ImportPath(String),
+    Import,
+    CustomExecutable(String),
+    SaveExecutable,
+    Recheck,
     Validate,
     Apply,
     RequestDisable,
     CancelDisable,
     ConfirmDisable,
+    StopNow,
     ExportPath(String),
     Export,
     OpenDocs(String),
     StatusLoaded {
         profile: String,
-        result: Result<KanataStatusReport, CallError>,
+        result: Box<Result<KanataStatusReport, CallError>>,
     },
     CheckLoaded(Result<KanataCheckReport, CallError>),
     Applied(Result<KanataApplyReport, CallError>),
     Disabled(Result<KanataDisableReport, CallError>),
+    Paused(Result<KanataEnabledReport, CallError>),
+    Stopped(Result<bool, CallError>),
     Exported(Result<KanataExportReport, CallError>),
+    Imported(Result<KanataImportReport, CallError>),
+    ExecutableSaved(Result<KanataExecutableReport, CallError>),
 }
 
 impl Message {
     pub fn requires_unlocked(&self) -> bool {
         matches!(
             self,
-            Message::ToggleKey(_)
-                | Message::PhysicalKey(..)
-                | Message::TargetKey(..)
-                | Message::AddRemap
-                | Message::RemoveRemap(_)
-                | Message::ResetStarter
-                | Message::LoadGuideExample
+            Message::SetEnabled(_)
+                | Message::ToggleKey(_)
+                | Message::ApplyPreset(_)
                 | Message::ClearRemaps
+                | Message::OpenNewRemap
+                | Message::RemoveRemap(_)
+                | Message::SaveEditor
+                | Message::Import
+                | Message::SaveExecutable
                 | Message::Validate
                 | Message::Apply
-                | Message::RequestDisable
                 | Message::ConfirmDisable
-                | Message::ExportPath(_)
                 | Message::Export
         )
     }
@@ -144,7 +258,7 @@ pub fn load_task(profile: &str) -> Task<app::Message> {
         move |result| {
             settings_message(Message::StatusLoaded {
                 profile: requested.clone(),
-                result,
+                result: Box::new(result),
             })
         },
     )
@@ -159,7 +273,15 @@ impl Tab {
         *self = Self::default();
     }
 
-    fn setup(&self) -> Setup {
+    /// Leaving the tab stops a pending capture so keys typed elsewhere are not
+    /// written into a hidden editor.
+    pub fn cancel_capture(&mut self) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.recording = false;
+        }
+    }
+
+    fn visual_setup(&self) -> Setup {
         Setup {
             toggle_key: self.toggle_key.trim().to_string(),
             remaps: self
@@ -170,6 +292,18 @@ impl Tab {
                     target: row.target.trim().to_string(),
                 })
                 .collect(),
+            raw: None,
+        }
+    }
+
+    fn setup(&self) -> Setup {
+        if self.raw_mode {
+            Setup {
+                raw: Some(self.raw.text()),
+                ..Setup::default()
+            }
+        } else {
+            self.visual_setup()
         }
     }
 
@@ -178,6 +312,87 @@ impl Tab {
         self.export_status = None;
         self.message = None;
         self.confirm_disable = false;
+        self.dirty = true;
+    }
+
+    fn open_editor(&mut self, index: Option<usize>, source: String, recording: bool) {
+        self.editor = Some(Editor {
+            index,
+            source,
+            target: index
+                .and_then(|index| self.remaps.get(index))
+                .map(|row| row.target.clone())
+                .unwrap_or_default(),
+            recording,
+            advanced: false,
+            message: None,
+        });
+    }
+
+    fn target_is_known(value: &str) -> bool {
+        catalog()
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(value.trim()))
+    }
+
+    fn editor_errors(&self, editor: &Editor) -> (Option<String>, Option<String>) {
+        let source = editor.source.trim();
+        let target = editor.target.trim();
+        let source_error = if source.is_empty() {
+            Some("Press a key or choose one on the keyboard.".to_string())
+        } else if let Err(err) = kanata::validate_key(source) {
+            Some(err.to_string())
+        } else if source.eq_ignore_ascii_case(self.toggle_key.trim()) {
+            Some("This key is already the layer toggle key; choose another trigger.".to_string())
+        } else if self.remaps.iter().enumerate().any(|(index, row)| {
+            Some(index) != editor.index && row.source.eq_ignore_ascii_case(source)
+        }) {
+            Some("Another remap already uses this trigger key.".to_string())
+        } else {
+            None
+        };
+        let target_error = if target.is_empty() {
+            Some("Choose or type the key Kanata should send.".to_string())
+        } else if let Err(err) = kanata::validate_key(target) {
+            Some(err.to_string())
+        } else if !editor.advanced && !Self::target_is_known(target) {
+            Some(
+                "Not a common key. Switch on Advanced to use a raw Kanata name or action."
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+        (source_error, target_error)
+    }
+
+    fn save_editor(&mut self) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let (source_error, target_error) = self.editor_errors(&editor);
+        if let Some(error) = source_error.or(target_error) {
+            if let Some(current) = self.editor.as_mut() {
+                current.message = Some(error);
+            }
+            return;
+        }
+        let source = editor.source.trim().to_string();
+        let target = editor.target.trim().to_string();
+        match editor.index {
+            Some(index) if index < self.remaps.len() => {
+                self.remaps[index].source = source.clone();
+                self.remaps[index].target = target;
+                self.remaps[index].label = human_label(&source);
+            }
+            _ => self.remaps.push(RemapRow {
+                label: human_label(&source),
+                source,
+                target,
+            }),
+        }
+        self.editor = None;
+        self.edited();
     }
 
     pub fn update(
@@ -187,32 +402,46 @@ impl Tab {
         shared: &mut Shared,
     ) -> Task<app::Message> {
         match message {
+            Message::SetEnabled(enabled) => {
+                shared.busy = true;
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::KanataSetEnabled { enabled },
+                    |result| settings_message(Message::Paused(result)),
+                )
+            }
             Message::ToggleKey(value) => {
                 self.toggle_key = value;
                 self.edited();
                 Task::none()
             }
-            Message::PhysicalKey(index, value) => {
-                if let Some(row) = self.remaps.get_mut(index) {
-                    row.source = value;
-                    self.edited();
+            Message::ApplyPreset(index) => {
+                if let Some(preset) = PRESETS.get(index) {
+                    self.remaps = rows(preset.rows);
+                    self.dirty = true;
+                    self.check = None;
+                    self.message = Some(format!(
+                        "Loaded the \"{}\" preset. Apply is still required.",
+                        preset.title
+                    ));
+                    self.confirm_disable = false;
                 }
                 Task::none()
             }
-            Message::TargetKey(index, value) => {
-                if let Some(row) = self.remaps.get_mut(index) {
-                    row.target = value;
-                    self.edited();
-                }
-                Task::none()
-            }
-            Message::AddRemap => {
-                self.remaps.push(RemapRow {
-                    label: "Custom remap".to_string(),
-                    source: String::new(),
-                    target: String::new(),
-                });
+            Message::ClearRemaps => {
+                self.remaps.clear();
                 self.edited();
+                Task::none()
+            }
+            Message::OpenNewRemap => {
+                self.open_editor(None, String::new(), true);
+                Task::none()
+            }
+            Message::EditRemap(index) => {
+                if let Some(row) = self.remaps.get(index) {
+                    let source = row.source.clone();
+                    self.open_editor(Some(index), source, false);
+                }
                 Task::none()
             }
             Message::RemoveRemap(index) => {
@@ -222,21 +451,165 @@ impl Tab {
                 }
                 Task::none()
             }
-            Message::ResetStarter => {
-                self.remaps = starter_rows();
-                self.edited();
+            Message::KeyClicked(code) => {
+                if code.is_empty() {
+                    return Task::none();
+                }
+                if let Some(index) = self
+                    .remaps
+                    .iter()
+                    .position(|row| row.source.eq_ignore_ascii_case(&code))
+                {
+                    self.open_editor(Some(index), code, false);
+                } else {
+                    self.open_editor(None, code, false);
+                }
                 Task::none()
             }
-            Message::LoadGuideExample => {
-                self.remaps = guide_rows();
-                self.edited();
+            Message::EditorSource(value) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.source = value;
+                    editor.message = None;
+                }
                 Task::none()
             }
-            Message::ClearRemaps => {
-                self.remaps.clear();
-                self.edited();
+            Message::EditorTarget(value) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.target = value;
+                    editor.message = None;
+                }
                 Task::none()
             }
+            Message::StartCapture => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.recording = true;
+                    editor.message = None;
+                }
+                Task::none()
+            }
+            Message::CancelCapture => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.recording = false;
+                }
+                Task::none()
+            }
+            Message::KeyEvent(event) => {
+                let Some(editor) = self.editor.as_mut() else {
+                    return Task::none();
+                };
+                if !editor.recording {
+                    return Task::none();
+                }
+                let keyboard::Event::KeyPressed {
+                    key,
+                    physical_key,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    return Task::none();
+                };
+                if repeat {
+                    return Task::none();
+                }
+                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+                    editor.recording = false;
+                    return Task::none();
+                }
+                if let Some(code) = captured_key(&key, physical_key) {
+                    editor.source = code.to_string();
+                    editor.target.clear();
+                    editor.recording = false;
+                    editor.message = None;
+                }
+                Task::none()
+            }
+            Message::ToggleAdvancedEditor => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.advanced = !editor.advanced;
+                    editor.message = None;
+                }
+                Task::none()
+            }
+            Message::SaveEditor => {
+                self.save_editor();
+                Task::none()
+            }
+            Message::CancelEditor => {
+                self.editor = None;
+                Task::none()
+            }
+            Message::Legend(layout) => {
+                self.legend = layout;
+                Task::none()
+            }
+            Message::Board(board) => {
+                self.board = board;
+                Task::none()
+            }
+            Message::ShowSetup(value) => {
+                self.show_setup = value;
+                Task::none()
+            }
+            Message::ShowPermissions(value) => {
+                self.show_permissions = value;
+                Task::none()
+            }
+            Message::SetRawMode(enabled) => {
+                if enabled {
+                    if self.raw.text().trim().is_empty() {
+                        let preview = kanata::render(&self.visual_setup()).unwrap_or_default();
+                        self.raw = text_editor::Content::with_text(&preview);
+                    }
+                    self.raw_mode = true;
+                } else {
+                    self.use_visual();
+                }
+                Task::none()
+            }
+            Message::UseVisualEditor => {
+                self.use_visual();
+                Task::none()
+            }
+            Message::RawAction(action) => {
+                self.raw.perform(action);
+                self.check = None;
+                self.message = None;
+                self.export_status = None;
+                self.dirty = true;
+                Task::none()
+            }
+            Message::ImportPath(value) => {
+                self.import_path = value;
+                self.import_status = None;
+                Task::none()
+            }
+            Message::Import => {
+                self.message = None;
+                self.import_status = None;
+                shared.busy = true;
+                let path = self.import_path.clone();
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::KanataImport { path },
+                    |result| settings_message(Message::Imported(result)),
+                )
+            }
+            Message::CustomExecutable(value) => {
+                self.custom_executable = value;
+                Task::none()
+            }
+            Message::SaveExecutable => {
+                let path = self.custom_executable.clone();
+                self.message = None;
+                shared.busy = true;
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::KanataSetExecutable { path },
+                    |result| settings_message(Message::ExecutableSaved(result)),
+                )
+            }
+            Message::Recheck => load_task(&shared.profile),
             Message::Validate => {
                 let setup = self.setup();
                 if let Err(err) = kanata::validate_setup(&setup) {
@@ -253,6 +626,10 @@ impl Tab {
                 )
             }
             Message::Apply => {
+                if !self.status.as_ref().is_some_and(|status| status.enabled) {
+                    self.message = Some("Turn on \"Use Kanata\" before applying.".to_string());
+                    return Task::none();
+                }
                 let setup = self.setup();
                 if let Err(err) = kanata::validate_setup(&setup) {
                     self.check = None;
@@ -285,6 +662,14 @@ impl Tab {
                     |result| settings_message(Message::Disabled(result)),
                 )
             }
+            Message::StopNow => {
+                shared.busy = true;
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::KanataStop {},
+                    |result| settings_message(Message::Stopped(result)),
+                )
+            }
             Message::ExportPath(value) => {
                 self.export_path = value;
                 self.export_status = None;
@@ -293,7 +678,7 @@ impl Tab {
             Message::Export => {
                 let setup = self.setup();
                 let path = if self.export_path.trim().is_empty() {
-                    format!("~/hyprmcsr-{}.kbd", shared.profile)
+                    "~/hyprmcsr-kanata.kbd".to_string()
                 } else {
                     self.export_path.trim().to_string()
                 };
@@ -316,7 +701,7 @@ impl Tab {
                 if profile != shared.profile {
                     return Task::none();
                 }
-                match result {
+                match *result {
                     Ok(status) => {
                         shared.resolve(crate::notice::Origin::Settings, "input.status");
                         if !self.initialized {
@@ -328,28 +713,28 @@ impl Tab {
                                     .setup
                                     .remaps
                                     .iter()
-                                    .enumerate()
-                                    .map(|(index, remap)| RemapRow {
-                                        label: format!("Remap {}", index + 1),
+                                    .map(|remap| RemapRow {
+                                        label: human_label(&remap.source),
                                         source: remap.source.clone(),
                                         target: remap.target.clone(),
                                     })
                                     .collect();
                             }
+                            self.custom_executable =
+                                status.custom_executable.clone().unwrap_or_default();
                             self.initialized = true;
+                            self.dirty = false;
                         }
                         self.status = Some(status);
+                        Task::none()
                     }
-                    Err(err) => {
-                        return shared.fail_settings_with(
-                            SettingsTab::Input,
-                            "input.status",
-                            "Could not read the Kanata setup.",
-                            Some(err.details()),
-                        );
-                    }
+                    Err(err) => shared.fail_settings_with(
+                        SettingsTab::Input,
+                        "input.status",
+                        "Could not read the Kanata setup.",
+                        Some(err.details()),
+                    ),
                 }
-                Task::none()
             }
             Message::CheckLoaded(result) => {
                 shared.busy = false;
@@ -376,16 +761,24 @@ impl Tab {
                 match result {
                     Ok(report) => {
                         shared.resolve(crate::notice::Origin::Settings, "input.apply");
+                        let detail = match &report.backup_path {
+                            Some(backup) => format!(
+                                "Kanata setup applied: {}. Previous config backed up to {backup}.",
+                                report.config_path
+                            ),
+                            None => format!("Kanata setup applied: {}", report.config_path),
+                        };
                         shared.notify(
                             crate::notice::Level::Success,
                             crate::notice::Origin::Settings,
                             crate::notice::Place::SettingsTab(SettingsTab::Input),
                             "input.apply",
-                            format!("Kanata setup applied: {}", report.config_path),
+                            detail,
                             None,
                         );
                         self.message = None;
                         self.check = None;
+                        self.dirty = false;
                         Task::batch([
                             crate::settings::config_task(&shared.profile),
                             load_task(&shared.profile),
@@ -409,10 +802,10 @@ impl Tab {
                         shared.resolve(crate::notice::Origin::Settings, "input.disable");
                         let detail = match (report.removed, report.config_removed) {
                             (true, true) => {
-                                "Removed the start/stop commands and the generated config."
+                                "Removed the start/stop commands and the shared config."
                             }
                             (true, false) => "Removed the start/stop commands.",
-                            (false, true) => "Removed the generated config.",
+                            (false, true) => "Removed the shared config.",
                             (false, false) => "Nothing was managed by hyprmcsr.",
                         };
                         shared.notify(
@@ -426,6 +819,8 @@ impl Tab {
                         self.message = None;
                         self.check = None;
                         self.initialized = false;
+                        self.raw_mode = false;
+                        self.dirty = false;
                         Task::batch([
                             crate::settings::config_task(&shared.profile),
                             load_task(&shared.profile),
@@ -440,6 +835,69 @@ impl Tab {
                             Some(err.details()),
                         )
                     }
+                }
+            }
+            Message::Paused(result) => {
+                shared.busy = false;
+                match result {
+                    Ok(report) => {
+                        shared.resolve(crate::notice::Origin::Settings, "input.enabled");
+                        let detail = if report.enabled {
+                            "Kanata is enabled. Apply the setup to start it with the session."
+                                .to_string()
+                        } else {
+                            "Kanata paused; the shared config was kept. Apply again to re-enable."
+                                .to_string()
+                        };
+                        shared.notify(
+                            crate::notice::Level::Success,
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            "input.enabled",
+                            detail,
+                            None,
+                        );
+                        Task::batch([
+                            crate::settings::config_task(&shared.profile),
+                            load_task(&shared.profile),
+                        ])
+                    }
+                    Err(err) => {
+                        self.message = Some(err.summary());
+                        shared.fail_settings_with(
+                            SettingsTab::Input,
+                            "input.enabled",
+                            "Could not change the Kanata setting.",
+                            Some(err.details()),
+                        )
+                    }
+                }
+            }
+            Message::Stopped(result) => {
+                shared.busy = false;
+                match result {
+                    Ok(stopped) => {
+                        shared.resolve(crate::notice::Origin::Settings, "input.stop");
+                        shared.notify(
+                            crate::notice::Level::Success,
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            "input.stop",
+                            if stopped {
+                                "Stopped the Kanata process tracked by hyprmcsr."
+                            } else {
+                                "No running Kanata process was tracked."
+                            },
+                            None,
+                        );
+                        load_task(&shared.profile)
+                    }
+                    Err(err) => shared.fail_settings_with(
+                        SettingsTab::Input,
+                        "input.stop",
+                        "Could not stop Kanata.",
+                        Some(err.details()),
+                    ),
                 }
             }
             Message::Exported(result) => {
@@ -472,173 +930,364 @@ impl Tab {
                 }
                 Task::none()
             }
+            Message::Imported(result) => {
+                shared.busy = false;
+                match result {
+                    Ok(report) => {
+                        shared.resolve(crate::notice::Origin::Settings, "input.import");
+                        let warnings = report.warnings.join(" ");
+                        self.import_status = Some(format!(
+                            "Imported {}{}",
+                            report.path,
+                            if warnings.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — {warnings}")
+                            }
+                        ));
+                        match report.setup {
+                            Some(setup) => {
+                                self.toggle_key = setup.toggle_key;
+                                self.remaps = setup
+                                    .remaps
+                                    .iter()
+                                    .map(|remap| RemapRow {
+                                        label: human_label(&remap.source),
+                                        source: remap.source.clone(),
+                                        target: remap.target.clone(),
+                                    })
+                                    .collect();
+                                self.raw_mode = false;
+                            }
+                            None => {
+                                self.raw = text_editor::Content::with_text(&report.config);
+                                self.raw_mode = true;
+                            }
+                        }
+                        self.dirty = true;
+                        self.check = None;
+                        self.message = Some(
+                            "Imported config loaded. Validate and Apply to write it; nothing has been saved yet."
+                                .to_string(),
+                        );
+                    }
+                    Err(err) => {
+                        self.import_status = None;
+                        self.message = Some(err.summary());
+                        return shared.fail_settings_with(
+                            SettingsTab::Input,
+                            "input.import",
+                            "Could not import the Kanata config.",
+                            Some(err.details()),
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::ExecutableSaved(result) => {
+                shared.busy = false;
+                match result {
+                    Ok(report) => {
+                        shared.resolve(crate::notice::Origin::Settings, "input.executable");
+                        self.custom_executable = match &report.source[..] {
+                            "custom path" => self.custom_executable.trim().to_string(),
+                            _ => self.custom_executable.clone(),
+                        };
+                        shared.notify(
+                            crate::notice::Level::Success,
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            "input.executable",
+                            format!(
+                                "Kanata executable: {} ({})",
+                                report.executable.as_deref().unwrap_or("not found"),
+                                report.source
+                            ),
+                            None,
+                        );
+                        load_task(&shared.profile)
+                    }
+                    Err(err) => shared.fail_settings_with(
+                        SettingsTab::Input,
+                        "input.executable",
+                        "Could not save the Kanata executable path.",
+                        Some(err.details()),
+                    ),
+                }
+            }
         }
+    }
+
+    fn use_visual(&mut self) {
+        let Some(setup) = kanata::parse_setup(&self.raw.text()) else {
+            self.message = Some(
+                "This raw config cannot be mapped back to the visual editor; it stays in the raw view."
+                    .to_string(),
+            );
+            return;
+        };
+        self.toggle_key = setup.toggle_key;
+        self.remaps = setup
+            .remaps
+            .iter()
+            .map(|remap| RemapRow {
+                label: human_label(&remap.source),
+                source: remap.source.clone(),
+                target: remap.target.clone(),
+            })
+            .collect();
+        self.raw_mode = false;
+        self.dirty = true;
+        self.message = Some(
+            "Loaded the raw config into the visual editor. Unsupported constructs would be dropped, so switch back to raw if you need them."
+                .to_string(),
+        );
     }
 
     pub fn view(&self, _data: &Data, shared: &Shared) -> Element<'_, Message> {
         let status = self.status.as_ref();
         let available = status.map(|status| status.available).unwrap_or(false);
+        let enabled = status.map(|status| status.enabled).unwrap_or(false);
         let applied = status.map(|status| status.applied).unwrap_or(false);
         let config_path = status
             .map(|status| status.config_path.clone())
             .unwrap_or_else(|| "loading…".to_string());
-        let install_hint = status
-            .map(|status| status.install_hint.clone())
+        let executable = status
+            .and_then(|status| status.executable.clone())
+            .unwrap_or_else(|| "not found".to_string());
+        let executable_source = status
+            .map(|status| status.executable_source.clone())
             .unwrap_or_default();
-        let permission_hint = status
-            .map(|status| status.permission_hint.clone())
-            .unwrap_or_default();
+        let version = status
+            .and_then(|status| status.version.clone())
+            .unwrap_or_else(|| "unknown version".to_string());
+        let permissions = status.map(|status| &status.permissions);
         let warnings = status
             .map(|status| status.warnings.clone())
             .unwrap_or_default();
+        let legacy = status.and_then(|status| status.legacy_config.clone());
+
+        let toggle = toggler(enabled)
+            .label("Use Kanata")
+            .on_toggle(Message::SetEnabled);
+
+        let mut master = column![
+            text("Kanata input for Minecraft").size(20),
+            t_muted(
+                "Kanata remaps keys before Minecraft sees them. One shared config is used for all \
+                 profiles and is not the global ~/.config/kanata/kanata.kbd.",
+            )
+            .size(12),
+            container(toggle).padding(2),
+            t_muted(
+                "Off pauses Kanata: its start/stop commands are removed but the shared config is \
+                 kept. Only the toggle and this note stay visible.",
+            )
+            .size(11),
+        ]
+        .spacing(8);
+        for warning in &warnings {
+            master = master.push(t_warn(warning.clone()).size(12));
+        }
+        if let Some(legacy) = &legacy {
+            master = master.push(t_muted(format!(
+                "Old per-profile config found: {legacy} (kept, not deleted)."
+            )));
+        }
+        let master_card = card(master);
+
+        if !enabled {
+            return master_card;
+        }
 
         let availability: Element<Message> = if available {
-            t_ok("Kanata found on PATH.").size(13).into()
+            t_ok(format!("Kanata: {executable}")).size(13).into()
         } else {
-            t_warn("Kanata is not installed or not on PATH.")
+            t_warn("Kanata not found. Set a custom path or install it.")
                 .size(13)
                 .into()
         };
         let setup_state: Element<Message> = if applied {
-            t_ok("Managed by hyprmcsr: starts and stops with the session.")
+            t_ok("Applied: starts and stops with this profile's session.")
                 .size(12)
                 .into()
         } else {
-            t_muted("Not applied yet; Kanata is not started by this profile.")
+            t_muted("Not applied: Kanata is not started by this profile.")
                 .size(12)
                 .into()
         };
+        let dirty_state: Element<Message> = if self.dirty {
+            t_warn("Unsaved changes").size(12).into()
+        } else {
+            t_muted("No unsaved changes").size(12).into()
+        };
 
-        let mut intro = column![
-            text("Input remapping with Kanata").size(20),
-            t_muted(
-                "Kanata remaps keys before Minecraft sees them. This screen writes a per-profile \
-                 Kanata config and starts it with the session. It does not modify your global \
-                 ~/.config/kanata/kanata.kbd.",
-            )
-            .size(12),
+        let mut install = column![
             row![availability, space::horizontal(), setup_state].spacing(10),
-            t_muted(format!("Config file: {config_path}")).size(11),
+            t_muted(format!("Detected via {executable_source} · {version}")).size(11),
+            t_muted(format!("Shared config: {config_path}")).size(11),
+            row![
+                dirty_state,
+                space::horizontal(),
+                button(text("Re-check"))
+                    .on_press(Message::Recheck)
+                    .style(style::secondary_button),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
         .spacing(8);
         if !available {
-            intro = intro.push(t_warn(install_hint).size(12));
+            install = install.push(t_warn(
+                status
+                    .map(|status| status.install_hint.clone())
+                    .unwrap_or_default(),
+            ));
         }
-        intro = intro.push(t_muted(permission_hint).size(11));
-        for warning in warnings {
-            intro = intro.push(t_warn(warning).size(12));
-        }
-        intro = intro.push(
-            row![
-                button(text("Open Kanata guide"))
-                    .on_press(Message::OpenDocs(KANATA_DOCS.to_string()))
-                    .style(style::secondary_button),
-                button(text("Open configuration reference"))
-                    .on_press(Message::OpenDocs(CONFIG_DOCS.to_string()))
-                    .style(style::secondary_button),
-            ]
-            .spacing(8),
-        );
-        let intro_card = card(intro);
-
-        let mut rows = column![].spacing(10);
-        for (index, remap) in self.remaps.iter().enumerate() {
-            rows = rows.push(
+        if applied {
+            install = install.push(
                 row![
-                    column![
-                        text(remap.label.clone()).size(14),
-                        row![
-                            column![
-                                t_muted("Physical (trigger) key"),
-                                text_input("e.g. caps", &remap.source)
-                                    .on_input(move |value| Message::PhysicalKey(index, value)),
-                            ]
-                            .spacing(4)
-                            .width(Fill),
-                            column![
-                                t_muted("Key to send"),
-                                text_input("e.g. ret", &remap.target)
-                                    .on_input(move |value| Message::TargetKey(index, value)),
-                            ]
-                            .spacing(4)
-                            .width(Fill),
-                        ]
-                        .spacing(10),
-                    ]
-                    .spacing(6)
-                    .width(Fill),
-                    button(text("Remove"))
-                        .on_press(Message::RemoveRemap(index))
+                    button(text("Stop Kanata now"))
+                        .on_press(Message::StopNow)
                         .style(style::danger_button),
+                    t_muted("Ends the running Kanata process immediately.").size(11),
                 ]
-                .spacing(10)
-                .align_y(Alignment::End),
+                .spacing(8)
+                .align_y(Alignment::Center),
             );
         }
-        if self.remaps.is_empty() {
-            rows = rows.push(t_muted("No remaps yet. Add one or load the starter list."));
-        }
-        let list_card = card(
+        let install_card = card(install);
+
+        let custom_row = row![
+            text_input(
+                "Optional custom kanata executable path",
+                &self.custom_executable
+            )
+            .on_input(Message::CustomExecutable)
+            .width(Fill),
+            button(text("Save path"))
+                .on_press(Message::SaveExecutable)
+                .style(style::secondary_button),
+            button(text("Kanata guide"))
+                .on_press(Message::OpenDocs(KANATA_DOCS.to_string()))
+                .style(style::secondary_button),
+            button(text("Config reference"))
+                .on_press(Message::OpenDocs(CONFIG_DOCS.to_string()))
+                .style(style::secondary_button),
+        ]
+        .spacing(8);
+        let executable_card = card(
             column![
-                text("Remap list").size(17),
+                text("Kanata executable").size(17),
                 t_muted(
-                    "The default layer is active at startup. Press the toggle key to switch to \
-                     the remap layer and back; remaps apply only while the remap layer is on. \
-                     The starter list is low-risk, and every default stays visible and editable.",
+                    "hyprmcsr checks PATH, then known locations, then the custom path. A detected \
+                     path and version are shown above.",
                 )
                 .size(12),
-                row![
-                    column![
-                        t_muted("Toggle key (always present)"),
-                        text_input("e.g. f8", &self.toggle_key).on_input(Message::ToggleKey),
-                    ]
-                    .spacing(4)
-                    .width(Length::Fixed(220.0)),
-                    t_muted(
-                        "This key is always part of the generated config and must differ from \
-                         every trigger key.",
-                    )
-                    .size(11),
-                ]
-                .spacing(12)
-                .align_y(Alignment::End),
-                rows,
-                row![
-                    button(text("Add remap"))
-                        .on_press(Message::AddRemap)
-                        .style(style::secondary_button),
-                    button(text("Reset low-risk starter list"))
-                        .on_press(Message::ResetStarter)
-                        .style(style::secondary_button),
-                ]
-                .spacing(8),
-                row![
-                    button(text("Load full guide example"))
-                        .on_press(Message::LoadGuideExample)
-                        .style(style::secondary_button),
-                    button(text("Clear list"))
-                        .on_press(Message::ClearRemaps)
-                        .style(style::danger_button),
-                ]
-                .spacing(8),
-                t_muted(
-                    "Use Kanata key names such as caps, ret, spc, lsft, f3, up, left, S-1 or C-c. \
-                     See the Kanata guide for the full list.",
-                )
-                .size(11),
+                custom_row,
             ]
-            .spacing(12),
+            .spacing(10),
         );
 
-        let setup = self.setup();
-        let preview = kanata::render(&setup);
+        let permissions_card =
+            permissions.map(|permissions| {
+                let ready = permissions.ready;
+                let status_line: Element<'_, Message> = if ready {
+                    t_ok("Permissions look ready.").size(13).into()
+                } else {
+                    t_warn("Kanata may not be able to open the keyboard yet.")
+                        .size(13)
+                        .into()
+                };
+                let mut rows = column![
+                    row![
+                        status_line,
+                        space::horizontal(),
+                        button(text(if self.show_permissions {
+                            "Hide one-time setup"
+                        } else {
+                            "Show one-time setup"
+                        }))
+                        .on_press(Message::ShowPermissions(!self.show_permissions))
+                        .style(style::secondary_button),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    row![
+                        permission_chip("input group", permissions.input_group),
+                        permission_chip("uinput group", permissions.uinput_group),
+                        permission_chip("/dev/uinput exists", permissions.uinput_device),
+                        permission_chip("/dev/uinput access", permissions.uinput_access),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(10);
+                for line in &permissions.guidance {
+                    rows = rows.push(t_muted(line.clone()).size(11));
+                }
+                if self.show_permissions {
+                    rows = rows.push(t_muted(
+                    "Run these once in a terminal, then log out and back in. sudo is only for \
+                     this setup; do not run the session with sudo.",
+                )
+                .size(11));
+                    for command in &permissions.setup_commands {
+                        rows = rows.push(
+                            container(
+                                text(command.clone())
+                                    .font(Font::MONOSPACE)
+                                    .size(11)
+                                    .width(Fill),
+                            )
+                            .padding(8)
+                            .width(Fill)
+                            .style(style::inset),
+                        );
+                    }
+                }
+                card(
+                    column![
+                    text("Permissions").size(17),
+                    t_muted(
+                        "Kanata reads /dev/input and writes /dev/uinput. Check what can be checked \
+                         here; the setup steps are shown on demand.",
+                    )
+                    .size(12),
+                    rows,
+                ]
+                    .spacing(10),
+                )
+            });
+
+        let presets_card = card(
+            column![
+                text("Presets").size(17),
+                t_muted("Start from a known-good MCSR list, then adjust individual keys. Loading a preset replaces the current list but does not apply anything.")
+                    .size(12),
+                preset_buttons(),
+            ]
+            .spacing(10),
+        );
+
+        let board_card = card(self.board_view());
+
+        let list_card = card(self.list_view());
+
+        let editor_card = self
+            .editor
+            .as_ref()
+            .map(|editor| card(self.editor_view(editor)));
+
+        let setup_card = card(self.setup_view());
+
+        let preview = kanata::render(&self.setup());
         let mut preview_card = column![text("Generated config preview").size(17)].spacing(10);
         match preview {
             Ok(config) => {
                 preview_card = preview_card.push(
                     container(
                         scrollable(text(config).font(Font::MONOSPACE).size(11).width(Fill))
-                            .height(Length::Fixed(240.0)),
+                            .height(Length::Fixed(200.0)),
                     )
                     .padding(10)
                     .width(Fill)
@@ -671,10 +1320,14 @@ impl Tab {
                 button(text("Validate config"))
                     .on_press(Message::Validate)
                     .style(style::secondary_button),
-                button(text("Apply to this profile"))
-                    .on_press(Message::Apply)
-                    .style(style::primary_button),
-                button(text("Disable and remove"))
+                button(text(if applied {
+                    "Apply changes"
+                } else {
+                    "Apply for this profile"
+                }))
+                .on_press(Message::Apply)
+                .style(style::primary_button),
+                button(text("Remove permanently"))
                     .on_press(Message::RequestDisable)
                     .style(style::danger_button),
             ]
@@ -685,12 +1338,12 @@ impl Tab {
                 container(
                     column![
                         t_warn(
-                            "Remove the Kanata start/stop commands and delete the generated config? \
-                             Other onStart/onDestroy commands are kept.",
+                            "Permanently remove the shared Kanata config and its start/stop \
+                             commands? The old per-profile config (if any) is kept. This cannot be undone."
                         )
                         .size(12),
                         row![
-                            button(text("Confirm disable and remove"))
+                            button(text("Confirm permanent removal"))
                                 .on_press(Message::ConfirmDisable)
                                 .style(style::danger_button),
                             button(text("Cancel"))
@@ -708,15 +1361,37 @@ impl Tab {
         }
         let preview_card = card(preview_card);
 
-        let export_default = format!("~/hyprmcsr-{}.kbd", shared.profile);
-        let mut export_card = column![
-            text("Export").size(17),
+        let import_status = self.import_status.clone();
+        let mut import_card = column![
+            text("Import an existing Kanata config").size(17),
             t_muted(
-                "Save a copy of the generated config. Export refuses to overwrite an existing file.",
+                "Loads a config into the editor, validates it before applying and keeps constructs \
+                 the visual editor does not understand in the raw view. Nothing is written until \
+                 you Apply.",
             )
             .size(12),
             row![
-                text_input(&export_default, &self.export_path)
+                text_input("~/path/to/kanata.kbd", &self.import_path)
+                    .on_input(Message::ImportPath)
+                    .width(Fill),
+                button(text("Import"))
+                    .on_press(Message::Import)
+                    .style(style::secondary_button),
+            ]
+            .spacing(8),
+        ]
+        .spacing(10);
+        if let Some(status) = import_status {
+            import_card = import_card.push(t_muted(status).size(11));
+        }
+        let import_card = card(import_card);
+
+        let mut export_card = column![
+            text("Export").size(17),
+            t_muted("Save a copy of the config. Export refuses to overwrite an existing file.",)
+                .size(12),
+            row![
+                text_input("~/hyprmcsr-kanata.kbd", &self.export_path)
                     .on_input(Message::ExportPath)
                     .width(Fill),
                 button(text("Export a copy"))
@@ -731,15 +1406,912 @@ impl Tab {
         }
         let export_card = card(export_card);
 
-        column![intro_card, list_card, preview_card, export_card]
-            .spacing(14)
+        let mut content = column![master_card, install_card, executable_card].spacing(14);
+        if let Some(permissions_card) = permissions_card {
+            content = content.push(permissions_card);
+        }
+        content = content.push(presets_card).push(board_card).push(list_card);
+        if let Some(editor_card) = editor_card {
+            content = content.push(editor_card);
+        }
+        content
+            .push(setup_card)
+            .push(preview_card)
+            .push(import_card)
+            .push(export_card)
+            .push(
+                t_muted(format!(
+                    "Editing is for {}. Legend layout changes only the on-screen labels, never the \
+                     stored Kanata key name.",
+                    shared.profile
+                ))
+                .size(11),
+            )
             .into()
     }
+
+    fn board_view(&self) -> Element<'_, Message> {
+        let mut content = column![
+            row![
+                column![
+                    text("Keyboard").size(17),
+                    t_muted("Click a key to edit its binding. Bound keys are highlighted.").size(12),
+                ]
+                .spacing(3)
+                .width(Fill),
+                button(text(format!("View: {}", self.board.label())))
+                    .on_press(Message::Board(match self.board {
+                        BoardSize::Compact => BoardSize::Full,
+                        BoardSize::Full => BoardSize::Compact,
+                    }))
+                    .style(style::secondary_button),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                t_muted("Legend layout").size(11),
+                layout_button(self.legend, LegendLayout::Qwerty, Message::Legend),
+                layout_button(self.legend, LegendLayout::Qwertz, Message::Legend),
+                layout_button(self.legend, LegendLayout::Azerty, Message::Legend),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            t_muted(
+                "Changing the legend changes only the printed label, not the stored Kanata key name.",
+            )
+            .size(11),
+        ]
+        .spacing(10);
+
+        for line in board_rows(self.board).iter().copied() {
+            let mut keys = row![].spacing(4);
+            for (code, width) in line {
+                keys = keys.push(self.key_button(code, *width));
+            }
+            content = content.push(keys);
+        }
+
+        let unbound = self
+            .remaps
+            .iter()
+            .filter(|row| !board_contains(self.board, &row.source))
+            .collect::<Vec<_>>();
+        if !unbound.is_empty() {
+            let mut extra = row![].spacing(6);
+            for row in unbound {
+                extra = extra.push(
+                    button(text(format!("{} ({})", row.label, row.source)))
+                        .on_press(Message::KeyClicked(row.source.clone()))
+                        .style(style::secondary_button),
+                );
+            }
+            content = content.push(t_muted("Bound keys outside this view").size(11));
+            content = content.push(extra);
+        }
+
+        content = content.push(
+            button(text("Add a key not shown here"))
+                .on_press(Message::OpenNewRemap)
+                .style(style::secondary_button),
+        );
+        content.into()
+    }
+
+    fn key_button(&self, code: &str, width: f32) -> Element<'_, Message> {
+        if code.is_empty() {
+            return container(text(""))
+                .width(Length::Fixed(38.0 * width))
+                .height(Length::Fixed(36.0))
+                .into();
+        }
+        let bound = self
+            .remaps
+            .iter()
+            .any(|row| row.source.eq_ignore_ascii_case(code));
+        let selected = self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.source.eq_ignore_ascii_case(code));
+        let style_fn = if selected {
+            style::primary_button
+        } else if bound {
+            style::key_bound
+        } else {
+            style::secondary_button
+        };
+        button(
+            column![
+                text(legend_short(code, self.legend)).size(10),
+                t_muted(code.to_string()).size(8),
+            ]
+            .width(Fill)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fixed(38.0 * width))
+        .height(Length::Fixed(36.0))
+        .padding(2)
+        .on_press(Message::KeyClicked(code.to_string()))
+        .style(style_fn)
+        .into()
+    }
+
+    fn list_view(&self) -> Element<'_, Message> {
+        let mut list = column![
+            text("Remaps").size(17),
+            t_muted(
+                "The default layer is active at startup. The toggle key switches to the remap \
+                 layer and back; remaps apply only while the remap layer is on.",
+            )
+            .size(12),
+            row![
+                column![
+                    t_muted("Toggle key (always present)"),
+                    text_input("e.g. f8", &self.toggle_key).on_input(Message::ToggleKey),
+                ]
+                .spacing(4)
+                .width(Length::Fixed(220.0)),
+                t_muted("Must differ from every trigger key.").size(11),
+            ]
+            .spacing(12)
+            .align_y(Alignment::End),
+        ]
+        .spacing(10);
+
+        for (index, row) in self.remaps.iter().enumerate() {
+            list = list.push(
+                row![
+                    column![
+                        text(format!("{} → {}", row.label, human_label(&row.target))).size(14),
+                        t_muted(format!(
+                            "{} ({}) sends {} ({})",
+                            row.label,
+                            row.source,
+                            human_label(&row.target),
+                            row.target
+                        ))
+                        .size(11),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    button(text("Edit"))
+                        .on_press(Message::EditRemap(index))
+                        .style(style::secondary_button),
+                    button(text("Remove"))
+                        .on_press(Message::RemoveRemap(index))
+                        .style(style::danger_button),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        if self.remaps.is_empty() {
+            list = list.push(t_muted("No remaps yet. Click a key or add one."));
+        }
+        list = list.push(
+            row![
+                button(text("Add remap"))
+                    .on_press(Message::OpenNewRemap)
+                    .style(style::secondary_button),
+                button(text("Clear list"))
+                    .on_press(Message::ClearRemaps)
+                    .style(style::danger_button),
+            ]
+            .spacing(8),
+        );
+        list.into()
+    }
+
+    fn editor_view(&self, editor: &Editor) -> Element<'_, Message> {
+        let (source_error, target_error) = self.editor_errors(editor);
+        let source = if editor.source.trim().is_empty() {
+            "Press a key".to_string()
+        } else {
+            format!("{} ({})", human_label(&editor.source), editor.source)
+        };
+        let capturing = editor.recording;
+        let source_controls: Element<'_, Message> = if editor.advanced {
+            text_input("e.g. caps", &editor.source)
+                .on_input(Message::EditorSource)
+                .into()
+        } else {
+            t_muted("Click \"Press key\" to capture the trigger from your keyboard.").into()
+        };
+
+        let mut suggestions = row![].spacing(6);
+        for code in target_suggestions(&editor.target) {
+            suggestions = suggestions.push(
+                button(text(format!("{} ({code})", human_label(code))))
+                    .on_press(Message::EditorTarget(code.to_string()))
+                    .style(style::secondary_button),
+            );
+        }
+
+        let mut content = column![
+            text(if editor.index.is_some() {
+                "Edit binding"
+            } else {
+                "New binding"
+            })
+            .size(17),
+            row![
+                column![
+                    t_muted("Trigger (physical key)"),
+                    text(source).size(14),
+                    if capturing {
+                        t_warn("Listening for a key press… press Escape to cancel.").size(11)
+                    } else {
+                        t_muted("The stored Kanata name stays the same in every legend layout.")
+                            .size(11)
+                    },
+                    row![
+                        button(text(if capturing {
+                            "Press Escape to cancel"
+                        } else {
+                            "Press key"
+                        }))
+                        .on_press(if capturing {
+                            Message::CancelCapture
+                        } else {
+                            Message::StartCapture
+                        })
+                        .style(style::secondary_button),
+                    ]
+                    .spacing(6),
+                    source_controls,
+                ]
+                .spacing(6)
+                .width(Fill),
+                column![
+                    t_muted("Send (target)"),
+                    text_input("Search, e.g. Enter or ret", &editor.target)
+                        .on_input(Message::EditorTarget),
+                    t_muted("Type to filter. Common targets are listed below.").size(11),
+                    suggestions,
+                ]
+                .spacing(6)
+                .width(Fill),
+            ]
+            .spacing(12),
+        ]
+        .spacing(10);
+        if let Some(error) = source_error {
+            content = content.push(t_danger(format!("Trigger: {error}")).size(11));
+        }
+        if let Some(error) = target_error {
+            content = content.push(t_danger(format!("Target: {error}")).size(11));
+        }
+        if let Some(message) = &editor.message {
+            content = content.push(t_danger(message.clone()).size(12));
+        }
+        content = content.push(
+            row![
+                button(text(if editor.advanced {
+                    "Advanced mode: on"
+                } else {
+                    "Advanced mode: off"
+                }))
+                .on_press(Message::ToggleAdvancedEditor)
+                .style(style::secondary_button),
+                space::horizontal(),
+                button(text("Save binding"))
+                    .on_press(Message::SaveEditor)
+                    .style(style::primary_button),
+                button(text("Cancel"))
+                    .on_press(Message::CancelEditor)
+                    .style(style::secondary_button),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        content.into()
+    }
+
+    fn setup_view(&self) -> Element<'_, Message> {
+        let mut content = column![
+            row![
+                column![
+                    text("Advanced / raw config").size(17),
+                    t_muted(
+                        "The visual editor covers common keys. Raw mode accepts any Kanata config \
+                         and applies it unchanged apart from the managed marker. Use it for macros, \
+                         deflocalkeys, tap-hold and other constructs.",
+                    )
+                    .size(12),
+                ]
+                .spacing(3)
+                .width(Fill),
+                button(text(if self.raw_mode {
+                    "Use visual editor"
+                } else {
+                    "Edit raw config"
+                }))
+                .on_press(if self.raw_mode {
+                    Message::UseVisualEditor
+                } else {
+                    Message::SetRawMode(true)
+                })
+                .style(style::secondary_button),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            toggler(self.show_setup)
+                .label("Show how the layers work")
+                .on_toggle(Message::ShowSetup),
+        ]
+        .spacing(10);
+        if self.show_setup {
+            content = content.push(
+                t_muted(
+                    "A shared base layer is active for normal typing. The toggle key switches to \
+                     the remap layer with the MCSR binds and back. Auto-switching by Minecraft \
+                     focus is not part of this version; the toggle stays available.",
+                )
+                .size(11),
+            );
+        }
+        if self.raw_mode {
+            content = content.push(
+                text_editor(&self.raw)
+                    .on_action(Message::RawAction)
+                    .height(Length::Fixed(220.0))
+                    .padding(10),
+            );
+        }
+        content.into()
+    }
+}
+
+fn permission_chip(label: &str, ok: bool) -> Element<'static, Message> {
+    let value = if ok { "OK" } else { "missing" };
+    if ok {
+        t_ok(format!("{label}: {value} ")).size(11).into()
+    } else {
+        t_warn(format!("{label}: {value} ")).size(11).into()
+    }
+}
+
+fn preset_buttons() -> Element<'static, Message> {
+    let mut row = row![].spacing(8);
+    for (index, preset) in PRESETS.iter().enumerate() {
+        let label = format!("{}\n{}", preset.title, preset.summary);
+        row = row.push(
+            button(text(label).size(12))
+                .on_press(Message::ApplyPreset(index))
+                .style(style::secondary_button),
+        );
+    }
+    row.into()
+}
+
+fn layout_button(
+    current: LegendLayout,
+    layout: LegendLayout,
+    on_press: impl Fn(LegendLayout) -> Message + 'static,
+) -> Element<'static, Message> {
+    let style_fn = if current == layout {
+        style::tab_active
+    } else {
+        style::secondary_button
+    };
+    button(text(layout.label()).size(11))
+        .on_press(on_press(layout))
+        .style(style_fn)
+        .into()
+}
+
+fn human_label(code: &str) -> String {
+    let lower = code.to_ascii_lowercase();
+    if let Some(letter) = lower.strip_prefix("f").and_then(|n| n.parse::<u8>().ok()) {
+        if (1..=24).contains(&letter) && lower.len() <= 3 {
+            return format!("F{letter}");
+        }
+    }
+    if lower.len() == 1 && lower.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return lower.to_ascii_uppercase();
+    }
+    let label = match lower.as_str() {
+        "esc" => "Escape",
+        "ret" => "Enter",
+        "spc" => "Space",
+        "tab" => "Tab",
+        "bspc" => "Backspace",
+        "del" => "Delete",
+        "ins" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pgup" => "Page Up",
+        "pgdn" => "Page Down",
+        "up" => "Up arrow",
+        "down" => "Down arrow",
+        "left" => "Left arrow",
+        "rght" => "Right arrow",
+        "caps" => "Caps Lock",
+        "lsft" => "Left Shift",
+        "rsft" => "Right Shift",
+        "lctl" => "Left Ctrl",
+        "rctl" => "Right Ctrl",
+        "lalt" => "Left Alt",
+        "ralt" => "Right Alt",
+        "lmet" => "Left Meta",
+        "rmet" => "Right Meta",
+        "menu" => "Menu",
+        "prtsc" => "Print Screen",
+        "slck" => "Scroll Lock",
+        "pause" => "Pause",
+        "nlck" => "Num Lock",
+        "-" => "Minus",
+        "=" => "Equals",
+        "[" => "Left bracket",
+        "]" => "Right bracket",
+        "\\" => "Backslash",
+        ";" => "Semicolon",
+        "'" => "Apostrophe",
+        "`" => "Grave",
+        "," => "Comma",
+        "." => "Period",
+        "/" => "Slash",
+        _ => return code.to_string(),
+    };
+    label.to_string()
+}
+
+fn legend_short(code: &str, layout: LegendLayout) -> String {
+    let mut value = code.to_ascii_lowercase();
+    if value.len() == 1 {
+        match (layout, value.as_str()) {
+            (LegendLayout::Qwertz, "y") => value = "z".to_string(),
+            (LegendLayout::Qwertz, "z") => value = "y".to_string(),
+            (LegendLayout::Azerty, "a") => value = "q".to_string(),
+            (LegendLayout::Azerty, "q") => value = "a".to_string(),
+            (LegendLayout::Azerty, "w") => value = "z".to_string(),
+            (LegendLayout::Azerty, "z") => value = "w".to_string(),
+            (LegendLayout::Azerty, "m") => value = ";".to_string(),
+            _ => {}
+        }
+        return value.to_ascii_uppercase();
+    }
+    match (layout, value.as_str()) {
+        (LegendLayout::Qwertz, "-") => "ß".to_string(),
+        (LegendLayout::Qwertz, "=") => "´".to_string(),
+        (LegendLayout::Azerty, "-") => ") ".to_string(),
+        _ => match value.as_str() {
+            "ret" => "Enter".to_string(),
+            "spc" => "Space".to_string(),
+            "bspc" => "Bksp".to_string(),
+            "caps" => "Caps".to_string(),
+            "lsft" | "rsft" => "Shift".to_string(),
+            "lctl" | "rctl" => "Ctrl".to_string(),
+            "lalt" | "ralt" => "Alt".to_string(),
+            "lmet" | "rmet" => "Meta".to_string(),
+            "up" => "↑".to_string(),
+            "down" => "↓".to_string(),
+            "left" => "←".to_string(),
+            "rght" => "→".to_string(),
+            other => other.to_ascii_uppercase(),
+        },
+    }
+}
+
+fn catalog() -> &'static [&'static str] {
+    &[
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
+        "s", "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+        "esc", "ret", "spc", "tab", "bspc", "del", "ins", "home", "end", "pgup", "pgdn", "up",
+        "down", "left", "rght", "caps", "lsft", "rsft", "lctl", "rctl", "lalt", "ralt", "lmet",
+        "rmet", "menu", "prtsc", "slck", "pause", "nlck", "-", "=", "[", "]", "\\", ";", "'", "`",
+        ",", ".", "/", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+        "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24",
+    ]
+}
+
+fn target_suggestions(search: &str) -> Vec<&'static str> {
+    const COMMON: &[&str] = &[
+        "ret", "spc", "esc", "f3", "f4", "f14", "f15", "f16", "f17", "f18", "f19", "f23",
+    ];
+    let needle = search.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return COMMON.to_vec();
+    }
+    let mut matches = Vec::new();
+    for code in catalog() {
+        let label = human_label(code).to_ascii_lowercase();
+        if code.to_ascii_lowercase().contains(&needle) || label.contains(&needle) {
+            matches.push(*code);
+        }
+        if matches.len() >= 12 {
+            break;
+        }
+    }
+    if matches.is_empty() {
+        return COMMON.to_vec();
+    }
+    matches
+}
+
+const COMPACT_ROWS: &[&[(&str, f32)]] = &[
+    &[
+        ("esc", 1.0),
+        ("f1", 1.0),
+        ("f2", 1.0),
+        ("f3", 1.0),
+        ("f4", 1.0),
+        ("f5", 1.0),
+        ("f6", 1.0),
+        ("f7", 1.0),
+        ("f8", 1.0),
+        ("f9", 1.0),
+        ("f10", 1.0),
+        ("f11", 1.0),
+        ("f12", 1.0),
+    ],
+    &[
+        ("1", 1.0),
+        ("2", 1.0),
+        ("3", 1.0),
+        ("4", 1.0),
+        ("5", 1.0),
+        ("6", 1.0),
+        ("7", 1.0),
+        ("8", 1.0),
+        ("9", 1.0),
+        ("0", 1.0),
+        ("-", 1.0),
+        ("=", 1.0),
+        ("bspc", 1.6),
+    ],
+    &[
+        ("caps", 1.6),
+        ("a", 1.0),
+        ("s", 1.0),
+        ("d", 1.0),
+        ("f", 1.0),
+        ("g", 1.0),
+        ("h", 1.0),
+        ("j", 1.0),
+        ("k", 1.0),
+        ("l", 1.0),
+        (";", 1.0),
+        ("'", 1.0),
+        ("ret", 1.8),
+    ],
+    &[
+        ("lsft", 1.9),
+        ("z", 1.0),
+        ("x", 1.0),
+        ("c", 1.0),
+        ("v", 1.0),
+        ("b", 1.0),
+        ("n", 1.0),
+        ("m", 1.0),
+        (",", 1.0),
+        (".", 1.0),
+        ("/", 1.0),
+        ("rsft", 1.9),
+    ],
+    &[
+        ("lctl", 1.3),
+        ("lmet", 1.3),
+        ("lalt", 1.3),
+        ("spc", 6.0),
+        ("ralt", 1.3),
+        ("rmet", 1.3),
+        ("menu", 1.3),
+        ("rctl", 1.3),
+    ],
+    &[("up", 1.0), ("left", 1.0), ("down", 1.0), ("rght", 1.0)],
+];
+
+const FULL_ROWS: &[&[(&str, f32)]] = &[
+    &[
+        ("esc", 1.0),
+        ("f1", 1.0),
+        ("f2", 1.0),
+        ("f3", 1.0),
+        ("f4", 1.0),
+        ("f5", 1.0),
+        ("f6", 1.0),
+        ("f7", 1.0),
+        ("f8", 1.0),
+        ("f9", 1.0),
+        ("f10", 1.0),
+        ("f11", 1.0),
+        ("f12", 1.0),
+        ("prtsc", 1.0),
+        ("slck", 1.0),
+        ("pause", 1.0),
+    ],
+    &[
+        ("`", 1.0),
+        ("1", 1.0),
+        ("2", 1.0),
+        ("3", 1.0),
+        ("4", 1.0),
+        ("5", 1.0),
+        ("6", 1.0),
+        ("7", 1.0),
+        ("8", 1.0),
+        ("9", 1.0),
+        ("0", 1.0),
+        ("-", 1.0),
+        ("=", 1.0),
+        ("bspc", 1.6),
+        ("ins", 1.0),
+        ("home", 1.0),
+        ("pgup", 1.0),
+    ],
+    &[
+        ("tab", 1.4),
+        ("q", 1.0),
+        ("w", 1.0),
+        ("e", 1.0),
+        ("r", 1.0),
+        ("t", 1.0),
+        ("y", 1.0),
+        ("u", 1.0),
+        ("i", 1.0),
+        ("o", 1.0),
+        ("p", 1.0),
+        ("[", 1.0),
+        ("]", 1.0),
+        ("\\", 1.2),
+        ("del", 1.0),
+        ("end", 1.0),
+        ("pgdn", 1.0),
+    ],
+    &[
+        ("caps", 1.6),
+        ("a", 1.0),
+        ("s", 1.0),
+        ("d", 1.0),
+        ("f", 1.0),
+        ("g", 1.0),
+        ("h", 1.0),
+        ("j", 1.0),
+        ("k", 1.0),
+        ("l", 1.0),
+        (";", 1.0),
+        ("'", 1.0),
+        ("ret", 1.8),
+    ],
+    &[
+        ("lsft", 1.9),
+        ("z", 1.0),
+        ("x", 1.0),
+        ("c", 1.0),
+        ("v", 1.0),
+        ("b", 1.0),
+        ("n", 1.0),
+        ("m", 1.0),
+        (",", 1.0),
+        (".", 1.0),
+        ("/", 1.0),
+        ("rsft", 1.9),
+        ("up", 1.0),
+    ],
+    &[
+        ("lctl", 1.3),
+        ("lmet", 1.3),
+        ("lalt", 1.3),
+        ("spc", 6.0),
+        ("ralt", 1.3),
+        ("rmet", 1.3),
+        ("menu", 1.3),
+        ("rctl", 1.3),
+        ("left", 1.0),
+        ("down", 1.0),
+        ("rght", 1.0),
+    ],
+];
+
+fn board_rows(board: BoardSize) -> &'static [&'static [(&'static str, f32)]] {
+    match board {
+        BoardSize::Compact => COMPACT_ROWS,
+        BoardSize::Full => FULL_ROWS,
+    }
+}
+
+fn board_contains(board: BoardSize, code: &str) -> bool {
+    board_rows(board)
+        .iter()
+        .any(|line| line.iter().any(|(key, _)| key.eq_ignore_ascii_case(code)))
+}
+
+fn captured_key(key: &keyboard::Key, physical: key::Physical) -> Option<&'static str> {
+    if let key::Physical::Code(code) = physical {
+        if let Some(value) = code_to_kanata(code) {
+            return Some(value);
+        }
+    }
+    if let keyboard::Key::Named(named) = key {
+        return named_to_kanata(*named);
+    }
+    if let keyboard::Key::Character(text) = key {
+        let value = text.to_ascii_lowercase();
+        if value.len() == 1 {
+            let ch = value.chars().next()?;
+            if ch.is_ascii_alphanumeric() {
+                return Some(match ch {
+                    'a' => "a",
+                    'b' => "b",
+                    'c' => "c",
+                    'd' => "d",
+                    'e' => "e",
+                    'f' => "f",
+                    'g' => "g",
+                    'h' => "h",
+                    'i' => "i",
+                    'j' => "j",
+                    'k' => "k",
+                    'l' => "l",
+                    'm' => "m",
+                    'n' => "n",
+                    'o' => "o",
+                    'p' => "p",
+                    'q' => "q",
+                    'r' => "r",
+                    's' => "s",
+                    't' => "t",
+                    'u' => "u",
+                    'v' => "v",
+                    'w' => "w",
+                    'x' => "x",
+                    'y' => "y",
+                    'z' => "z",
+                    '0' => "0",
+                    '1' => "1",
+                    '2' => "2",
+                    '3' => "3",
+                    '4' => "4",
+                    '5' => "5",
+                    '6' => "6",
+                    '7' => "7",
+                    '8' => "8",
+                    '9' => "9",
+                    _ => return None,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn named_to_kanata(named: keyboard::key::Named) -> Option<&'static str> {
+    use keyboard::key::Named;
+    Some(match named {
+        Named::Enter => "ret",
+        Named::Space => "spc",
+        Named::Tab => "tab",
+        Named::Backspace => "bspc",
+        Named::Delete => "del",
+        Named::Insert => "ins",
+        Named::Home => "home",
+        Named::End => "end",
+        Named::PageUp => "pgup",
+        Named::PageDown => "pgdn",
+        Named::ArrowUp => "up",
+        Named::ArrowDown => "down",
+        Named::ArrowLeft => "left",
+        Named::ArrowRight => "rght",
+        Named::CapsLock => "caps",
+        Named::Shift => "lsft",
+        Named::Control => "lctl",
+        Named::Alt => "lalt",
+        Named::Super | Named::Meta => "lmet",
+        Named::Escape => "esc",
+        Named::PrintScreen => "prtsc",
+        Named::ScrollLock => "slck",
+        Named::Pause => "pause",
+        Named::NumLock => "nlck",
+        _ => return None,
+    })
+}
+
+fn code_to_kanata(code: key::Code) -> Option<&'static str> {
+    use key::Code;
+    Some(match code {
+        Code::KeyA => "a",
+        Code::KeyB => "b",
+        Code::KeyC => "c",
+        Code::KeyD => "d",
+        Code::KeyE => "e",
+        Code::KeyF => "f",
+        Code::KeyG => "g",
+        Code::KeyH => "h",
+        Code::KeyI => "i",
+        Code::KeyJ => "j",
+        Code::KeyK => "k",
+        Code::KeyL => "l",
+        Code::KeyM => "m",
+        Code::KeyN => "n",
+        Code::KeyO => "o",
+        Code::KeyP => "p",
+        Code::KeyQ => "q",
+        Code::KeyR => "r",
+        Code::KeyS => "s",
+        Code::KeyT => "t",
+        Code::KeyU => "u",
+        Code::KeyV => "v",
+        Code::KeyW => "w",
+        Code::KeyX => "x",
+        Code::KeyY => "y",
+        Code::KeyZ => "z",
+        Code::Digit0 => "0",
+        Code::Digit1 => "1",
+        Code::Digit2 => "2",
+        Code::Digit3 => "3",
+        Code::Digit4 => "4",
+        Code::Digit5 => "5",
+        Code::Digit6 => "6",
+        Code::Digit7 => "7",
+        Code::Digit8 => "8",
+        Code::Digit9 => "9",
+        Code::F1 => "f1",
+        Code::F2 => "f2",
+        Code::F3 => "f3",
+        Code::F4 => "f4",
+        Code::F5 => "f5",
+        Code::F6 => "f6",
+        Code::F7 => "f7",
+        Code::F8 => "f8",
+        Code::F9 => "f9",
+        Code::F10 => "f10",
+        Code::F11 => "f11",
+        Code::F12 => "f12",
+        Code::F13 => "f13",
+        Code::F14 => "f14",
+        Code::F15 => "f15",
+        Code::F16 => "f16",
+        Code::F17 => "f17",
+        Code::F18 => "f18",
+        Code::F19 => "f19",
+        Code::F20 => "f20",
+        Code::F21 => "f21",
+        Code::F22 => "f22",
+        Code::F23 => "f23",
+        Code::F24 => "f24",
+        Code::Escape => "esc",
+        Code::Enter => "ret",
+        Code::Space => "spc",
+        Code::Tab => "tab",
+        Code::Backspace => "bspc",
+        Code::Delete => "del",
+        Code::Insert => "ins",
+        Code::Home => "home",
+        Code::End => "end",
+        Code::PageUp => "pgup",
+        Code::PageDown => "pgdn",
+        Code::ArrowUp => "up",
+        Code::ArrowDown => "down",
+        Code::ArrowLeft => "left",
+        Code::ArrowRight => "rght",
+        Code::CapsLock => "caps",
+        Code::ShiftLeft => "lsft",
+        Code::ShiftRight => "rsft",
+        Code::ControlLeft => "lctl",
+        Code::ControlRight => "rctl",
+        Code::AltLeft => "lalt",
+        Code::AltRight => "ralt",
+        Code::SuperLeft => "lmet",
+        Code::SuperRight => "rmet",
+        Code::ContextMenu => "menu",
+        Code::Backquote => "`",
+        Code::Minus => "-",
+        Code::Equal => "=",
+        Code::BracketLeft => "[",
+        Code::BracketRight => "]",
+        Code::Backslash => "\\",
+        Code::Semicolon => ";",
+        Code::Quote => "'",
+        Code::Comma => ",",
+        Code::Period => ".",
+        Code::Slash => "/",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Tab};
+    use super::{BoardSize, Editor, LegendLayout, Message, Tab};
     use crate::app::Shared;
     use crate::settings::Data;
     use hyprmcsr_core::kanata::Setup;
@@ -748,6 +2320,7 @@ mod tests {
     fn status_with(setup: Setup) -> KanataStatusReport {
         KanataStatusReport {
             available: true,
+            enabled: true,
             setup,
             ..KanataStatusReport::default()
         }
@@ -761,13 +2334,14 @@ mod tests {
         let _ = tab.update(
             Message::StatusLoaded {
                 profile: shared.profile.clone(),
-                result: Ok(status_with(Setup {
+                result: Box::new(Ok(status_with(Setup {
                     toggle_key: "f8".to_string(),
                     remaps: vec![hyprmcsr_core::kanata::Remap {
                         source: "caps".to_string(),
                         target: "esc".to_string(),
                     }],
-                })),
+                    raw: None,
+                }))),
             },
             &mut data,
             &mut shared,
@@ -785,7 +2359,7 @@ mod tests {
         let mut shared = Shared::default();
         let _ = tab.update(Message::ClearRemaps, &mut data, &mut shared);
         assert!(tab.remaps.is_empty());
-        let _ = tab.update(Message::ResetStarter, &mut data, &mut shared);
+        let _ = tab.update(Message::ApplyPreset(0), &mut data, &mut shared);
         assert!(tab.remaps.iter().any(|row| row.source == "caps"));
     }
 
@@ -798,5 +2372,44 @@ mod tests {
         let _ = tab.update(Message::Validate, &mut data, &mut shared);
         assert!(tab.message.is_some());
         assert!(tab.check.is_none());
+    }
+
+    #[test]
+    fn clicking_a_key_opens_an_editor_for_that_trigger() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::KeyClicked("a".to_string()), &mut data, &mut shared);
+        let editor = tab.editor.as_ref().expect("editor");
+        assert_eq!(editor.source, "a");
+    }
+
+    #[test]
+    fn editor_rejects_a_duplicate_trigger() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        tab.editor = Some(Editor {
+            index: None,
+            source: "caps".to_string(),
+            target: "ret".to_string(),
+            recording: false,
+            advanced: false,
+            message: None,
+        });
+        let _ = tab.update(Message::SaveEditor, &mut data, &mut shared);
+        assert_eq!(tab.remaps.len(), 3);
+        assert!(tab.editor.as_ref().unwrap().message.is_some());
+    }
+
+    #[test]
+    fn board_sizes_and_layouts_stay_generic() {
+        let tab = Tab {
+            legend: LegendLayout::Qwertz,
+            board: BoardSize::Full,
+            ..Tab::default()
+        };
+        assert_eq!(tab.legend.label(), "QWERTZ");
+        assert_eq!(tab.board.label(), "Full keyboard");
     }
 }

@@ -172,6 +172,14 @@ pub enum Request {
     KanataDisable {},
     #[serde(rename = "kanata.export")]
     KanataExport { path: String, setup: Setup },
+    #[serde(rename = "kanata.setEnabled")]
+    KanataSetEnabled { enabled: bool },
+    #[serde(rename = "kanata.setExecutable")]
+    KanataSetExecutable { path: String },
+    #[serde(rename = "kanata.stop")]
+    KanataStop {},
+    #[serde(rename = "kanata.import")]
+    KanataImport { path: String },
     #[serde(rename = "repositories.add")]
     RepositoriesAdd { name: String, repository: String },
     #[serde(rename = "repositories.update")]
@@ -769,6 +777,9 @@ pub type KanataCheckReport = crate::kanata::CheckReport;
 pub type KanataApplyReport = crate::kanata::ApplyReport;
 pub type KanataDisableReport = crate::kanata::DisableReport;
 pub type KanataExportReport = crate::kanata::ExportReport;
+pub type KanataImportReport = crate::kanata::ImportReport;
+pub type KanataEnabledReport = crate::kanata::EnabledReport;
+pub type KanataExecutableReport = crate::kanata::ExecutableReport;
 
 #[cfg(test)]
 mod tests {

@@ -10,35 +10,59 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 
 ## GUI Input tab (recommended)
 
-**Settings → Input** is the guided setup. It writes one config per profile to
-`$CONFIG_ROOT/kanata/<profile>.kbd` and manages only its own `onStart` and
-`onDestroy` entries. It never touches your global
+**Settings → Input** is the guided setup. It writes **one shared config** to
+`$CONFIG_ROOT/kanata/hyprmcsr.kbd` for all profiles and manages only its own
+`onStart`/`onDestroy` pair in the current profile. It never touches your global
 `~/.config/kanata/kanata.kbd`.
 
-- Edit the visible low-risk starter remaps or add your own physical key → key
-  rows. **Load full guide example** adds the letter/arrow remaps from the
-  manual example to the remap layer.
+- **Use Kanata** is a single global toggle. When it is off, the editor is
+  hidden. Turning it off pauses Kanata: the managed start/stop commands are
+  removed and the running process is stopped, but the shared config is kept.
+  **Remove permanently** deletes the shared config as well; the old
+  per-profile file is still kept.
+- **Detected executable**: hyprmcsr checks `PATH`, then known locations, then
+  an optional custom path. The detected path and `kanata --version` are shown
+  inline. A failed detection is not fatal; set the path and re-check.
+- **Permissions** can be checked inline (group membership and `/dev/uinput`
+  access). The one-time setup commands are behind a disclosure and must be run
+  in a terminal. `sudo` is only for that setup; do not run the session with
+  sudo. On systemd 258+ `uinput` may be a system group.
+- **Keyboard**: a generic keyboard (compact MCSR keys or full, QWERTY/QWERTZ/
+  AZERTY labels) shows bound keys. Clicking a key opens the binding editor.
+  The legend only changes on-screen labels, never the stored Kanata name.
+- **Binding editor**: capture the trigger with **Press key** (Escape cancels),
+  then search the target list (human label and Kanata name both match) or turn
+  on **Advanced** for raw Kanata names and actions. Invalid rows are blocked
+  inline before Apply.
+- **Presets** load a known-good list without applying it: MCSR essentials,
+  Caps Lock → Enter, and arrows → function keys.
 - The generated config always contains a **default layer** (active at startup)
-  and a **remap layer**. The toggle key (default `f8`, always present and
-  editable) switches between them, so remaps only apply while the remap layer
-  is on.
+  and a **remap layer**. The toggle key (default `f8`) switches between them,
+  so remaps only apply while the remap layer is on. Auto-switching on Minecraft
+  focus is not part of this version; the manual toggle stays available.
 - **Validate config** runs `kanata --check` and keeps the exact error inline.
-- **Apply to this profile** writes the config and adds the start/stop pair. The
-  process is tracked as `$STATE_DIR/hyprmcsr-kanata.pid`.
+- **Apply** validates first, backs up a previous managed config, writes the
+  shared file and manages the start/stop pair. The process is tracked as
+  `$STATE_DIR/hyprmcsr-kanata.pid`. Apply refuses to overwrite an unmanaged
+  file at the shared path and refuses if `onStart` already starts `kanata`.
+- **Stop Kanata now** ends the tracked process immediately without changing
+  the profile.
+- **Import** loads an existing `.kbd`. If the file uses only the generated
+  default/remap structure it opens in the visual editor; anything else (macros,
+  extra aliases, `deflocalkeys`) opens in the raw view and is written unchanged
+  apart from the managed marker.
+- **Advanced / raw config** edits the config text directly; the visual and raw
+  views are alternatives, not merged.
 - **Export a copy** saves the preview to a path you choose and refuses to
   overwrite an existing file.
-- **Disable and remove** deletes only the generated file and its managed
-  commands; your other commands stay.
 
 The generated config enables `process-unmapped-keys yes`, so keys outside the
 remap list keep working. The toggle key must differ from every trigger key.
-Applying refuses if `onStart` already starts `kanata`; remove that manual entry
-first. Import of an existing KDL file is not part of this screen.
 
-Kanata needs access to `/dev/input` and `/dev/uinput`. Add your user to the
-`input` and `uinput` groups, install the uinput udev rule
-(`KERNEL=="uinput", MODE="0660", GROUP="uinput"`), and log in again. The daemon
-has no terminal, so `sudo` only works with a `NOPASSWD` rule.
+Older hyprmcsr versions wrote `$CONFIG_ROOT/kanata/<profile>.kbd`. That file is
+still read for migration (the Input tab shows its setup and a note) and is left
+in place; Apply writes the shared config. The daemon has no terminal, so `sudo`
+only works with a `NOPASSWD` rule.
 
 ## Manual profile integration
 

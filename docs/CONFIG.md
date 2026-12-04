@@ -44,33 +44,49 @@ single source of truth scoped to the profile whose state files it owns.
 
 ### Managed Kanata config (GUI Input tab)
 
-The GUI **Input** tab writes one Kanata config per profile:
+The GUI **Input** tab writes **one shared Kanata config for all profiles**:
 
 ```
-$CONFIG_ROOT/kanata/<profile>.kbd
+$CONFIG_ROOT/kanata/hyprmcsr.kbd
 ```
 
 The file is managed by hyprmcsr: it starts with the marker comment
 `;; Managed by hyprmcsr (Settings > Input)`. Applying refuses to overwrite an
 existing file without that marker, so a user-owned config is never replaced.
 Export writes a copy to a path you choose and refuses to overwrite an existing
-file.
+file. A previous managed config is copied to `hyprmcsr.kbd.bak` before it is
+replaced.
+
+A small GUI-only metadata file stores the global **Use Kanata** state and the
+optional custom executable path:
+
+```
+$CONFIG_ROOT/kanata/settings.json   # {"enabled": bool, "executable": "..."?}
+```
 
 This feature adds no profile key. Applying refuses an existing `onStart` entry
 that starts `kanata` outside this feature, then replaces only its own managed
-`onStart`/`onDestroy` pair:
+`onStart`/`onDestroy` pair in the current profile:
 
 ```
-kanata --cfg "$CONFIG_ROOT/kanata/<profile>.kbd" & echo $! > "$STATE_DIR/hyprmcsr-kanata.pid"
+kanata --cfg "$CONFIG_ROOT/kanata/hyprmcsr.kbd" & echo $! > "$STATE_DIR/hyprmcsr-kanata.pid"
 kill "$(cat "$STATE_DIR/hyprmcsr-kanata.pid")" >/dev/null 2>&1 || true
 ```
 
-Disabling removes exactly that file (when it has the marker) and those
-commands; other commands and files are left alone. The generated KDL enables
-`process-unmapped-keys yes` and contains a default layer (active at startup)
-plus a remap layer. The configured toggle key (default `f8`) switches between
-them, so the visible remap list only applies while the remap layer is on. The
-toggle key is always part of the config and must differ from every trigger key.
+The lifecycle stays profile-scoped even though the config is shared: only the
+active profile starts and stops the managed process, so no duplicate pairs are
+added to every profile. Pausing (the master toggle off) removes those commands
+and stops the tracked process but keeps the config. Permanent removal deletes
+the shared config (when it has the marker) and those commands; other commands
+and files are left alone. The generated KDL enables `process-unmapped-keys yes`
+and contains a default layer (active at startup) plus a remap layer. The
+configured toggle key (default `f8`) switches between them, so the visible
+remap list only applies while the remap layer is on. The toggle key is always
+part of the config and must differ from every trigger key.
+
+Older hyprmcsr versions wrote `$CONFIG_ROOT/kanata/<profile>.kbd`. It is still
+read for migration and is **not deleted** automatically; Apply writes the shared
+file and leaves the old file in place.
 
 ### App metadata (not profile JSON)
 
