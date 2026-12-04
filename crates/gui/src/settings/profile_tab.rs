@@ -13,6 +13,7 @@ use crate::style;
 use crate::ui::{badge, card, doc_link, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{
     AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
+    WorldCleanup,
 };
 use hyprmcsr_core::protocol::{ProfilePath, Request};
 
@@ -55,6 +56,9 @@ pub struct Tab {
     pub instances_prefix: String,
     pub new_profile: String,
     pub duplicate_name: String,
+    pub world_regex: String,
+    pub world_keep: String,
+    pub world_cleanup_enabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +87,12 @@ pub enum Message {
     PrismAutoWrapper(bool),
     LauncherSelected(String),
     InstanceSelected(String),
+    WorldCleanupEnabled(bool),
+    WorldRegex(String),
+    WorldKeep(String),
+    WorldCleanupSave,
+    RequestDeleteWorlds,
+    ConfirmDeleteWorlds,
     SaveProfile,
     SaveAndRefresh,
     ReloadConfig,
@@ -109,6 +119,12 @@ impl Message {
                 | Message::PrismAutoWrapper(_)
                 | Message::LauncherSelected(_)
                 | Message::InstanceSelected(_)
+                | Message::WorldCleanupEnabled(_)
+                | Message::WorldRegex(_)
+                | Message::WorldKeep(_)
+                | Message::WorldCleanupSave
+                | Message::RequestDeleteWorlds
+                | Message::ConfirmDeleteWorlds
                 | Message::SaveProfile
                 | Message::SaveAndRefresh
         )
@@ -119,6 +135,19 @@ impl Tab {
     pub fn load(&mut self, instances: Instances) {
         self.instances = instances.instances;
         self.instances_prefix = instances.prefix;
+    }
+
+    pub fn sync_world_cleanup(&mut self, config: &Option<Profile>) {
+        let Some(profile) = config else {
+            return;
+        };
+        let Some(cleanup) = profile.effective_world_cleanup() else {
+            self.world_cleanup_enabled = false;
+            return;
+        };
+        self.world_cleanup_enabled = cleanup.enabled();
+        self.world_regex = cleanup.regex().to_string();
+        self.world_keep = cleanup.keep().to_string();
     }
 
     pub fn launcher_backend(&self, data: &Data) -> String {
@@ -399,6 +428,86 @@ impl Tab {
                 }
                 Task::none()
             }
+            Message::WorldCleanupEnabled(value) => {
+                self.world_cleanup_enabled = value;
+                Task::none()
+            }
+            Message::WorldRegex(value) => {
+                self.world_regex = value;
+                Task::none()
+            }
+            Message::WorldKeep(value) => {
+                self.world_keep = value;
+                Task::none()
+            }
+            Message::WorldCleanupSave => {
+                if data.config.is_none() {
+                    return Task::none();
+                }
+                data.begin_save();
+                let profile = data.config.as_mut().expect("profile checked above");
+                profile.remove_legacy_world_cleanup();
+                let regex = if self.world_regex.trim().is_empty() {
+                    ".*".to_string()
+                } else {
+                    self.world_regex.trim().to_string()
+                };
+                let keep = self.world_keep.trim().parse::<u32>().unwrap_or(0);
+                let extra = profile
+                    .world_cleanup
+                    .as_ref()
+                    .map(|cleanup| cleanup.extra.clone())
+                    .unwrap_or_default();
+                profile.world_cleanup = Some(WorldCleanup {
+                    enabled: Some(self.world_cleanup_enabled),
+                    regex: Some(regex),
+                    keep: Some(keep as i64),
+                    extra,
+                });
+                data.sync_advanced();
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "World cleanup settings saved.",
+                    "profile.world-cleanup",
+                    SettingsTab::Profile,
+                    Reload::Config,
+                )
+            }
+            Message::RequestDeleteWorlds => {
+                let regex = if self.world_regex.trim().is_empty() {
+                    ".*".to_string()
+                } else {
+                    self.world_regex.trim().to_string()
+                };
+                data.confirm = Some((
+                    format!("Delete old worlds matching “{regex}” now? This cannot be undone."),
+                    ConfirmAction::Worlds,
+                ));
+                Task::none()
+            }
+            Message::ConfirmDeleteWorlds => {
+                data.confirm = None;
+                let keep = self.world_keep.trim().parse::<u64>().unwrap_or(0);
+                shared.busy = true;
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::WorldsDelete {
+                        regex: self.world_regex.trim().to_string(),
+                        keep: keep as u32,
+                        minecraft_root: None,
+                    },
+                    |result| {
+                        settings::done_message(
+                            "Old worlds deleted.",
+                            "profile.worlds-delete",
+                            SettingsTab::Profile,
+                            Reload::None,
+                            result,
+                        )
+                    },
+                )
+            }
             Message::SaveProfile => settings::save_config(
                 shared,
                 &data.config,
@@ -646,7 +755,55 @@ impl Tab {
             ]),
         };
 
-        let mut stack = column![profiles_card, config_card].spacing(14);
+        let cleanup = data
+            .config
+            .as_ref()
+            .and_then(|profile| profile.effective_world_cleanup())
+            .filter(|cleanup| cleanup.enabled());
+        let cleanup_status = match &cleanup {
+            Some(cleanup) => format!(
+                "Current: {} · keep {} newest worlds",
+                cleanup.regex(),
+                cleanup.keep()
+            ),
+            None => "Automatic cleanup is off.".to_string(),
+        };
+        let cleanup_card = card(
+            column![
+                text("World cleanup").size(17),
+                toggler(self.world_cleanup_enabled)
+                    .label("Delete old worlds when the session ends")
+                    .on_toggle(Message::WorldCleanupEnabled),
+                t_muted(cleanup_status).size(11),
+                row![
+                    column![
+                        t_muted("World name regex"),
+                        text_input("^Random Speedrun ", &self.world_regex)
+                            .on_input(Message::WorldRegex)
+                    ]
+                    .spacing(4),
+                    column![
+                        t_muted("Keep newest matching worlds"),
+                        text_input("50", &self.world_keep).on_input(Message::WorldKeep)
+                    ]
+                    .spacing(4),
+                ]
+                .spacing(10),
+                row![
+                    button(text("Save cleanup settings"))
+                        .on_press(Message::WorldCleanupSave)
+                        .style(style::primary_button),
+                    button(text("Delete old worlds now"))
+                        .on_press(Message::RequestDeleteWorlds)
+                        .style(style::danger_button),
+                ]
+                .spacing(8),
+                doc_link("World cleanup guide", Message::OpenDocs(docs::USAGE)),
+            ]
+            .spacing(10),
+        );
+
+        let mut stack = column![profiles_card, config_card, cleanup_card].spacing(14);
         if !data.warnings.is_empty() {
             let mut warnings = column![text("Warnings").size(15)].spacing(4);
             for warning in &data.warnings {

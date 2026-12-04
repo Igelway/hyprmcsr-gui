@@ -113,7 +113,7 @@ impl ConfirmAction {
             ConfirmAction::Repo(name) => {
                 Message::ToolsTab(tools_tab::Message::ConfirmDeleteRepo(name.clone()))
             }
-            ConfirmAction::Worlds => Message::SystemTab(system_tab::Message::ConfirmDeleteWorlds),
+            ConfirmAction::Worlds => Message::ProfileTab(profile_tab::Message::ConfirmDeleteWorlds),
         }
     }
 }
@@ -452,8 +452,8 @@ fn requires_unlocked(message: &Message) -> bool {
 impl Settings {
     pub fn new() -> Self {
         let mut settings = Self::default();
-        settings.system_tab.world_keep = "50".to_string();
-        settings.system_tab.world_regex = "^Random Speedrun ".to_string();
+        settings.profile_tab.world_keep = "50".to_string();
+        settings.profile_tab.world_regex = "^Random Speedrun ".to_string();
         settings.programs_tab.program_form.remember_pid = true;
         settings
     }
@@ -539,7 +539,7 @@ impl Settings {
                         self.data.config = Some(detail.config);
                         self.data.warnings = detail.warnings;
                         self.data.sync_advanced();
-                        self.system_tab.sync_world_cleanup(&self.data.config);
+                        self.profile_tab.sync_world_cleanup(&self.data.config);
                         shared.busy = false;
                         Task::none()
                     }
@@ -1246,25 +1246,25 @@ mod tests {
             ..Profile::default()
         });
         settings
-            .system_tab
+            .profile_tab
             .sync_world_cleanup(&settings.data.config);
-        assert!(settings.system_tab.world_cleanup_enabled);
-        assert_eq!(settings.system_tab.world_regex, "Old .*");
-        assert_eq!(settings.system_tab.world_keep, "50");
+        assert!(settings.profile_tab.world_cleanup_enabled);
+        assert_eq!(settings.profile_tab.world_regex, "Old .*");
+        assert_eq!(settings.profile_tab.world_keep, "50");
         let mut shared = Shared::default();
 
-        let _ = settings.system_tab.update(
-            super::system_tab::Message::WorldRegex("Random Speedrun .*".to_string()),
+        let _ = settings.profile_tab.update(
+            super::profile_tab::Message::WorldRegex("Random Speedrun .*".to_string()),
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.system_tab.update(
-            super::system_tab::Message::WorldKeep("10".to_string()),
+        let _ = settings.profile_tab.update(
+            super::profile_tab::Message::WorldKeep("10".to_string()),
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.system_tab.update(
-            super::system_tab::Message::WorldCleanupSave,
+        let _ = settings.profile_tab.update(
+            super::profile_tab::Message::WorldCleanupSave,
             &mut settings.data,
             &mut shared,
         );
@@ -1294,23 +1294,23 @@ mod tests {
             ..Profile::default()
         });
         settings
-            .system_tab
+            .profile_tab
             .sync_world_cleanup(&settings.data.config);
         let old_editor = settings.data.advanced_json.text();
         let mut shared = Shared::default();
 
-        let _ = settings.system_tab.update(
-            super::system_tab::Message::WorldRegex("Random Speedrun .*".to_string()),
+        let _ = settings.profile_tab.update(
+            super::profile_tab::Message::WorldRegex("Random Speedrun .*".to_string()),
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.system_tab.update(
-            super::system_tab::Message::WorldKeep("10".to_string()),
+        let _ = settings.profile_tab.update(
+            super::profile_tab::Message::WorldKeep("10".to_string()),
             &mut settings.data,
             &mut shared,
         );
-        let _ = settings.system_tab.update(
-            super::system_tab::Message::WorldCleanupSave,
+        let _ = settings.profile_tab.update(
+            super::profile_tab::Message::WorldCleanupSave,
             &mut settings.data,
             &mut shared,
         );
@@ -1328,7 +1328,7 @@ mod tests {
         let _ = settings.update(
             done(
                 "World cleanup settings saved.",
-                "system.world-cleanup",
+                "profile.world-cleanup",
                 SettingsTab::System,
                 Err(rejected()),
             ),
