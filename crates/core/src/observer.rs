@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use notify::event::{AccessKind, AccessMode};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tracing::{debug, info, warn};
 
 use crate::binds;
@@ -60,7 +60,7 @@ pub struct EngineStatus {
     pub source_path: Option<String>,
 }
 
-/// Control messages for the debounced observer loop. Both variants make the
+/// Control messages for the event-driven observer loop. Both variants make the
 /// loop re-check its watches and state; `Wake` is additionally sent when the
 /// `observing` gate changes so the loop can (un)register watches immediately.
 enum Signal {
@@ -68,7 +68,6 @@ enum Signal {
     Wake,
 }
 
-const DEBOUNCE: Duration = Duration::from_millis(250);
 /// Bounded control queue. When it is full a signal is already pending and the
 /// loop will re-read the latest state on that one, so dropping is safe.
 const SIGNAL_QUEUE: usize = 16;
@@ -495,14 +494,14 @@ struct WatchSet {
 impl WatchSet {
     fn reconcile(
         &mut self,
-        debouncer: &mut Debouncer<RecommendedWatcher>,
+        watcher: &mut RecommendedWatcher,
         observing: bool,
         desired: Option<&Path>,
         control: &Path,
     ) {
         if !observing {
             for path in self.paths.drain(..) {
-                let _ = debouncer.watcher().unwatch(&path);
+                let _ = watcher.unwatch(&path);
             }
             self.root = None;
             return;
@@ -516,7 +515,7 @@ impl WatchSet {
                 if path.as_path() == control {
                     remaining.push(path);
                 } else {
-                    let _ = debouncer.watcher().unwatch(&path);
+                    let _ = watcher.unwatch(&path);
                 }
             }
             self.paths = remaining;
@@ -527,7 +526,7 @@ impl WatchSet {
         // writes `minecraft_root` only after launch (and session start clears
         // the stale file), so without this watch the loop would never wake to
         // learn the root and would stay inert for the whole session.
-        self.ensure(debouncer, control);
+        self.ensure(watcher, control);
 
         let Some(root) = desired else {
             return;
@@ -540,7 +539,7 @@ impl WatchSet {
             if path.as_path() == control || path.exists() {
                 kept.push(path);
             } else {
-                let _ = debouncer.watcher().unwatch(&path);
+                let _ = watcher.unwatch(&path);
             }
         }
         self.paths = kept;
@@ -550,15 +549,15 @@ impl WatchSet {
         // themselves. Watching the whole tree recursively is what caused the
         // event storm from `logs/` and `saves/`.
         for path in [root.to_path_buf(), root.join("hermes"), root.join("mods")] {
-            self.ensure(debouncer, &path);
+            self.ensure(watcher, &path);
         }
     }
 
-    fn ensure(&mut self, debouncer: &mut Debouncer<RecommendedWatcher>, path: &Path) {
+    fn ensure(&mut self, watcher: &mut RecommendedWatcher, path: &Path) {
         if !path.is_dir() || self.paths.iter().any(|existing| existing.as_path() == path) {
             return;
         }
-        match debouncer.watcher().watch(path, RecursiveMode::NonRecursive) {
+        match watcher.watch(path, RecursiveMode::NonRecursive) {
             Ok(()) => {
                 debug!(path = %path.display(), "watching path");
                 self.paths.push(path.to_path_buf());
@@ -568,7 +567,7 @@ impl WatchSet {
     }
 }
 
-/// Whether a debounced batch touches something the state machine cares about.
+/// Whether an event touches something the state machine cares about.
 /// `hermes/alive` heartbeats and other noisy files are ignored so they never
 /// trigger a full tick.
 fn is_relevant(path: &Path) -> bool {
@@ -588,8 +587,25 @@ fn is_relevant(path: &Path) -> bool {
         == Some("mods")
 }
 
-/// Event-driven observer. Blocks on the debouncer channel instead of polling,
+/// Whether the event kind can change file contents or directory entries.
+/// inotify also reports `IN_OPEN`/`IN_ACCESS`/`IN_CLOSE_NOWRITE`, which our own
+/// reads cause; only a close after writing is relevant among access events.
+fn is_change(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        EventKind::Access(_) => false,
+        _ => true,
+    }
+}
+
+/// Event-driven observer. Blocks on the watcher channel instead of polling,
 /// and watches only the instance root plus `hermes/` and `mods/` non-recursively.
+///
+/// Events are not debounced: a pause-menu change must center the cursor right
+/// away, and a trailing debounce delays every state change by its timeout.
+/// Bursts are coalesced by draining queued signals before a tick, and
+/// [`Engine::tick`] skips unchanged files by their `stat` fingerprint and
+/// ignores partial JSON, so a burst costs at most a few cheap ticks.
 pub fn spawn_observer<F>(engine: Arc<Mutex<Engine>>, mut on_event: F) -> ObserverHandle
 where
     F: FnMut(ObserverEvent) + Send + 'static,
@@ -600,24 +616,24 @@ where
     let handle_wake = wake.clone();
     let join = thread::spawn(move || {
         let handler = wake.clone();
-        let mut debouncer = match new_debouncer(DEBOUNCE, move |res: DebounceEventResult| match res
-        {
-            Ok(events) => {
-                if events.iter().any(|event| is_relevant(&event.path)) {
-                    let _ = handler.try_send(Signal::Change);
+        let mut watcher =
+            match notify::recommended_watcher(move |res: notify::Result<Event>| match res {
+                Ok(event) => {
+                    if is_change(&event.kind) && event.paths.iter().any(|path| is_relevant(path)) {
+                        let _ = handler.try_send(Signal::Change);
+                    }
                 }
-            }
-            Err(err) => {
-                debug!(%err, "file watcher error");
-                let _ = handler.try_send(Signal::Wake);
-            }
-        }) {
-            Ok(debouncer) => debouncer,
-            Err(err) => {
-                warn!(%err, "could not start file watcher");
-                return;
-            }
-        };
+                Err(err) => {
+                    debug!(%err, "file watcher error");
+                    let _ = handler.try_send(Signal::Wake);
+                }
+            }) {
+                Ok(watcher) => watcher,
+                Err(err) => {
+                    warn!(%err, "could not start file watcher");
+                    return;
+                }
+            };
 
         {
             let mut engine = lock(&engine);
@@ -632,6 +648,9 @@ where
             let Ok(_signal) = rx.recv() else {
                 break;
             };
+            // Coalesce a burst (for example truncate + write + close) into one
+            // tick; the tick reads the latest state anyway.
+            while rx.try_recv().is_ok() {}
             if stop_thread.load(Ordering::SeqCst) {
                 break;
             }
@@ -644,7 +663,7 @@ where
                     engine.store.dir().to_path_buf(),
                 )
             };
-            watches.reconcile(&mut debouncer, observing, root.as_deref(), &state_dir);
+            watches.reconcile(&mut watcher, observing, root.as_deref(), &state_dir);
             if !observing {
                 continue;
             }
@@ -663,8 +682,8 @@ where
                 on_event(event);
             }
         }
-        // Dropping the debouncer stops its worker threads.
-        drop(debouncer);
+        // Dropping the watcher stops its inotify thread.
+        drop(watcher);
     });
 
     ObserverHandle {
