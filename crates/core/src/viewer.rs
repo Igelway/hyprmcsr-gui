@@ -15,7 +15,7 @@ use tracing::{info, warn};
 use crate::commands::{ChildEnv, spawn_detached};
 use crate::config::{Profile, ViewerConfig};
 use crate::error::Result;
-use crate::hyprland::{Hyprland, WindowPlacement};
+use crate::hyprland::{Hyprland, Monitor, WindowPlacement};
 use crate::paths::{Env, expand_tilde};
 use crate::state::StateStore;
 
@@ -45,7 +45,11 @@ pub fn args(config: &ViewerConfig, capture_monitor: Option<&str>, env: &Env) -> 
     if let Some(monitor) = &config.monitor {
         args.extend(["--monitor".to_string(), monitor.trim().to_string()]);
     }
-    if let Some([x, y]) = config.zoom {
+    // A fixed crop is independent of the window size, an explicit magnification
+    // is not: the crop wins when both are set.
+    if let Some([w, h]) = config.crop {
+        args.extend(["--crop".to_string(), w.to_string(), h.to_string()]);
+    } else if let Some([x, y]) = config.zoom {
         args.extend(["--zoom".to_string(), x.to_string(), y.to_string()]);
     }
     if let Some(overlay) = &config.overlay {
@@ -123,10 +127,13 @@ pub fn args_match(store: &StateStore, wanted: &[String]) -> bool {
 
 /// Symbolic `viewer.monitor` value: the monitor the game is *not* on.
 pub const SECONDARY_MONITOR: &str = "secondary";
+/// Symbolic `viewer.monitor` value: the monitor the game is on.
+pub const PRIMARY_MONITOR: &str = "primary";
 
-/// Replaces a symbolic `viewer.monitor` (`secondary`) with a real output name.
-/// The Monitors tab's secondary output wins when it is connected; otherwise the
-/// first enabled output that is not the capture monitor is used.
+/// Replaces a symbolic `viewer.monitor` (`secondary` or `primary`) with a real
+/// output name. The Monitors tab's output of that role wins when it is
+/// connected; `secondary` otherwise takes the first enabled output that is not
+/// the capture monitor, `primary` the capture monitor (where the game runs).
 pub fn resolve_config(
     config: &ViewerConfig,
     profile: &Profile,
@@ -134,8 +141,10 @@ pub fn resolve_config(
     capture: Option<&str>,
 ) -> ViewerConfig {
     let mut resolved = config.clone();
-    if resolved.monitor.as_deref() == Some(SECONDARY_MONITOR) {
-        resolved.monitor = secondary_monitor(profile, hypr, capture);
+    match config.monitor.as_deref() {
+        Some(SECONDARY_MONITOR) => resolved.monitor = secondary_monitor(profile, hypr, capture),
+        Some(PRIMARY_MONITOR) => resolved.monitor = primary_monitor(profile, hypr, capture),
+        _ => {}
     }
     resolved
 }
@@ -154,6 +163,85 @@ fn secondary_monitor(profile: &Profile, hypr: &Hyprland, capture: Option<&str>) 
         }
     }
     monitors.into_iter().next().map(|monitor| monitor.name)
+}
+
+fn primary_monitor(profile: &Profile, hypr: &Hyprland, capture: Option<&str>) -> Option<String> {
+    let monitors: Vec<_> = hypr
+        .monitors()
+        .ok()?
+        .into_iter()
+        .filter(|monitor| !monitor.disabled)
+        .collect();
+    let configured = profile.monitors.as_ref().map(|m| m.primary().to_string());
+    if let Some(configured) = configured {
+        if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == configured) {
+            return Some(monitor.name.clone());
+        }
+    }
+    // The game's monitor is the natural fallback for "primary".
+    if let Some(capture) = capture {
+        if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == capture) {
+            return Some(monitor.name.clone());
+        }
+    }
+    monitors.into_iter().next().map(|monitor| monitor.name)
+}
+
+/// A viewer window size: pixels, or a fraction of the monitor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WindowSize {
+    Pixels(u32, u32),
+    Fraction(f64, f64),
+}
+
+/// Parses `viewer.size`: `"960x540"` in pixels, `"50%x50%"` of the monitor, or
+/// a single percentage for both axes. `None` for anything unparsable.
+pub fn parse_window_size(spec: &str) -> Option<WindowSize> {
+    let spec = spec.trim();
+    let (w, h) = match spec.split_once(['x', 'X']) {
+        Some((w, h)) => (w.trim(), h.trim()),
+        None => (spec, spec),
+    };
+    let fraction = |part: &str| -> Option<f64> {
+        let value = part.strip_suffix('%')?.trim().parse::<f64>().ok()?;
+        (value.is_finite() && value > 0.0).then_some(value / 100.0)
+    };
+    let pixels = |part: &str| -> Option<u32> { part.parse::<u32>().ok().filter(|p| *p > 0) };
+    if let (Some(w), Some(h)) = (fraction(w), fraction(h)) {
+        return Some(WindowSize::Fraction(w, h));
+    }
+    match (pixels(w), pixels(h)) {
+        (Some(w), Some(h)) => Some(WindowSize::Pixels(w, h)),
+        _ => None,
+    }
+}
+
+/// The viewer window rectangle on `monitor`: absolute `(x, y, width, height)`
+/// in layout coordinates. `viewer.size` shrinks the window from the monitor's
+/// size, `viewer.position` shifts it away from the monitor's top-left corner.
+/// Both are clamped, so the window never leaves the monitor.
+pub fn window_rect(monitor: &Monitor, config: &ViewerConfig) -> (i32, i32, u32, u32) {
+    let (monitor_w, monitor_h) = monitor.logical_size();
+    let (full_w, full_h) = (monitor_w.round().max(1.0), monitor_h.round().max(1.0));
+    let (width, height) = match config.size.as_deref().map(str::trim) {
+        Some(spec) if !spec.is_empty() => match parse_window_size(spec) {
+            Some(WindowSize::Pixels(w, h)) => (w as f64, h as f64),
+            Some(WindowSize::Fraction(w, h)) => (full_w * w, full_h * h),
+            None => (full_w, full_h),
+        },
+        _ => (full_w, full_h),
+    };
+    let width = width.round().clamp(1.0, full_w);
+    let height = height.round().clamp(1.0, full_h);
+    let [offset_x, offset_y] = config.position.unwrap_or([0, 0]);
+    let x = (offset_x.max(0) as f64).min(full_w - width);
+    let y = (offset_y.max(0) as f64).min(full_h - height);
+    (
+        monitor.x.round() as i32 + x as i32,
+        monitor.y.round() as i32 + y as i32,
+        width as u32,
+        height as u32,
+    )
 }
 
 /// The viewer's window address, if the window is mapped.
@@ -209,11 +297,13 @@ pub fn install_focus_rule(hypr: &Hyprland) -> Result<()> {
 }
 
 /// Turns the freshly mapped (fullscreen, at the right output) viewer window into
-/// a normal floating window covering its output, pushed below every other
-/// window: Ninjabrain or notes stay visible on top of it.
-pub fn prepare_window(hypr: &Hyprland, address: &str, monitor: Option<&str>) {
+/// a normal floating window on its output, pushed below every other window:
+/// Ninjabrain or notes stay visible on top of it. `viewer.size` and
+/// `viewer.position` shrink and move it, so it does not have to cover the whole
+/// monitor.
+pub fn prepare_window(hypr: &Hyprland, address: &str, config: &ViewerConfig) {
     // Without a monitor the viewer is a plain window, not a full-output panel.
-    let Some(monitor) = monitor else {
+    let Some(monitor) = config.monitor.as_deref() else {
         disable_animations(hypr, address);
         return;
     };
@@ -230,17 +320,9 @@ pub fn prepare_window(hypr: &Hyprland, address: &str, monitor: Option<&str>) {
         Err(err) => warn!(%err, "could not read the viewer window state"),
     }
     if let Ok(Some(output)) = hypr.monitor_by_id_or_name(monitor) {
-        let (width, height) = output.logical_size();
-        let placement = WindowPlacement::Corner {
-            x: output.x.round() as i32,
-            y: output.y.round() as i32,
-        };
-        if let Err(err) = hypr.resize_and_place(
-            address,
-            width.round() as u32,
-            height.round() as u32,
-            placement,
-        ) {
+        let (x, y, width, height) = window_rect(&output, config);
+        let placement = WindowPlacement::Corner { x, y };
+        if let Err(err) = hypr.resize_and_place(address, width, height, placement) {
             warn!(%err, "could not place the viewer window");
         }
     }
@@ -265,7 +347,7 @@ pub fn preload(
     }
     start(config, capture_monitor, store, env_base, env);
     let game_window = game_window.to_string();
-    let viewer_monitor = config.monitor.clone();
+    let viewer_config = config.clone();
     std::thread::spawn(move || {
         let hypr = Hyprland::process();
         for _ in 0..30 {
@@ -273,7 +355,7 @@ pub fn preload(
             let Some(address) = window_address(&hypr).ok().flatten() else {
                 continue;
             };
-            prepare_window(&hypr, &address, viewer_monitor.as_deref());
+            prepare_window(&hypr, &address, &viewer_config);
             if let Err(err) = hypr.focus_window(&game_window) {
                 warn!(%err, "could not hand focus back to the game window");
             }
@@ -366,6 +448,7 @@ mod tests {
             zoom: Some([32.0, 2.0]),
             overlay: Some("~/o.png".into()),
             fps: Some(144),
+            ..Default::default()
         };
         assert_eq!(
             args(&cfg, Some("DP-4"), &env()),
@@ -384,6 +467,19 @@ mod tests {
             ]
         );
         assert!(args(&ViewerConfig::default(), None, &env()).is_empty());
+        // A fixed crop replaces the magnification: it survives window resizes.
+        assert_eq!(
+            args(
+                &ViewerConfig {
+                    crop: Some([60, 540]),
+                    zoom: Some([32.0, 2.0]),
+                    ..Default::default()
+                },
+                None,
+                &env()
+            ),
+            ["--crop", "60", "540"]
+        );
         // The monitor of the game window is the capture fallback.
         assert_eq!(
             args(&ViewerConfig::default(), Some("DP-9"), &env()),
@@ -442,6 +538,132 @@ mod tests {
         };
         let resolved = resolve_config(&config, &profile, &hypr, Some("DP-9"));
         assert_eq!(resolved.monitor.as_deref(), Some("DP-4"));
+    }
+
+    #[test]
+    fn primary_monitor_resolves_to_the_game_output() {
+        struct Fake(&'static str);
+        impl crate::hyprland::HyprctlRunner for Fake {
+            fn run(&self, _args: &[String]) -> Result<String> {
+                Ok(self.0.to_string())
+            }
+        }
+        let monitors = r#"[
+            {"id":"0","name":"DP-2","width":1920,"height":1080,"scale":1,"refreshRate":60,"disabled":false,"focused":false},
+            {"id":"2","name":"DP-4","width":2560,"height":1440,"scale":1.25,"refreshRate":120,"disabled":false,"focused":true},
+            {"id":"3","name":"DP-9","width":1920,"height":1080,"scale":1,"refreshRate":144,"disabled":false,"focused":false}
+        ]"#;
+        let hypr = Hyprland::with_runner(crate::hyprland::IpcMode::Lua, Box::new(Fake(monitors)));
+        let config = ViewerConfig {
+            monitor: Some(PRIMARY_MONITOR.to_string()),
+            ..Default::default()
+        };
+
+        // The Monitors tab's primary output wins when it is connected.
+        let profile = Profile {
+            monitors: Some(serde_json::from_str(r#"{"primary":"DP-9"}"#).unwrap()),
+            ..Default::default()
+        };
+        let resolved = resolve_config(&config, &profile, &hypr, Some("DP-4"));
+        assert_eq!(resolved.monitor.as_deref(), Some("DP-9"));
+
+        // A configured primary that is not connected falls back to the capture
+        // monitor (the game's output).
+        let profile = Profile {
+            monitors: Some(serde_json::from_str(r#"{"primary":"HDMI-A-1"}"#).unwrap()),
+            ..Default::default()
+        };
+        let resolved = resolve_config(&config, &profile, &hypr, Some("DP-4"));
+        assert_eq!(resolved.monitor.as_deref(), Some("DP-4"));
+
+        // Without a capture monitor the first enabled output is used.
+        let resolved = resolve_config(&config, &Profile::default(), &hypr, None);
+        assert_eq!(resolved.monitor.as_deref(), Some("DP-2"));
+    }
+
+    #[test]
+    fn window_size_specs() {
+        assert_eq!(
+            parse_window_size("960x540"),
+            Some(WindowSize::Pixels(960, 540))
+        );
+        assert_eq!(
+            parse_window_size(" 480 x 270 "),
+            Some(WindowSize::Pixels(480, 270))
+        );
+        assert_eq!(
+            parse_window_size("50%x25%"),
+            Some(WindowSize::Fraction(0.5, 0.25))
+        );
+        assert_eq!(
+            parse_window_size("50%"),
+            Some(WindowSize::Fraction(0.5, 0.5))
+        );
+        for bad in ["", "0x540", "960x", "abc", "-1x-1", "50%x540"] {
+            assert_eq!(parse_window_size(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn window_rect_shrinks_and_moves_within_the_monitor() {
+        fn monitor() -> Monitor {
+            Monitor {
+                id: "3".into(),
+                name: "DP-9".into(),
+                x: 1920.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+                scale: 1.0,
+                refresh_rate: 144.0,
+                disabled: false,
+                focused: false,
+                available_modes: Vec::new(),
+            }
+        }
+
+        // Unset: the whole monitor.
+        assert_eq!(
+            window_rect(&monitor(), &ViewerConfig::default()),
+            (1920, 0, 1920, 1080)
+        );
+
+        // Pixels, offset from the monitor's corner.
+        let config = ViewerConfig {
+            size: Some("960x540".into()),
+            position: Some([100, 200]),
+            ..Default::default()
+        };
+        assert_eq!(window_rect(&monitor(), &config), (2020, 200, 960, 540));
+
+        // Percentages of the monitor; the offset is clamped to the monitor.
+        let config = ViewerConfig {
+            size: Some("50%x50%".into()),
+            position: Some([5000, 5000]),
+            ..Default::default()
+        };
+        assert_eq!(window_rect(&monitor(), &config), (2880, 540, 960, 540));
+
+        // Too large a window and a negative offset stay on the monitor.
+        let config = ViewerConfig {
+            size: Some("4000x4000".into()),
+            position: Some([-50, -50]),
+            ..Default::default()
+        };
+        assert_eq!(window_rect(&monitor(), &config), (1920, 0, 1920, 1080));
+
+        // A scaled monitor is placed in logical coordinates.
+        let scaled = Monitor {
+            width: 2560.0,
+            height: 1440.0,
+            scale: 2.0,
+            ..monitor()
+        };
+        let config = ViewerConfig {
+            size: Some("50%x50%".into()),
+            ..Default::default()
+        };
+        assert_eq!(window_rect(&scaled, &config), (1920, 0, 640, 360));
     }
 
     #[test]

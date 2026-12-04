@@ -259,7 +259,7 @@ fn switch_impl(
             }
             // Hyprland focuses a new toplevel when it maps, so a freshly started
             // viewer takes the keyboard from the game until we hand it back.
-            refocus_after_viewer(window_address.clone(), config.monitor.clone());
+            refocus_after_viewer(window_address.clone(), config.clone());
         }
     }
 
@@ -344,7 +344,7 @@ pub fn hooks(profile: &Profile, mode: &str, entering: bool) -> Vec<crate::config
 /// viewer runs as a separate process, so we poll briefly for its window; the
 /// mode switch already focused the game, but that was before the viewer existed
 /// and Hyprland focuses a new toplevel when it maps.
-fn refocus_after_viewer(game_window: String, viewer_monitor: Option<String>) {
+fn refocus_after_viewer(game_window: String, viewer_config: crate::config::ViewerConfig) {
     std::thread::spawn(move || {
         let hypr = Hyprland::process();
         for _ in 0..20 {
@@ -359,7 +359,7 @@ fn refocus_after_viewer(game_window: String, viewer_monitor: Option<String>) {
             else {
                 continue;
             };
-            viewer::prepare_window(&hypr, &address, viewer_monitor.as_deref());
+            viewer::prepare_window(&hypr, &address, &viewer_config);
             if let Err(err) = hypr.focus_window(&game_window) {
                 warn!(%err, "could not hand focus back to the game window");
             }

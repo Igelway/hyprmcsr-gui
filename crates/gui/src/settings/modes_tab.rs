@@ -8,10 +8,32 @@ use crate::style;
 use crate::ui::{card, t_muted, tip};
 use hyprmcsr_core::config::{ModeConfig, Sensitivity, ViewerConfig};
 use hyprmcsr_core::protocol::Request;
-use hyprmcsr_core::viewer::SECONDARY_MONITOR;
+use hyprmcsr_core::viewer::{PRIMARY_MONITOR, SECONDARY_MONITOR};
 
 /// Pick-list entry for the viewer on the monitor the game is not on.
 const SECONDARY_LABEL: &str = "Second monitor (not the game's)";
+/// Pick-list entry for the viewer on the monitor the game runs on.
+const PRIMARY_LABEL: &str = "Primary monitor (the game's)";
+
+/// Pick-list label for a stored symbolic monitor value.
+fn monitor_label(value: &str) -> &str {
+    match value {
+        SECONDARY_MONITOR => SECONDARY_LABEL,
+        PRIMARY_MONITOR => PRIMARY_LABEL,
+        _ => value,
+    }
+}
+
+/// Stored value for a pick-list label.
+fn monitor_value(label: &str) -> String {
+    if label == SECONDARY_LABEL {
+        SECONDARY_MONITOR.to_string()
+    } else if label == PRIMARY_LABEL {
+        PRIMARY_MONITOR.to_string()
+    } else {
+        label.to_string()
+    }
+}
 
 fn sensitivity_text(sensitivity: Option<&Sensitivity>) -> String {
     sensitivity
@@ -49,11 +71,35 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
             _ => return Err("Viewer FPS must be a positive number."),
         },
     };
+    let crop = match (form.viewer_crop_x.trim(), form.viewer_crop_y.trim()) {
+        ("", "") => None,
+        (x, y) => match (x.parse::<u32>(), y.parse::<u32>()) {
+            (Ok(x), Ok(y)) if x > 0 && y > 0 => Some([x, y]),
+            _ => return Err("Viewer crop must be two pixel sizes > 0."),
+        },
+    };
     let overlay = form.viewer_overlay.trim();
+    let size = form.viewer_size.trim();
+    if !size.is_empty() && hyprmcsr_core::viewer::parse_window_size(size).is_none() {
+        return Err("Viewer size must be WxH (e.g. 960x540), P%xP% or a percentage.");
+    }
+    let position = match form.viewer_position.trim() {
+        "" => None,
+        text => match text.replace(['x', 'X'], ",").split_once(',') {
+            Some((x, y)) => match (x.trim().parse::<i32>(), y.trim().parse::<i32>()) {
+                (Ok(x), Ok(y)) => Some([x, y]),
+                _ => return Err("Viewer position must be X,Y in pixels (e.g. 0,0)."),
+            },
+            None => return Err("Viewer position must be X,Y in pixels (e.g. 0,0)."),
+        },
+    };
     Ok(Some(ViewerConfig {
         monitor: (!monitor.is_empty()).then(|| monitor.to_string()),
         capture: None,
         zoom,
+        crop,
+        size: (!size.is_empty()).then(|| size.to_string()),
+        position,
         overlay: (!overlay.is_empty()).then(|| overlay.to_string()),
         fps,
     }))
@@ -66,11 +112,23 @@ fn viewer_summary(viewer: Option<&ViewerConfig>) -> String {
     let mut parts = Vec::new();
     match viewer.monitor.as_deref().filter(|m| !m.is_empty()) {
         Some(SECONDARY_MONITOR) => parts.push("on the second monitor".to_string()),
+        Some(PRIMARY_MONITOR) => parts.push("on the primary monitor".to_string()),
         Some(monitor) => parts.push(format!("on {monitor}")),
         None => {}
     }
     if let Some([x, y]) = viewer.zoom {
         parts.push(format!("zoom {x}x{y}"));
+    }
+    if let Some([w, h]) = viewer.crop {
+        parts.push(format!("shows {w}x{h} px"));
+    }
+    if let Some(size) = viewer.size.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(format!("{size} big"));
+    }
+    if let Some([x, y]) = viewer.position.filter(|_| viewer.size.is_some()) {
+        if x != 0 || y != 0 {
+            parts.push(format!("at {x},{y}"));
+        }
     }
     if let Some(capture) = viewer.capture.as_deref().filter(|c| !c.is_empty()) {
         parts.push(format!("captures {capture}"));
@@ -93,6 +151,10 @@ pub struct ModeForm {
     pub viewer_monitor: String,
     pub viewer_zoom_x: String,
     pub viewer_zoom_y: String,
+    pub viewer_crop_x: String,
+    pub viewer_crop_y: String,
+    pub viewer_size: String,
+    pub viewer_position: String,
     pub viewer_overlay: String,
     pub viewer_fps: String,
 }
@@ -124,6 +186,10 @@ pub enum Message {
     ViewerMonitor(String),
     ViewerZoomX(String),
     ViewerZoomY(String),
+    ViewerCropX(String),
+    ViewerCropY(String),
+    ViewerSize(String),
+    ViewerPosition(String),
     ViewerOverlay(String),
     ViewerFps(String),
     ModeEdit(String),
@@ -148,6 +214,10 @@ impl Message {
                 | Message::ViewerMonitor(_)
                 | Message::ViewerZoomX(_)
                 | Message::ViewerZoomY(_)
+                | Message::ViewerCropX(_)
+                | Message::ViewerCropY(_)
+                | Message::ViewerSize(_)
+                | Message::ViewerPosition(_)
                 | Message::ViewerOverlay(_)
                 | Message::ViewerFps(_)
                 | Message::ModeEdit(_)
@@ -175,16 +245,12 @@ impl Tab {
             .collect();
     }
 
-    /// Monitor pick-list entries: the symbolic "second monitor" plus the
-    /// connected outputs and the stored value, which may not be connected.
+    /// Monitor pick-list entries: the two symbolic roles plus the connected
+    /// outputs and the stored value, which may not be connected.
     fn monitor_options(&self, current: &str) -> Vec<String> {
-        let mut options = vec![SECONDARY_LABEL.to_string()];
+        let mut options = vec![SECONDARY_LABEL.to_string(), PRIMARY_LABEL.to_string()];
         options.extend(self.monitors.iter().cloned());
-        let label = if current == SECONDARY_MONITOR {
-            SECONDARY_LABEL
-        } else {
-            current
-        };
+        let label = monitor_label(current);
         if !label.is_empty() && !options.iter().any(|name| name == label) {
             options.push(label.to_string());
         }
@@ -246,11 +312,7 @@ impl Tab {
                 Task::none()
             }
             Message::ViewerMonitor(value) => {
-                self.mode_form.viewer_monitor = if value == SECONDARY_LABEL {
-                    SECONDARY_MONITOR.to_string()
-                } else {
-                    value
-                };
+                self.mode_form.viewer_monitor = monitor_value(&value);
                 Task::none()
             }
             Message::ViewerZoomX(value) => {
@@ -259,6 +321,22 @@ impl Tab {
             }
             Message::ViewerZoomY(value) => {
                 self.mode_form.viewer_zoom_y = value;
+                Task::none()
+            }
+            Message::ViewerCropX(value) => {
+                self.mode_form.viewer_crop_x = value;
+                Task::none()
+            }
+            Message::ViewerCropY(value) => {
+                self.mode_form.viewer_crop_y = value;
+                Task::none()
+            }
+            Message::ViewerSize(value) => {
+                self.mode_form.viewer_size = value;
+                Task::none()
+            }
+            Message::ViewerPosition(value) => {
+                self.mode_form.viewer_position = value;
                 Task::none()
             }
             Message::ViewerOverlay(value) => {
@@ -297,6 +375,21 @@ impl Tab {
                     viewer_zoom_y: viewer
                         .and_then(|viewer| viewer.zoom)
                         .map(|zoom| zoom[1].to_string())
+                        .unwrap_or_default(),
+                    viewer_crop_x: viewer
+                        .and_then(|viewer| viewer.crop)
+                        .map(|crop| crop[0].to_string())
+                        .unwrap_or_default(),
+                    viewer_crop_y: viewer
+                        .and_then(|viewer| viewer.crop)
+                        .map(|crop| crop[1].to_string())
+                        .unwrap_or_default(),
+                    viewer_size: viewer
+                        .and_then(|viewer| viewer.size.clone())
+                        .unwrap_or_default(),
+                    viewer_position: viewer
+                        .and_then(|viewer| viewer.position)
+                        .map(|[x, y]| format!("{x},{y}"))
                         .unwrap_or_default(),
                     viewer_overlay: viewer
                         .and_then(|viewer| viewer.overlay.clone())
@@ -560,10 +653,8 @@ impl Tab {
             let monitor = self.mode_form.viewer_monitor.clone();
             let monitor_selected = if monitor.is_empty() {
                 None
-            } else if monitor == SECONDARY_MONITOR {
-                Some(SECONDARY_LABEL.to_string())
             } else {
-                Some(monitor.clone())
+                Some(monitor_label(&monitor).to_string())
             };
             viewer_fields = viewer_fields
                 .push(
@@ -602,6 +693,55 @@ impl Tab {
                     .spacing(10),
                 )
                 .push(
+                    row![
+                        column![
+                            t_muted("Crop X"),
+                            text_input("optional", &self.mode_form.viewer_crop_x)
+                                .on_input(Message::ViewerCropX)
+                                .width(Length::Fixed(120.0)),
+                        ]
+                        .spacing(4),
+                        column![
+                            t_muted("Crop Y"),
+                            text_input("optional", &self.mode_form.viewer_crop_y)
+                                .on_input(Message::ViewerCropY)
+                                .width(Length::Fixed(120.0)),
+                        ]
+                        .spacing(4),
+                    ]
+                    .spacing(10),
+                )
+                .push(
+                    t_muted(
+                        "Crop = visible game pixels (e.g. 60x540 for Boat Eye). The zoom then \
+                         follows from the viewer size and stays the same field of view when the \
+                         window is resized; it wins over zoom X/Y.",
+                    )
+                    .size(11),
+                )
+                .push(
+                    row![
+                        column![
+                            t_muted("Viewer size"),
+                            text_input("100%, 960x540 or 50%x50%", &self.mode_form.viewer_size)
+                                .on_input(Message::ViewerSize)
+                                .width(Length::Fixed(200.0)),
+                        ]
+                        .spacing(4),
+                        column![
+                            t_muted("Viewer position"),
+                            text_input(
+                                "0,0 – offset on the monitor",
+                                &self.mode_form.viewer_position
+                            )
+                            .on_input(Message::ViewerPosition)
+                            .width(Length::Fixed(200.0)),
+                        ]
+                        .spacing(4),
+                    ]
+                    .spacing(10),
+                )
+                .push(
                     column![
                         t_muted("Overlay"),
                         text_input(
@@ -617,7 +757,9 @@ impl Tab {
                         "The measuring ruler is generated; a PNG path replaces it and \"none\" \
                          turns the overlay off. The viewer starts once at game launch and stays \
                          black on its monitor; entering the mode shows the magnified centre of \
-                         the game window's monitor (the session monitor from the Monitors tab).",
+                         the game window's monitor (the session monitor from the Monitors tab). \
+                         Size and position are optional: without them the viewer fills its \
+                         monitor.",
                     )
                     .size(11),
                 );
@@ -715,7 +857,7 @@ impl Tab {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, ModeForm, Tab, viewer_from_form};
+    use super::*;
     use crate::app::Shared;
     use crate::settings::Data;
     use hyprmcsr_core::config::{Command, ModeConfig, ModeSwitch, Profile, Sensitivity};
@@ -1003,11 +1145,48 @@ mod tests {
             Some(SECONDARY_MONITOR.to_string())
         );
 
+        let mut primary = form();
+        primary.viewer_monitor = PRIMARY_MONITOR.to_string();
+        assert_eq!(
+            viewer_from_form(&primary).unwrap().unwrap().monitor,
+            Some(PRIMARY_MONITOR.to_string())
+        );
+
+        let mut sized = form();
+        sized.viewer_size = " 960x540 ".to_string();
+        sized.viewer_position = " 100 , 200 ".to_string();
+        let viewer = viewer_from_form(&sized).unwrap().unwrap();
+        assert_eq!(viewer.size.as_deref(), Some("960x540"));
+        assert_eq!(viewer.position, Some([100, 200]));
+
+        let mut cropped = form();
+        cropped.viewer_crop_x = "60".to_string();
+        cropped.viewer_crop_y = "540".to_string();
+        assert_eq!(
+            viewer_from_form(&cropped).unwrap().unwrap().crop,
+            Some([60, 540])
+        );
+
+        // Empty size/position keep the viewer on the whole monitor.
+        let viewer = viewer_from_form(&form()).unwrap().unwrap();
+        assert_eq!(viewer.size, None);
+        assert_eq!(viewer.position, None);
+
         let disabled = ModeForm {
             viewer_enabled: false,
             ..form()
         };
         assert!(viewer_from_form(&disabled).unwrap().is_none());
+    }
+
+    #[test]
+    fn monitor_labels_round_trip() {
+        for value in [SECONDARY_MONITOR, PRIMARY_MONITOR, "DP-2", ""] {
+            assert_eq!(monitor_value(monitor_label(value)), value);
+        }
+        assert_eq!(monitor_label(SECONDARY_MONITOR), SECONDARY_LABEL);
+        assert_eq!(monitor_label(PRIMARY_MONITOR), PRIMARY_LABEL);
+        assert_eq!(monitor_label("DP-2"), "DP-2");
     }
 
     #[test]
@@ -1027,5 +1206,18 @@ mod tests {
         let mut good_fps = form();
         good_fps.viewer_fps = "144".to_string();
         assert_eq!(viewer_from_form(&good_fps).unwrap().unwrap().fps, Some(144));
+
+        let mut bad_size = form();
+        bad_size.viewer_size = "960x".to_string();
+        assert!(viewer_from_form(&bad_size).is_err());
+
+        let mut bad_position = form();
+        bad_position.viewer_position = "100".to_string();
+        assert!(viewer_from_form(&bad_position).is_err());
+
+        let mut bad_crop = form();
+        bad_crop.viewer_crop_x = "0".to_string();
+        bad_crop.viewer_crop_y = "540".to_string();
+        assert!(viewer_from_form(&bad_crop).is_err());
     }
 }
