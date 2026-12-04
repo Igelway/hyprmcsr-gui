@@ -1236,7 +1236,57 @@ mod tests {
     }
 
     #[test]
-    fn failed_world_cleanup_save_restores_on_destroy() {
+    fn world_cleanup_save_writes_profile_and_removes_legacy_command() {
+        let mut settings = settings_with(Profile {
+            on_destroy: vec![
+                Command::Simple("echo before".to_string()),
+                Command::Simple("$HYPRMCSR delete-old-worlds \"Old .*\" 50".to_string()),
+                Command::Simple("echo after".to_string()),
+            ],
+            ..Profile::default()
+        });
+        settings
+            .system_tab
+            .sync_world_cleanup(&settings.data.config);
+        assert!(settings.system_tab.world_cleanup_enabled);
+        assert_eq!(settings.system_tab.world_regex, "Old .*");
+        assert_eq!(settings.system_tab.world_keep, "50");
+        let mut shared = Shared::default();
+
+        let _ = settings.system_tab.update(
+            super::system_tab::Message::WorldRegex("Random Speedrun .*".to_string()),
+            &mut settings.data,
+            &mut shared,
+        );
+        let _ = settings.system_tab.update(
+            super::system_tab::Message::WorldKeep("10".to_string()),
+            &mut settings.data,
+            &mut shared,
+        );
+        let _ = settings.system_tab.update(
+            super::system_tab::Message::WorldCleanupSave,
+            &mut settings.data,
+            &mut shared,
+        );
+        assert!(shared.busy, "{}", shared.error_text());
+
+        let edited = settings.data.config.as_ref().expect("profile");
+        let cleanup = edited.world_cleanup.as_ref().expect("worldCleanup");
+        assert!(cleanup.enabled());
+        assert_eq!(cleanup.regex(), "Random Speedrun .*");
+        assert_eq!(cleanup.keep(), 10);
+        assert_eq!(
+            edited
+                .on_destroy
+                .iter()
+                .map(|command| command.exec())
+                .collect::<Vec<_>>(),
+            ["echo before", "echo after"]
+        );
+    }
+
+    #[test]
+    fn failed_world_cleanup_save_restores_profile() {
         let mut settings = settings_with(Profile {
             on_destroy: vec![Command::Simple(
                 "$HYPRMCSR delete-old-worlds \"Old .*\" 50".to_string(),
@@ -1266,9 +1316,13 @@ mod tests {
         );
         assert!(shared.busy, "{}", shared.error_text());
         assert!(
-            settings.data.config.as_ref().expect("profile").on_destroy[0]
-                .exec()
-                .contains("Random Speedrun")
+            settings
+                .data
+                .config
+                .as_ref()
+                .expect("profile")
+                .world_cleanup
+                .is_some()
         );
 
         let _ = settings.update(
@@ -1288,6 +1342,7 @@ mod tests {
             shared.error_text()
         );
         let restored = settings.data.config.as_ref().expect("profile");
+        assert!(restored.world_cleanup.is_none());
         assert_eq!(restored.on_destroy.len(), 1);
         assert_eq!(
             restored.on_destroy[0].exec(),

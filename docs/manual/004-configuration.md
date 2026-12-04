@@ -74,6 +74,8 @@ through the daemon; it preserves unknown top-level fields.
 - **`stateDir`**: optional state directory override.
 - **`monitors`**: optional session monitor layout added by the Rust rewrite; see
   [../CONFIG.md](../CONFIG.md).
+- **`worldCleanup`**: optional automatic cleanup on session stop
+  (`enabled`, `regex`, `keep`); see [../CONFIG.md](../CONFIG.md).
 
 ### Modes and sizes
 

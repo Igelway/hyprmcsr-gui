@@ -138,6 +138,12 @@ current contract.
     }
   },
 
+  "worldCleanup": {                    // optional automatic cleanup on stop
+    "enabled": false,
+    "regex": "^Random Speedrun ",
+    "keep": 50
+  },
+
   "onStart":       [ Command, ... ],
   "onDestroy":     [ Command, ... ],
   "onToggleBinds": [ Command, ... ],
@@ -275,6 +281,32 @@ from the process working directory, sessions are started with `baseDir` as cwd.
   observer follows the launched instance. Without the wrapper, the selected
   instance's Minecraft root is written to state before launch.
 
+### Automatic world cleanup (`worldCleanup`)
+
+`worldCleanup` is optional and configures the retry-safe cleanup that runs once
+when a session stops, after the ordinary `onDestroy` commands. It is not a
+shell command: the daemon deletes directly through the same world-retention
+logic as `hyprmcsr delete-old-worlds` and the `worlds.delete` RPC.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Run the cleanup on session stop |
+| `regex` | string | `"^Random Speedrun "` | Rust regex matched against world directory names |
+| `keep` | integer | `50` | Keep the `keep` newest matching worlds; `0` is allowed |
+
+Only directories directly inside the instance's `saves` folder are considered.
+The oldest matching worlds are deleted first. Invalid `regex` values and a
+negative or too-large `keep` are typed profile validation errors.
+
+Older profiles may still contain the managed legacy command
+`$HYPRMCSR delete-old-worlds "<regex>" <keep>` in `onDestroy`. When
+`worldCleanup` is absent, the daemon and GUI use that command as a read-only
+fallback so the profile keeps cleaning up. The legacy command is skipped by the
+ordinary `onDestroy` runner in that case, so cleanup still runs exactly once.
+The GUI writes `worldCleanup` and removes the managed legacy entry on save.
+When both forms are present, `worldCleanup` wins (including `enabled: false`).
+Unrelated `onDestroy` commands are preserved in order.
+
 ### Defaults used by the code (matching the reference)
 
 | Field | Default |
@@ -282,6 +314,9 @@ from the process working directory, sessions are started with `baseDir` as cwd.
 | `autoDestroyOnExit` | `true` |
 | `observeState.enabled` (and `observeLog`) | `true` |
 | `launcher` | `"prism"` |
+| `worldCleanup.enabled` | `false` |
+| `worldCleanup.regex` | `"^Random Speedrun "` |
+| `worldCleanup.keep` | `50` |
 | `prismLauncher.flatpak` | `false` |
 | `prismLauncher.autoLaunch` | `false` |
 | `mcsrLauncher.autoLaunch` | `false` |
@@ -361,7 +396,8 @@ renames/edits and deletes `jar` entries through the daemon
 
 ## New keys
 
-The Rust project adds exactly one profile key: the optional `monitors` object
-described above. It is documented with defaults and is absent from existing
-profiles unless the GUI writes it. Daemon metadata lives in separate runtime
-files listed above and is not written into profile JSON.
+The Rust project adds two profile keys: the optional `monitors` object and the
+optional `worldCleanup` object described above. Both are documented with
+defaults and are absent from existing profiles unless the GUI writes them.
+Daemon metadata lives in separate runtime files listed above and is not written
+into profile JSON.

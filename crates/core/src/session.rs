@@ -400,10 +400,16 @@ pub fn destroy(
 
     let snapshot = store.snapshot()?;
     let env = ChildEnv::from_state(paths, &snapshot);
-    if !profile.on_destroy.is_empty() {
+    let on_destroy: Vec<_> = profile
+        .on_destroy
+        .iter()
+        .filter(|command| config::parse_legacy_world_cleanup(command.exec()).is_none())
+        .cloned()
+        .collect();
+    if !on_destroy.is_empty() {
         let log_dir = paths.log_dir()?;
         let results = crate::commands::run_commands(
-            &profile.on_destroy,
+            &on_destroy,
             &env,
             Some(&log_dir),
             Some("onDestroy"),
@@ -417,6 +423,8 @@ pub fn destroy(
             }
         }
     }
+
+    run_world_cleanup(paths, profile, store, &mut report);
 
     if profile
         .monitors
@@ -448,6 +456,39 @@ pub fn destroy(
 
     store.clear_transient()?;
     Ok(report)
+}
+
+/// Applies the profile's automatic world cleanup once per session stop. The
+/// structured setting wins over the legacy onDestroy command; missing roots and
+/// cleanup errors become warnings so the rest of the stop still succeeds.
+fn run_world_cleanup(
+    paths: &Paths,
+    profile: &Profile,
+    store: &StateStore,
+    report: &mut DestroyReport,
+) {
+    let Some(cleanup) = profile.effective_world_cleanup() else {
+        return;
+    };
+    if !cleanup.enabled() {
+        return;
+    }
+    match crate::worlds::delete(
+        paths,
+        profile,
+        store,
+        cleanup.regex(),
+        cleanup.keep() as usize,
+        None,
+    ) {
+        Ok(deleted) if !deleted.is_empty() => {
+            info!(count = deleted.len(), "deleted old Minecraft worlds");
+        }
+        Ok(_) => {}
+        Err(err) => report
+            .warnings
+            .push(format!("automatic world cleanup failed: {err}")),
+    }
 }
 
 pub fn stop_observer_process(store: &StateStore, exclude_pid: Option<u32>) -> Result<()> {
@@ -738,6 +779,168 @@ mod tests {
             ..Default::default()
         });
         assert!(minecraft_launch_configured(&mcsr));
+    }
+
+    fn destroy_fixture(dir: &std::path::Path) -> (crate::paths::Paths, StateStore, Hyprland) {
+        let env = crate::paths::Env {
+            config_home: Some(dir.join("cfg")),
+            home: Some(dir.join("home")),
+            runtime_dir: Some(dir.join("run")),
+            cache_home: Some(dir.join("cache")),
+            data_home: Some(dir.join("data")),
+            uid: 1000,
+            profile: Some("default".into()),
+        };
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let paths = crate::paths::Paths::discover(None, env).unwrap();
+        let store = StateStore::new(dir.join("state"));
+        std::fs::create_dir_all(store.dir()).unwrap();
+        let hypr = Hyprland::with_runner(
+            IpcMode::Legacy,
+            Box::new(FakeHypr {
+                clients: Mutex::new("[]".into()),
+                monitors: Mutex::new("[]".into()),
+                sensitivity: Mutex::new(None),
+            }),
+        );
+        (paths, store, hypr)
+    }
+
+    fn touch(dir: &std::path::Path, name: &str, age_secs: u64) {
+        let path = dir.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        let time = std::time::SystemTime::now() - Duration::from_secs(age_secs);
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    fn cleanup(regex: &str, keep: u32) -> crate::config::WorldCleanup {
+        crate::config::WorldCleanup {
+            enabled: Some(true),
+            regex: Some(regex.to_string()),
+            keep: Some(keep as i64),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn destroy_deletes_worlds_only_when_enabled_and_uses_the_resolved_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, store, hypr) = destroy_fixture(dir.path());
+        let mc = dir.path().join("mc");
+        let saves = mc.join("saves");
+        touch(&saves, "old world", 300);
+        touch(&saves, "new world", 100);
+        store.set_minecraft_root(mc.to_str().unwrap()).unwrap();
+
+        let profile = Profile {
+            world_cleanup: Some(cleanup("^old ", 0)),
+            ..Default::default()
+        };
+        destroy(&paths, &profile, &hypr, &store, None).unwrap();
+        assert!(!saves.join("old world").is_dir());
+        assert!(saves.join("new world").is_dir());
+    }
+
+    #[test]
+    fn destroy_uses_structured_cleanup_once_when_legacy_also_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, store, hypr) = destroy_fixture(dir.path());
+        let mc = dir.path().join("mc");
+        let saves = mc.join("saves");
+        touch(&saves, "legacy world", 300);
+        touch(&saves, "structured world", 200);
+        store.set_minecraft_root(mc.to_str().unwrap()).unwrap();
+
+        let profile = Profile {
+            world_cleanup: Some(cleanup("^structured ", 0)),
+            on_destroy: vec![config::Command::Simple(
+                "$HYPRMCSR delete-old-worlds \"^legacy \" 0".to_string(),
+            )],
+            ..Default::default()
+        };
+        destroy(&paths, &profile, &hypr, &store, None).unwrap();
+        assert!(!saves.join("structured world").is_dir());
+        assert!(
+            saves.join("legacy world").is_dir(),
+            "the structured setting must win and the legacy command must not run"
+        );
+    }
+
+    #[test]
+    fn destroy_uses_legacy_cleanup_as_a_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, store, hypr) = destroy_fixture(dir.path());
+        let mc = dir.path().join("mc");
+        let saves = mc.join("saves");
+        touch(&saves, "legacy world", 300);
+        touch(&saves, "other world", 100);
+        store.set_minecraft_root(mc.to_str().unwrap()).unwrap();
+
+        let profile = Profile {
+            on_destroy: vec![config::Command::Simple(
+                "$HYPRMCSR delete-old-worlds \"^legacy \" 0".to_string(),
+            )],
+            ..Default::default()
+        };
+        let report = destroy(&paths, &profile, &hypr, &store, None).unwrap();
+        assert!(!saves.join("legacy world").is_dir());
+        assert!(saves.join("other world").is_dir());
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("onDestroy command failed")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn disabled_cleanup_does_not_delete_or_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, store, hypr) = destroy_fixture(dir.path());
+        let mc = dir.path().join("mc");
+        let saves = mc.join("saves");
+        touch(&saves, "keep world", 300);
+        store.set_minecraft_root(mc.to_str().unwrap()).unwrap();
+
+        let profile = Profile {
+            world_cleanup: Some(crate::config::WorldCleanup {
+                enabled: Some(false),
+                regex: Some("^keep ".to_string()),
+                keep: Some(0),
+                ..Default::default()
+            }),
+            on_destroy: vec![config::Command::Simple(
+                "$HYPRMCSR delete-old-worlds \"^keep \" 0".to_string(),
+            )],
+            ..Default::default()
+        };
+        let report = destroy(&paths, &profile, &hypr, &store, None).unwrap();
+        assert!(saves.join("keep world").is_dir());
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn missing_root_warns_but_does_not_fail_the_session_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, store, hypr) = destroy_fixture(dir.path());
+        let profile = Profile {
+            world_cleanup: Some(cleanup("^world ", 0)),
+            ..Default::default()
+        };
+
+        let report = destroy(&paths, &profile, &hypr, &store, None)
+            .expect("a missing Minecraft root must not fail the stop");
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("automatic world cleanup failed"))
+            .unwrap_or_else(|| panic!("no cleanup warning in {:?}", report.warnings));
+        assert!(warning.contains("minecraft_root"), "{warning}");
     }
 
     #[test]
