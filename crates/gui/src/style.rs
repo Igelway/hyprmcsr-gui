@@ -259,6 +259,18 @@ pub fn key_bound(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// Full-window dim layer behind a modal. Clicking it dismisses the modal.
+pub fn scrim(_theme: &Theme, _status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(Color {
+            a: 0.62,
+            ..Color::BLACK
+        })),
+        text_color: Color::TRANSPARENT,
+        ..button::Style::default()
+    }
+}
+
 pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
     let border = if matches!(status, button::Status::Hovered) {
         danger()

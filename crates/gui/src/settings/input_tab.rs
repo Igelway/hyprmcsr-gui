@@ -1,6 +1,7 @@
 use iced::keyboard::{self, key};
 use iced::widget::{
-    button, column, container, row, scrollable, space, text, text_editor, text_input, toggler,
+    Stack, button, column, container, row, scrollable, space, text, text_editor, text_input,
+    toggler,
 };
 use iced::{Alignment, Element, Fill, Font, Length, Task};
 
@@ -1018,6 +1019,35 @@ impl Tab {
         );
     }
 
+    /// The binding editor as a modal layer. It sits over the whole Settings
+    /// window so editing is visibly the active task and cannot be missed below
+    /// the fold in the scrolled tab.
+    pub fn modal(&self) -> Option<Element<'_, Message>> {
+        let editor = self.editor.as_ref()?;
+        let card = container(self.editor_view(editor))
+            .padding(18)
+            .width(Length::Fixed(560.0))
+            .style(style::card);
+        let scrim: Element<'_, Message> = button(text(""))
+            .width(Fill)
+            .height(Fill)
+            .on_press(Message::CancelEditor)
+            .style(style::scrim)
+            .into();
+        let layer: Element<'_, Message> = container(card)
+            .width(Fill)
+            .height(Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into();
+        Some(
+            Stack::with_children([scrim, layer])
+                .width(Fill)
+                .height(Fill)
+                .into(),
+        )
+    }
+
     pub fn view(&self, _data: &Data, shared: &Shared) -> Element<'_, Message> {
         let status = self.status.as_ref();
         let available = status.map(|status| status.available).unwrap_or(false);
@@ -1240,11 +1270,6 @@ impl Tab {
 
         let list_card = card(self.list_view());
 
-        let editor_card = self
-            .editor
-            .as_ref()
-            .map(|editor| card(self.editor_view(editor)));
-
         let setup_card = card(self.setup_view());
 
         let preview = kanata::render(&self.setup());
@@ -1407,9 +1432,6 @@ impl Tab {
             content = content.push(permissions_card);
         }
         content = content.push(board_card).push(list_card);
-        if let Some(editor_card) = editor_card {
-            content = content.push(editor_card);
-        }
         content
             .push(setup_card)
             .push(preview_card)
@@ -2425,6 +2447,14 @@ mod tests {
             "success feedback must not push the tab body down"
         );
         assert!(shared.notices.at(Place::Toast).next().is_some());
+    }
+
+    #[test]
+    fn binding_editor_is_a_modal_layer_only_while_open() {
+        let mut tab = Tab::default();
+        assert!(tab.modal().is_none());
+        tab.open_editor(None, "a".to_string());
+        assert!(tab.modal().is_some());
     }
 
     #[test]

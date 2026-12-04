@@ -839,7 +839,7 @@ impl Settings {
             .notices
             .in_window(Origin::Settings)
             .filter(|notice| notice.place == Place::Toast);
-        match notice::overlay(
+        let base: Element<'_, Message> = match notice::overlay(
             toasts,
             Message::NoticeDismiss,
             Message::NoticeToggle,
@@ -850,7 +850,17 @@ impl Settings {
                 .height(Fill)
                 .into(),
             None => base,
+        };
+
+        if !shared.locked() && self.tab == SettingsTab::Input {
+            if let Some(modal) = self.input_tab.modal() {
+                return Stack::with_children([base, modal.map(Message::InputTab)])
+                    .width(Fill)
+                    .height(Fill)
+                    .into();
+            }
         }
+        base
     }
 }
 
