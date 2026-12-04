@@ -9,13 +9,11 @@ use iced::{Alignment, Element, Fill, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::client;
 use crate::data::{self, MonitorData};
-use crate::docs;
 use crate::monitor_editor::{LayoutEditor, MonitorBox};
 use crate::settings::{self, Data, Reload, SettingsTab, json_editor};
 use crate::style;
-use crate::ui::{card, doc_link, monitor_field, status_dot, t_accent, t_muted, t_warn};
+use crate::ui::{card, monitor_field, status_dot, t_accent, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{MonitorLayout, MonitorOutput, Monitors};
 use hyprmcsr_core::protocol::Request;
 
@@ -124,7 +122,6 @@ pub enum Message {
     MonitorJsonAction(text_editor::Action),
     MonitorJsonApply,
     MonitorsSave,
-    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -785,10 +782,6 @@ impl Tab {
             Message::MonitorsSave => {
                 self.save_monitors_task("Monitor configuration saved.", shared)
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
-                Task::none()
-            }
         }
     }
 
@@ -846,10 +839,6 @@ impl Tab {
             )
             .size(12)
             .wrapping(Wrapping::Word),
-            doc_link(
-                "Monitor layout reference",
-                Message::OpenDocs(docs::CONFIG_REFERENCE),
-            ),
         ]
         .spacing(3)
         .width(Fill);
@@ -1026,16 +1015,21 @@ impl Tab {
                         .label("Snap to grid and monitor edges")
                         .on_toggle(Message::MonitorSnap),
                     space::horizontal(),
-                    button(text("Use current positions"))
-                        .on_press(Message::MonitorUseCurrent)
-                        .style(style::secondary_button),
-                    button(text("Reset to automatic"))
-                        .on_press(Message::MonitorResetLayout)
-                        .style(style::secondary_button),
+                    tip(
+                        button(text("Use current positions"))
+                            .on_press(Message::MonitorUseCurrent)
+                            .style(style::secondary_button),
+                        "Fill the editor with the currently connected monitor positions.",
+                    ),
+                    tip(
+                        button(text("Reset to automatic"))
+                            .on_press(Message::MonitorResetLayout)
+                            .style(style::secondary_button),
+                        "Clear the manual layout and fall back to automatic placement.",
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                doc_link("Boat Eye guide", Message::OpenDocs(docs::BOAT_EYE)),
             ]
             .spacing(10);
 
@@ -1119,11 +1113,12 @@ impl Tab {
                     .on_action(Message::MonitorJsonAction)
                     .height(Length::Fixed(180.0))
                     .padding(8),
-                row![
+                row![tip(
                     button(text("Apply JSON"))
                         .on_press(Message::MonitorJsonApply)
-                        .style(style::secondary_button)
-                ]
+                        .style(style::secondary_button),
+                    "Apply the edited monitor JSON to the form.",
+                )]
                 .spacing(8),
             ]
             .spacing(10);
@@ -1139,12 +1134,18 @@ impl Tab {
         let actions = card(
             column![
                 row![
-                    button(text("Save"))
-                        .on_press(Message::MonitorsSave)
-                        .style(style::primary_button),
-                    button(text("Reload"))
-                        .on_press(Message::Refresh)
-                        .style(style::secondary_button),
+                    tip(
+                        button(text("Save"))
+                            .on_press(Message::MonitorsSave)
+                            .style(style::primary_button),
+                        "Write the monitor layout to the profile.",
+                    ),
+                    tip(
+                        button(text("Reload"))
+                            .on_press(Message::Refresh)
+                            .style(style::secondary_button),
+                        "Discard unsaved monitor edits and re-read the profile.",
+                    ),
                 ]
                 .spacing(8),
                 status_line,

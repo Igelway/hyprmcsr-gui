@@ -2,12 +2,10 @@ use iced::widget::{button, column, row, space, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::{self, Shared};
-use crate::client;
 use crate::data::Binds;
-use crate::docs;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, doc_link, t_muted};
+use crate::ui::{card, t_muted, tip};
 use hyprmcsr_core::config::{ModeConfig, Sensitivity};
 use hyprmcsr_core::protocol::Request;
 
@@ -64,7 +62,6 @@ pub enum Message {
     ToggleKey(String),
     ToggleBindSave,
     ToggleBindRemove,
-    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -312,10 +309,6 @@ impl Tab {
                     },
                 )
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
-                Task::none()
-            }
         }
     }
 
@@ -355,12 +348,18 @@ impl Tab {
                 row![
                     meta,
                     space::horizontal(),
-                    button(text("Edit"))
-                        .on_press(Message::ModeEdit(mode.name.clone()))
-                        .style(style::secondary_button),
-                    button(text("Delete"))
-                        .on_press(Message::RequestDeleteMode(mode.name.clone()))
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Edit"))
+                            .on_press(Message::ModeEdit(mode.name.clone()))
+                            .style(style::secondary_button),
+                        "Load this mode into the form for editing.",
+                    ),
+                    tip(
+                        button(text("Delete"))
+                            .on_press(Message::RequestDeleteMode(mode.name.clone()))
+                            .style(style::danger_button),
+                        "Remove this mode and its hotkey after confirmation.",
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -374,7 +373,6 @@ impl Tab {
                     "Hotkeys are installed as Hyprland binds; switching happens only via them."
                 )
                 .size(12),
-                doc_link("Keybinds & modes guide", Message::OpenDocs(docs::KEYBINDS),),
                 list,
             ]
             .spacing(12),
@@ -418,16 +416,22 @@ impl Tab {
                 )
                 .size(11),
                 row![
-                    button(text(if self.mode_form.original.is_some() {
-                        "Save mode"
-                    } else {
-                        "Add mode"
-                    }))
-                    .on_press(Message::ModeSave)
-                    .style(style::primary_button),
-                    button(text("Reset form"))
-                        .on_press(Message::ModeReset)
-                        .style(style::secondary_button),
+                    tip(
+                        button(text(if self.mode_form.original.is_some() {
+                            "Save mode"
+                        } else {
+                            "Add mode"
+                        }))
+                        .on_press(Message::ModeSave)
+                        .style(style::primary_button),
+                        "Save this mode and its hotkey to the profile.",
+                    ),
+                    tip(
+                        button(text("Reset form"))
+                            .on_press(Message::ModeReset)
+                            .style(style::secondary_button),
+                        "Clear the form without changing saved modes.",
+                    ),
                 ]
                 .spacing(8),
             ]
@@ -442,12 +446,18 @@ impl Tab {
                     text_input("e.g. ,F9", &self.toggle_key)
                         .on_input(Message::ToggleKey)
                         .width(Length::Fixed(220.0)),
-                    button(text("Save"))
-                        .on_press(Message::ToggleBindSave)
-                        .style(style::primary_button),
-                    button(text("Remove"))
-                        .on_press(Message::ToggleBindRemove)
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Save"))
+                            .on_press(Message::ToggleBindSave)
+                            .style(style::primary_button),
+                        "Save the bind that mutes all hyprmcsr binds.",
+                    ),
+                    tip(
+                        button(text("Remove"))
+                            .on_press(Message::ToggleBindRemove)
+                            .style(style::danger_button),
+                        "Remove the binds-toggle hotkey.",
+                    ),
                 ]
                 .spacing(8),
             ]

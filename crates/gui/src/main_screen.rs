@@ -4,11 +4,10 @@ use iced::widget::{Column, Stack, button, column, container, pick_list, row, spa
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
-use crate::client::{self, CallError};
-use crate::docs;
+use crate::client::CallError;
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
-use crate::ui::{card, doc_link, status_dot, t_muted, t_warn};
+use crate::ui::{card, status_dot, t_muted, t_warn, tip};
 use hyprmcsr_core::protocol::{
     JarsRunReport, MinecraftLaunchReport, Request, SessionStartReport, SessionStopReport,
 };
@@ -39,7 +38,6 @@ pub enum Message {
         name: String,
         result: Result<JarsRunReport, CallError>,
     },
-    OpenDocs(&'static str),
     NoticeDismiss(u64),
     NoticeToggle(u64),
     Copy(String),
@@ -231,10 +229,6 @@ impl Main {
                     ),
                 }
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
-                Task::none()
-            }
             Message::NoticeDismiss(id) => {
                 shared.dismiss(id);
                 Task::none()
@@ -329,6 +323,10 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     } else {
         start.style(style::primary_button)
     };
+    let start = tip(
+        start,
+        "Apply binds, monitors and tools for the selected profile.",
+    );
 
     let stop = if !running || shared.busy {
         button(text("Stop session"))
@@ -340,6 +338,10 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     } else {
         stop.style(style::secondary_button)
     };
+    let stop = tip(
+        stop,
+        "End the session and restore binds, monitors and input settings.",
+    );
 
     let minecraft_running = shared
         .status
@@ -362,6 +364,10 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         button(text("Start Minecraft")).on_press(Message::StartMinecraft)
     };
     let start_minecraft = start_minecraft.style(style::secondary_button);
+    let start_minecraft = tip(
+        start_minecraft,
+        "Relaunch Minecraft during the running session without restarting it.",
+    );
 
     let mut hero_content = column![
         row![
@@ -402,7 +408,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             } else {
                 retry_button.on_press(message)
             };
-            block = block.push(retry_button);
+            block = block.push(tip(retry_button, "Retry the last failed action."));
         }
         hero_content = hero_content.push(block);
     }
@@ -421,14 +427,8 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     if shared.jars.is_none() {
         quick = quick.push(t_muted("Loading tools…").size(12));
     } else if repositories.is_empty() {
-        quick = quick.push(
-            row![
-                t_muted("No run-jar programs. Add repositories in Tools & Repos.").size(12),
-                doc_link("Usage guide", Message::OpenDocs(docs::USAGE)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
+        quick =
+            quick.push(t_muted("No run-jar programs. Add repositories in Tools & Repos.").size(12));
     }
     for (name, slug) in &repositories {
         let launch = button(text("Launch")).style(style::secondary_button);
@@ -437,6 +437,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         } else {
             launch.on_press(Message::RunJar(name.clone()))
         };
+        let launch = tip(launch, "Run this JAR in the background.");
         quick = quick.push(
             row![
                 column![text(name.clone()).size(14), t_muted(slug.clone()).size(11)].spacing(1),

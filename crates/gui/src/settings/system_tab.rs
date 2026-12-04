@@ -2,11 +2,9 @@ use iced::widget::{button, column, container, row, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
-use crate::client;
-use crate::docs;
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, doc_link, t_danger, t_muted, t_ok, t_warn};
+use crate::ui::{card, t_danger, t_muted, t_ok, t_warn, tip};
 use hyprmcsr_core::protocol::{
     AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
 };
@@ -27,7 +25,6 @@ pub enum Message {
     AudioTarget(String),
     AudioEnable,
     AudioDisable,
-    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -103,10 +100,6 @@ impl Tab {
                     },
                 )
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
-                Task::none()
-            }
         }
     }
 
@@ -166,12 +159,18 @@ impl Tab {
                 row![
                     text_input("Sink (empty = default)", &self.audio_target)
                         .on_input(Message::AudioTarget),
-                    button(text("Enable"))
-                        .on_press(Message::AudioEnable)
-                        .style(style::secondary_button),
-                    button(text("Disable"))
-                        .on_press(Message::AudioDisable)
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Enable"))
+                            .on_press(Message::AudioEnable)
+                            .style(style::secondary_button),
+                        "Create the virtual audio splitter for the selected sink.",
+                    ),
+                    tip(
+                        button(text("Disable"))
+                            .on_press(Message::AudioDisable)
+                            .style(style::danger_button),
+                        "Remove the virtual audio splitter and restore the default sink.",
+                    ),
                 ]
                 .spacing(8),
                 if sinks.is_empty() {
@@ -179,10 +178,6 @@ impl Tab {
                 } else {
                     t_muted(format!("Sinks: {sinks}")).size(11)
                 },
-                doc_link(
-                    "Audio splitting guide",
-                    Message::OpenDocs(docs::AUDIO_SPLITTING),
-                ),
             ]
             .spacing(10),
         );
@@ -231,18 +226,8 @@ impl Tab {
             Some(false) => t_warn("Required dependencies are missing.").size(11).into(),
             None => t_muted("Dependency status unavailable.").size(11).into(),
         };
-        let deps_card = card(
-            column![
-                text("Dependencies").size(17),
-                deps_summary,
-                deps_list,
-                doc_link(
-                    "Troubleshooting guide",
-                    Message::OpenDocs(docs::TROUBLESHOOTING),
-                ),
-            ]
-            .spacing(10),
-        );
+        let deps_card =
+            card(column![text("Dependencies").size(17), deps_summary, deps_list,].spacing(10));
 
         let version = self
             .version

@@ -8,11 +8,10 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Font, Length, Task};
 
 use crate::app::{self, Shared};
-use crate::client::{self, CallError};
-use crate::docs;
+use crate::client::CallError;
 use crate::settings::Data;
 use crate::style;
-use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
+use crate::ui::{card, t_danger, t_muted, t_ok, t_warn, tip};
 use hyprmcsr_core::kanata::{self, DEFAULT_TOGGLE_KEY, Remap, Setup};
 use hyprmcsr_core::protocol::{
     KanataApplyReport, KanataCheckReport, KanataDisableReport, KanataEnabledReport,
@@ -292,7 +291,6 @@ pub enum Message {
     StopNow,
     ExportPath(String),
     Export,
-    OpenDocs(String),
     Copy(String),
     StatusLoaded {
         profile: String,
@@ -948,10 +946,6 @@ impl Tab {
                     |result| settings_message(Message::Exported(result)),
                 )
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(&url);
-                Task::none()
-            }
             Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
             Message::StatusLoaded { profile, result } => {
                 if profile != shared.profile {
@@ -1606,16 +1600,22 @@ impl Tab {
 
         content = content.push(
             row![
-                button(text("Validate config"))
-                    .on_press(Message::Validate)
-                    .style(style::secondary_button),
-                button(text(if applied {
-                    "Apply changes"
-                } else {
-                    "Apply for this profile"
-                }))
-                .on_press(Message::Apply)
-                .style(style::primary_button),
+                tip(
+                    button(text("Validate config"))
+                        .on_press(Message::Validate)
+                        .style(style::secondary_button),
+                    "Check the generated Kanata config with kanata --check.",
+                ),
+                tip(
+                    button(text(if applied {
+                        "Apply changes"
+                    } else {
+                        "Apply for this profile"
+                    }))
+                    .on_press(Message::Apply)
+                    .style(style::primary_button),
+                    "Write the shared config and add the managed start/stop commands.",
+                ),
             ]
             .spacing(8),
         );
@@ -1665,9 +1665,12 @@ impl Tab {
             content = content.push(
                 container(
                     row![
-                        button(text("Stop Kanata now"))
-                            .on_press(Message::StopNow)
-                            .style(style::danger_button),
+                        tip(
+                            button(text("Stop Kanata now"))
+                                .on_press(Message::StopNow)
+                                .style(style::danger_button),
+                            "Stop the tracked Kanata process without removing its config.",
+                        ),
                         t_muted("Ends the running Kanata process immediately.").size(11),
                     ]
                     .spacing(8)
@@ -1702,9 +1705,12 @@ impl Tab {
         } else {
             danger = danger.push(
                 row![
-                    button(text("Remove permanently"))
-                        .on_press(Message::RequestDisable)
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Remove permanently"))
+                            .on_press(Message::RequestDisable)
+                            .style(style::danger_button),
+                        "Delete the shared config and its managed start/stop commands.",
+                    ),
                     t_muted("Deletes the shared config and stop commands.").size(11),
                 ]
                 .spacing(8)
@@ -1893,20 +1899,12 @@ impl Tab {
                     text_input("Custom kanata executable path", &self.custom_executable)
                         .on_input(Message::CustomExecutable)
                         .width(Fill),
-                    button(text("Save path"))
-                        .on_press(Message::SaveExecutable)
-                        .style(style::secondary_button),
-                ]
-                .spacing(8),
-            );
-            content = content.push(
-                row![
-                    button(text("Kanata guide"))
-                        .on_press(Message::OpenDocs(docs::KANATA.to_string()))
-                        .style(style::secondary_button),
-                    button(text("Config reference"))
-                        .on_press(Message::OpenDocs(docs::CONFIG_REFERENCE.to_string()))
-                        .style(style::secondary_button),
+                    tip(
+                        button(text("Save path"))
+                            .on_press(Message::SaveExecutable)
+                            .style(style::secondary_button),
+                        "Remember the custom Kanata executable path.",
+                    ),
                 ]
                 .spacing(8),
             );

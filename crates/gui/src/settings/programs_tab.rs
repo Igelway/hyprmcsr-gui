@@ -3,11 +3,10 @@ use iced::{Alignment, Element, Task};
 use regex::Regex;
 
 use crate::app::{self, Shared};
-use crate::client::{self, CallError};
-use crate::docs;
+use crate::client::CallError;
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, doc_link, t_muted};
+use crate::ui::{card, t_muted, tip};
 use hyprmcsr_core::config::Command;
 use hyprmcsr_core::protocol::{ProgramsPreviewReport, Request};
 
@@ -39,7 +38,6 @@ pub enum Message {
     ProgramsPreviewed(Result<ProgramsPreviewReport, CallError>),
     ProgramRemove(usize),
     RunJarToggle { name: String, enabled: bool },
-    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -252,10 +250,6 @@ impl Tab {
                     Reload::Config,
                 )
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
-                Task::none()
-            }
         }
     }
 
@@ -290,7 +284,6 @@ impl Tab {
             column![
                 text("run-jar programs").size(17),
                 t_muted("Started with $HYPRMCSR run-jar; toggling writes to onStart.").size(12),
-                doc_link("JAR download guide", Message::OpenDocs(docs::JAR_DOWNLOAD)),
                 runjars,
             ]
             .spacing(12),
@@ -306,9 +299,12 @@ impl Tab {
                 row![
                     t_muted(command).size(12),
                     space::horizontal(),
-                    button(text("Remove"))
-                        .on_press(Message::ProgramRemove(index))
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Remove"))
+                            .on_press(Message::ProgramRemove(index))
+                            .style(style::danger_button),
+                        "Remove this onStart command and its generated PID cleanup.",
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -368,9 +364,12 @@ impl Tab {
                     .label("Remember PID and kill on exit")
                     .on_toggle(Message::ProgramRememberPid),
                 t_muted(format!("PID file: $STATE_DIR/{preview_slug}.pid")).size(11),
-                button(text("Add program"))
-                    .on_press(Message::ProgramAdd)
-                    .style(style::primary_button),
+                tip(
+                    button(text("Add program"))
+                        .on_press(Message::ProgramAdd)
+                        .style(style::primary_button),
+                    "Preview and add the command to onStart.",
+                ),
             ]
             .spacing(10),
         );

@@ -4,10 +4,9 @@ use regex::Regex;
 
 use crate::app::{self, Shared};
 use crate::client;
-use crate::docs;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, doc_link, t_muted};
+use crate::ui::{card, t_muted, tip};
 use hyprmcsr_core::protocol::Request;
 
 #[derive(Debug, Clone, Default)]
@@ -32,7 +31,6 @@ pub enum Message {
     RequestDeleteRepo(String),
     ConfirmDeleteRepo(String),
     OpenRepo(String),
-    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -180,10 +178,6 @@ impl Tab {
                 }
                 Task::none()
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
-                Task::none()
-            }
         }
     }
 
@@ -202,15 +196,24 @@ impl Tab {
                 row![
                     column![text(name.clone()).size(14), t_muted(slug.clone()).size(11)].spacing(1),
                     space::horizontal(),
-                    button(text("Open"))
-                        .on_press(Message::OpenRepo(slug.clone()))
-                        .style(style::secondary_button),
-                    button(text("Edit"))
-                        .on_press(Message::RepoEdit(name.clone()))
-                        .style(style::secondary_button),
-                    button(text("Delete"))
-                        .on_press(Message::RequestDeleteRepo(name.clone()))
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Open"))
+                            .on_press(Message::OpenRepo(slug.clone()))
+                            .style(style::secondary_button),
+                        "Open this repository on GitHub.",
+                    ),
+                    tip(
+                        button(text("Edit"))
+                            .on_press(Message::RepoEdit(name.clone()))
+                            .style(style::secondary_button),
+                        "Load this repository into the form for editing.",
+                    ),
+                    tip(
+                        button(text("Delete"))
+                            .on_press(Message::RequestDeleteRepo(name.clone()))
+                            .style(style::danger_button),
+                        "Remove this repository after confirmation.",
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -225,10 +228,6 @@ impl Tab {
             column![
                 text("Repositories").size(17),
                 t_muted("Used by run-jar programs.").size(12),
-                doc_link(
-                    "Repository setup guide",
-                    Message::OpenDocs(docs::CONFIGURATION),
-                ),
                 repos,
                 rule::horizontal(1),
                 text(form_title).size(15),
@@ -247,16 +246,22 @@ impl Tab {
                 ]
                 .spacing(10),
                 row![
-                    button(text(if self.repo_form.original.is_some() {
-                        "Save changes"
-                    } else {
-                        "Add repository"
-                    }))
-                    .on_press(Message::RepoSave)
-                    .style(style::primary_button),
-                    button(text("Reset"))
-                        .on_press(Message::RepoReset)
-                        .style(style::secondary_button),
+                    tip(
+                        button(text(if self.repo_form.original.is_some() {
+                            "Save changes"
+                        } else {
+                            "Add repository"
+                        }))
+                        .on_press(Message::RepoSave)
+                        .style(style::primary_button),
+                        "Save the repository name and GitHub slug.",
+                    ),
+                    tip(
+                        button(text("Reset"))
+                            .on_press(Message::RepoReset)
+                            .style(style::secondary_button),
+                        "Clear the form without changing saved repositories.",
+                    ),
                 ]
                 .spacing(8),
             ]

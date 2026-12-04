@@ -4,13 +4,12 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
-use crate::client::{self, CallError};
+use crate::client::CallError;
 use crate::data::{InstanceEntry, Instances};
-use crate::docs;
 use crate::notice::{Level, Origin, Place};
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{badge, card, doc_link, t_muted, t_ok, t_warn};
+use crate::ui::{badge, card, t_muted, t_ok, t_warn, tip};
 use hyprmcsr_core::config::{
     AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
     WorldCleanup,
@@ -96,7 +95,6 @@ pub enum Message {
     SaveProfile,
     SaveAndRefresh,
     ReloadConfig,
-    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -525,10 +523,6 @@ impl Tab {
                 Reload::Settings,
             ),
             Message::ReloadConfig => settings::config_task(&shared.profile),
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
-                Task::none()
-            }
         }
     }
 
@@ -573,24 +567,36 @@ impl Tab {
                     text_input("New profile name", &self.new_profile)
                         .on_input(Message::NewProfileName)
                         .width(Length::Fixed(240.0)),
-                    button(text("Create"))
-                        .on_press(Message::CreateProfile)
-                        .style(style::primary_button),
+                    tip(
+                        button(text("Create"))
+                            .on_press(Message::CreateProfile)
+                            .style(style::primary_button),
+                        "Create a new profile with the entered name.",
+                    ),
                 ]
                 .spacing(8),
                 row![
                     text_input("Duplicate current as", &self.duplicate_name)
                         .on_input(Message::DuplicateName)
                         .width(Length::Fixed(240.0)),
-                    button(text("Duplicate"))
-                        .on_press(Message::DuplicateProfile)
-                        .style(style::secondary_button),
-                    button(text("Set default"))
-                        .on_press(Message::SetDefaultProfile)
-                        .style(style::secondary_button),
-                    button(text("Delete current"))
-                        .on_press(Message::RequestDeleteProfile)
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Duplicate"))
+                            .on_press(Message::DuplicateProfile)
+                            .style(style::secondary_button),
+                        "Copy the current profile under the entered name.",
+                    ),
+                    tip(
+                        button(text("Set default"))
+                            .on_press(Message::SetDefaultProfile)
+                            .style(style::secondary_button),
+                        "Use this profile when the GUI starts.",
+                    ),
+                    tip(
+                        button(text("Delete current"))
+                            .on_press(Message::RequestDeleteProfile)
+                            .style(style::danger_button),
+                        "Delete the current profile after confirmation.",
+                    ),
                 ]
                 .spacing(8),
             ]
@@ -683,12 +689,18 @@ impl Tab {
                         )
                         .push(
                             row![
-                                button(text("Save & load instances"))
-                                    .on_press(Message::SaveAndRefresh)
-                                    .style(style::primary_button),
-                                button(text("Reload"))
-                                    .on_press(Message::ReloadConfig)
-                                    .style(style::secondary_button),
+                                tip(
+                                    button(text("Save & load instances"))
+                                        .on_press(Message::SaveAndRefresh)
+                                        .style(style::primary_button),
+                                    "Save the profile, then reload the launcher's instance list.",
+                                ),
+                                tip(
+                                    button(text("Reload"))
+                                        .on_press(Message::ReloadConfig)
+                                        .style(style::secondary_button),
+                                    "Discard unsaved profile edits and reload from disk.",
+                                ),
                             ]
                             .spacing(8),
                         );
@@ -731,21 +743,22 @@ impl Tab {
                         )
                         .push(
                             row![
-                                button(text("Save profile"))
-                                    .on_press(Message::SaveProfile)
-                                    .style(style::primary_button),
-                                button(text("Reload"))
-                                    .on_press(Message::ReloadConfig)
-                                    .style(style::secondary_button),
+                                tip(
+                                    button(text("Save profile"))
+                                        .on_press(Message::SaveProfile)
+                                        .style(style::primary_button),
+                                    "Write the launcher settings to the profile.",
+                                ),
+                                tip(
+                                    button(text("Reload"))
+                                        .on_press(Message::ReloadConfig)
+                                        .style(style::secondary_button),
+                                    "Discard unsaved profile edits and reload from disk.",
+                                ),
                             ]
                             .spacing(8),
                         );
                 }
-
-                fields = fields.push(doc_link(
-                    "Launcher setup guide",
-                    Message::OpenDocs(docs::PRISMLAUNCHER),
-                ));
 
                 card(fields)
             }
@@ -790,15 +803,20 @@ impl Tab {
                 ]
                 .spacing(10),
                 row![
-                    button(text("Save cleanup settings"))
-                        .on_press(Message::WorldCleanupSave)
-                        .style(style::primary_button),
-                    button(text("Delete old worlds now"))
-                        .on_press(Message::RequestDeleteWorlds)
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Save cleanup settings"))
+                            .on_press(Message::WorldCleanupSave)
+                            .style(style::primary_button),
+                        "Save automatic cleanup and remove the legacy onDestroy entry.",
+                    ),
+                    tip(
+                        button(text("Delete old worlds now"))
+                            .on_press(Message::RequestDeleteWorlds)
+                            .style(style::danger_button),
+                        "Delete matching worlds immediately after confirmation.",
+                    ),
                 ]
                 .spacing(8),
-                doc_link("World cleanup guide", Message::OpenDocs(docs::USAGE)),
             ]
             .spacing(10),
         );

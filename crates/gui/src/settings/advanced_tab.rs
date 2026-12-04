@@ -1,14 +1,13 @@
-use iced::widget::{button, column, container, row, space, text, text_editor};
+use iced::widget::{button, column, container, row, text, text_editor};
 use iced::{Alignment, Element, Fill, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::client::{self, CallError};
-use crate::docs;
+use crate::client::CallError;
 use crate::notice::{Level, Origin, Place};
 use crate::settings::{self, Data, Reload, SettingsTab, json_editor};
 use crate::style;
-use crate::ui::{card, doc_link, t_muted, t_warn};
+use crate::ui::{card, t_muted, t_warn, tip};
 use hyprmcsr_core::config::Profile;
 use hyprmcsr_core::protocol::{Request, ValidateReport};
 
@@ -25,7 +24,6 @@ pub enum Message {
     AdvancedSave,
     AdvancedReload,
     AdvancedExpand,
-    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -131,10 +129,6 @@ impl Tab {
                 data.sync_advanced();
                 settings::config_task(&shared.profile)
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
-                Task::none()
-            }
         }
     }
 
@@ -142,19 +136,23 @@ impl Tab {
         let hint =
             "All fields including unknown keys. Validated before writing and replaced atomically.";
         let actions = row![
-            button(text("Validate"))
-                .on_press(Message::AdvancedValidate)
-                .style(style::secondary_button),
-            button(text("Save JSON"))
-                .on_press(Message::AdvancedSave)
-                .style(style::primary_button),
-            button(text("Reload"))
-                .on_press(Message::AdvancedReload)
-                .style(style::secondary_button),
-            space::horizontal(),
-            doc_link(
-                "Configuration reference",
-                Message::OpenDocs(docs::CONFIG_REFERENCE),
+            tip(
+                button(text("Validate"))
+                    .on_press(Message::AdvancedValidate)
+                    .style(style::secondary_button),
+                "Validate the JSON against the profile schema without saving.",
+            ),
+            tip(
+                button(text("Save JSON"))
+                    .on_press(Message::AdvancedSave)
+                    .style(style::primary_button),
+                "Validate and write the full profile JSON.",
+            ),
+            tip(
+                button(text("Reload"))
+                    .on_press(Message::AdvancedReload)
+                    .style(style::secondary_button),
+                "Discard editor changes and reload the profile from disk.",
             ),
         ]
         .spacing(8)
