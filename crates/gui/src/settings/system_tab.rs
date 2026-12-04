@@ -2,11 +2,10 @@ use iced::widget::{button, column, container, row, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
-use crate::client;
-use crate::docs;
-use crate::settings::{self, Data, Reload, SettingsTab};
+use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, doc_link, t_danger, t_muted, t_ok, t_warn};
+use crate::ui::{card, t_danger, t_muted, t_ok, t_warn, tip};
+use hyprmcsr_core::config::{Profile, WorldCleanup};
 use hyprmcsr_core::protocol::{
     AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
 };
@@ -18,6 +17,9 @@ pub struct Tab {
     pub version: Option<VersionReport>,
     pub log: String,
     pub audio_target: String,
+    pub world_regex: String,
+    pub world_keep: String,
+    pub world_cleanup_enabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -27,12 +29,25 @@ pub enum Message {
     AudioTarget(String),
     AudioEnable,
     AudioDisable,
-    OpenDocs(&'static str),
+    WorldCleanupEnabled(bool),
+    WorldRegex(String),
+    WorldKeep(String),
+    WorldCleanupSave,
+    RequestDeleteWorlds,
+    ConfirmDeleteWorlds,
 }
 
 impl Message {
     pub fn requires_unlocked(&self) -> bool {
-        false
+        matches!(
+            self,
+            Message::WorldCleanupEnabled(_)
+                | Message::WorldRegex(_)
+                | Message::WorldKeep(_)
+                | Message::WorldCleanupSave
+                | Message::RequestDeleteWorlds
+                | Message::ConfirmDeleteWorlds
+        )
     }
 }
 
@@ -50,10 +65,23 @@ impl Tab {
         self.log = report.lines.join("\n");
     }
 
+    pub fn sync_world_cleanup(&mut self, config: &Option<Profile>) {
+        let Some(profile) = config else {
+            return;
+        };
+        let Some(cleanup) = profile.effective_world_cleanup() else {
+            self.world_cleanup_enabled = false;
+            return;
+        };
+        self.world_cleanup_enabled = cleanup.enabled();
+        self.world_regex = cleanup.regex().to_string();
+        self.world_keep = cleanup.keep().to_string();
+    }
+
     pub fn update(
         &mut self,
         message: Message,
-        _data: &mut Data,
+        data: &mut Data,
         shared: &mut Shared,
     ) -> Task<app::Message> {
         match message {
@@ -103,14 +131,90 @@ impl Tab {
                     },
                 )
             }
-            Message::OpenDocs(url) => {
-                let _ = client::open_url(url);
+            Message::WorldCleanupEnabled(value) => {
+                self.world_cleanup_enabled = value;
                 Task::none()
+            }
+            Message::WorldRegex(value) => {
+                self.world_regex = value;
+                Task::none()
+            }
+            Message::WorldKeep(value) => {
+                self.world_keep = value;
+                Task::none()
+            }
+            Message::WorldCleanupSave => {
+                if data.config.is_none() {
+                    return Task::none();
+                }
+                data.begin_save();
+                let profile = data.config.as_mut().expect("profile checked above");
+                profile.remove_legacy_world_cleanup();
+                let regex = if self.world_regex.trim().is_empty() {
+                    ".*".to_string()
+                } else {
+                    self.world_regex.trim().to_string()
+                };
+                let keep = self.world_keep.trim().parse::<u32>().unwrap_or(0);
+                let extra = profile
+                    .world_cleanup
+                    .as_ref()
+                    .map(|cleanup| cleanup.extra.clone())
+                    .unwrap_or_default();
+                profile.world_cleanup = Some(WorldCleanup {
+                    enabled: Some(self.world_cleanup_enabled),
+                    regex: Some(regex),
+                    keep: Some(keep as i64),
+                    extra,
+                });
+                data.sync_advanced();
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "World cleanup settings saved.",
+                    "system.world-cleanup",
+                    SettingsTab::System,
+                    Reload::Config,
+                )
+            }
+            Message::RequestDeleteWorlds => {
+                let regex = if self.world_regex.trim().is_empty() {
+                    ".*".to_string()
+                } else {
+                    self.world_regex.trim().to_string()
+                };
+                data.confirm = Some((
+                    format!("Delete old worlds matching “{regex}” now? This cannot be undone."),
+                    ConfirmAction::Worlds,
+                ));
+                Task::none()
+            }
+            Message::ConfirmDeleteWorlds => {
+                data.confirm = None;
+                let keep = self.world_keep.trim().parse::<u64>().unwrap_or(0);
+                shared.busy = true;
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::WorldsDelete {
+                        regex: self.world_regex.trim().to_string(),
+                        keep: keep as u32,
+                        minecraft_root: None,
+                    },
+                    |result| {
+                        settings::done_message(
+                            "Old worlds deleted.",
+                            "system.worlds-delete",
+                            SettingsTab::System,
+                            Reload::None,
+                            result,
+                        )
+                    },
+                )
             }
         }
     }
 
-    pub fn view(&self, _data: &Data, shared: &Shared) -> Element<'_, Message> {
+    pub fn view(&self, data: &Data, shared: &Shared) -> Element<'_, Message> {
         let float_card = card(
             column![
                 text("Hyprland window behavior").size(17),
@@ -166,12 +270,18 @@ impl Tab {
                 row![
                     text_input("Sink (empty = default)", &self.audio_target)
                         .on_input(Message::AudioTarget),
-                    button(text("Enable"))
-                        .on_press(Message::AudioEnable)
-                        .style(style::secondary_button),
-                    button(text("Disable"))
-                        .on_press(Message::AudioDisable)
-                        .style(style::danger_button),
+                    tip(
+                        button(text("Enable"))
+                            .on_press(Message::AudioEnable)
+                            .style(style::secondary_button),
+                        "Create the virtual audio splitter for the selected sink.",
+                    ),
+                    tip(
+                        button(text("Disable"))
+                            .on_press(Message::AudioDisable)
+                            .style(style::danger_button),
+                        "Remove the virtual audio splitter and restore the default sink.",
+                    ),
                 ]
                 .spacing(8),
                 if sinks.is_empty() {
@@ -179,10 +289,59 @@ impl Tab {
                 } else {
                     t_muted(format!("Sinks: {sinks}")).size(11)
                 },
-                doc_link(
-                    "Audio splitting guide",
-                    Message::OpenDocs(docs::AUDIO_SPLITTING),
-                ),
+            ]
+            .spacing(10),
+        );
+
+        let cleanup = data
+            .config
+            .as_ref()
+            .and_then(|profile| profile.effective_world_cleanup())
+            .filter(|cleanup| cleanup.enabled());
+        let cleanup_status = match &cleanup {
+            Some(cleanup) => format!(
+                "Current: {} · keep {} newest worlds",
+                cleanup.regex(),
+                cleanup.keep()
+            ),
+            None => "Automatic cleanup is off.".to_string(),
+        };
+        let cleanup_card = card(
+            column![
+                text("World cleanup").size(17),
+                toggler(self.world_cleanup_enabled)
+                    .label("Delete old worlds when the session ends")
+                    .on_toggle(Message::WorldCleanupEnabled),
+                t_muted(cleanup_status).size(11),
+                row![
+                    column![
+                        t_muted("World name regex"),
+                        text_input("^Random Speedrun ", &self.world_regex)
+                            .on_input(Message::WorldRegex)
+                    ]
+                    .spacing(4),
+                    column![
+                        t_muted("Keep newest matching worlds"),
+                        text_input("50", &self.world_keep).on_input(Message::WorldKeep)
+                    ]
+                    .spacing(4),
+                ]
+                .spacing(10),
+                row![
+                    tip(
+                        button(text("Save cleanup settings"))
+                            .on_press(Message::WorldCleanupSave)
+                            .style(style::primary_button),
+                        "Save automatic cleanup and remove the legacy onDestroy entry.",
+                    ),
+                    tip(
+                        button(text("Delete old worlds now"))
+                            .on_press(Message::RequestDeleteWorlds)
+                            .style(style::danger_button),
+                        "Delete matching worlds immediately after confirmation.",
+                    ),
+                ]
+                .spacing(8),
             ]
             .spacing(10),
         );
@@ -231,18 +390,8 @@ impl Tab {
             Some(false) => t_warn("Required dependencies are missing.").size(11).into(),
             None => t_muted("Dependency status unavailable.").size(11).into(),
         };
-        let deps_card = card(
-            column![
-                text("Dependencies").size(17),
-                deps_summary,
-                deps_list,
-                doc_link(
-                    "Troubleshooting guide",
-                    Message::OpenDocs(docs::TROUBLESHOOTING),
-                ),
-            ]
-            .spacing(10),
-        );
+        let deps_card =
+            card(column![text("Dependencies").size(17), deps_summary, deps_list,].spacing(10));
 
         let version = self
             .version
@@ -272,9 +421,16 @@ impl Tab {
             .spacing(8),
         );
 
-        column![float_card, daemon_card, audio_card, deps_card, log_card]
-            .spacing(14)
-            .into()
+        column![
+            float_card,
+            daemon_card,
+            audio_card,
+            cleanup_card,
+            deps_card,
+            log_card
+        ]
+        .spacing(14)
+        .into()
     }
 }
 

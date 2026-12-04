@@ -25,12 +25,13 @@ pub fn icon_button<'a, M: Clone + 'a>(
     .into()
 }
 
-/// A small link to the matching topic page. The label names the topic; the
-/// caller decides how the URL is opened.
-pub fn doc_link<'a, M: Clone + 'a>(label: &'a str, on_press: M) -> Element<'a, M> {
-    button(text(label).size(11))
-        .on_press(on_press)
-        .style(style::secondary_button)
+/// Wraps a control in a short supplemental hover tooltip. Use it for action
+/// buttons whose label does not fully explain what happens; critical rules
+/// stay visible inline.
+pub fn tip<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, hint: &'a str) -> Element<'a, M> {
+    tooltip(content, text(hint).size(11), tooltip::Position::Bottom)
+        .gap(4)
+        .style(style::tooltip)
         .into()
 }
 

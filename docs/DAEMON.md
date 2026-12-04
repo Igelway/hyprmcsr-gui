@@ -195,10 +195,6 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      “Save & load instances” (writes `config.replace`, then reloads
      `instances.list`). Save writes `config.replace`; reload re-reads
      `profiles.get`.
-   - World cleanup is stored as the profile's structured `worldCleanup` object;
-     the tab also runs a confirmed immediate `worlds.delete`. Saving removes the
-     managed legacy `$HYPRMCSR delete-old-worlds "<regex>" <keep>` entry from
-     `onDestroy`.
 3. **Modes tab**
    - List/add/edit/delete the profile's modes with name, size, optional
      sensitivity and a Hyprland hotkey. Mode entries and binds are written
@@ -243,7 +239,11 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
    - Deprecated-field warnings plus the full profile JSON editor with
      Validate (`config.validateValue`), Save (`config.replace`) and Reload.
 9. **System tab**
-   - Audio splitter (`audio.*`), dependency check, version and daemon log tail.
+   - Audio splitter (`audio.*`), world cleanup, dependency check, version and
+     daemon log tail. Automatic cleanup is stored as the profile's structured
+     `worldCleanup` object; the tab also runs a confirmed immediate
+     `worlds.delete`. Saving removes the managed legacy
+     `$HYPRMCSR delete-old-worlds "<regex>" <keep>` entry from `onDestroy`.
    - Hyprland option **floating windows**: stored in
      `$XDG_CONFIG_HOME/hyprmcsr/gui.json`. When a window opens (and when the
      option is toggled) the GUI finds its windows by pid and calls the core
