@@ -509,9 +509,9 @@ impl Tab {
                 )
                 .push(
                     column![
-                        t_muted("Overlay PNG"),
+                        t_muted("Overlay"),
                         text_input(
-                            "~/mcsr/measuring_overlay.png",
+                            "default ruler, a PNG path, or none",
                             &self.mode_form.viewer_overlay
                         )
                         .on_input(Message::ViewerOverlay),
@@ -520,9 +520,10 @@ impl Tab {
                 )
                 .push(
                     t_muted(
-                        "The viewer starts once at game launch and stays black on its monitor; \
-                         entering the mode shows the magnified centre of the game window's \
-                         monitor (the session monitor from the Monitors tab).",
+                        "The measuring ruler is generated; a PNG path replaces it and \"none\" \
+                         turns the overlay off. The viewer starts once at game launch and stays \
+                         black on its monitor; entering the mode shows the magnified centre of \
+                         the game window's monitor (the session monitor from the Monitors tab).",
                     )
                     .size(11),
                 );

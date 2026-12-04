@@ -192,7 +192,7 @@ as before.
   "monitor": "DP-2",                   // output name or index; omitted = normal window
   "capture": "DP-9",                   // output to capture; default = the game window's monitor
   "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
-  "overlay": "~/mcsr/measuring_overlay.png", // PNG over the whole viewer, optional
+  "overlay": "~/mcsr/measuring_overlay.png", // optional; unset = generated ruler, "none" = off
   "fps": 144                           // optional frame cap; default is uncapped, damage-driven
 }
 ```

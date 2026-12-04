@@ -419,16 +419,7 @@ const FS: &str = "precision highp float; varying vec2 uv; uniform sampler2D t; v
 
 const OFS: &str = "precision mediump float; varying vec2 uv; uniform sampler2D o; void main(){ gl_FragColor = texture2D(o, vec2(uv.x, 1.0-uv.y)); }";
 
-fn load_overlay(path: &str) -> Option<u32> {
-    let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
-    let mut r = dec.read_info().ok()?;
-    let mut buf = vec![0; r.output_buffer_size()?];
-    let info = r.next_frame(&mut buf).ok()?;
-    let fmt = match info.color_type {
-        png::ColorType::Rgba => gl::RGBA,
-        png::ColorType::Rgb => gl::RGB,
-        _ => return None,
-    };
+fn upload_texture(width: u32, height: u32, format: u32, pixels: &[u8]) -> u32 {
     let mut t = 0;
     unsafe {
         gl::GenTextures(1, &mut t);
@@ -437,13 +428,13 @@ fn load_overlay(path: &str) -> Option<u32> {
         gl::TexImage2D(
             gl::TEXTURE_2D,
             0,
-            fmt as i32,
-            info.width as i32,
-            info.height as i32,
+            format as i32,
+            width as i32,
+            height as i32,
             0,
-            fmt,
+            format,
             gl::UNSIGNED_BYTE,
-            buf.as_ptr() as *const _,
+            pixels.as_ptr() as *const _,
         );
         for (k, v) in [
             (gl::TEXTURE_MIN_FILTER, gl::NEAREST),
@@ -454,7 +445,108 @@ fn load_overlay(path: &str) -> Option<u32> {
             gl::TexParameteri(gl::TEXTURE_2D, k, v as i32);
         }
     }
-    Some(t)
+    t
+}
+
+fn load_overlay(path: &str) -> u32 {
+    let Ok(file) = std::fs::File::open(path) else {
+        eprintln!("cannot open overlay {path:?}");
+        return 0;
+    };
+    let dec = png::Decoder::new(std::io::BufReader::new(file));
+    let Ok(mut r) = dec.read_info() else {
+        eprintln!("cannot read overlay {path:?}");
+        return 0;
+    };
+    let Some(size) = r.output_buffer_size() else {
+        return 0;
+    };
+    let mut buf = vec![0; size];
+    let Ok(info) = r.next_frame(&mut buf) else {
+        return 0;
+    };
+    let fmt = match info.color_type {
+        png::ColorType::Rgba => gl::RGBA,
+        png::ColorType::Rgb => gl::RGB,
+        _ => {
+            eprintln!("overlay {path:?} must be RGB or RGBA");
+            return 0;
+        }
+    };
+    upload_texture(info.width, info.height, fmt, &buf)
+}
+
+/// Default overlay: the measuring ruler (18 alternating blocks labelled
+/// 9..1 | 1..9 in the middle of the view), drawn in code so that no image file
+/// is required. `overlay: "<path>"` replaces it, `overlay: "none"` turns the
+/// overlay off.
+fn generated_overlay() -> u32 {
+    const W: u32 = 1920;
+    const H: u32 = 1080;
+    const SEGMENTS: u32 = 18;
+    const BAND_H: u32 = 90;
+    const SCALE: u32 = 5;
+    const GLYPH_W: u32 = 5 * SCALE;
+    const GLYPH_H: u32 = 7 * SCALE;
+    const ORANGE: [u8; 3] = [255, 115, 40];
+    const RED: [u8; 3] = [255, 0, 59];
+    // 5x7 bitmap digits 1..9, one bit per pixel, MSB on the left.
+    const DIGITS: [[u8; 7]; 9] = [
+        [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+        [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+    ];
+
+    let mut pixels = vec![0u8; (W * H * 4) as usize];
+    let band_w = W * 3 / 10;
+    let x0 = (W - band_w) / 2;
+    let y0 = (H - BAND_H) / 2;
+    let seg_w = band_w / SEGMENTS;
+
+    for y in y0..y0 + BAND_H {
+        for x in x0..x0 + band_w {
+            let segment = (x - x0) / seg_w;
+            let color = if segment % 2 == 0 { ORANGE } else { RED };
+            let at = ((y * W + x) * 4) as usize;
+            pixels[at..at + 3].copy_from_slice(&color);
+            pixels[at + 3] = 255;
+        }
+    }
+
+    for segment in 0..SEGMENTS {
+        let digit = if segment < 9 {
+            9 - segment
+        } else {
+            segment - 8
+        };
+        let glyph = DIGITS[(digit - 1) as usize];
+        let gx = x0 + segment * seg_w + (seg_w - GLYPH_W) / 2;
+        let gy = y0 + (BAND_H - GLYPH_H) / 2;
+        for (row, bits) in glyph.iter().enumerate() {
+            for col in 0..5u32 {
+                if bits & (1u8 << (4 - col)) == 0 {
+                    continue;
+                }
+                for dy in 0..SCALE {
+                    for dx in 0..SCALE {
+                        let x = gx + col * SCALE + dx;
+                        let y = gy + row as u32 * SCALE + dy;
+                        let at = ((y * W + x) * 4) as usize;
+                        pixels[at..at + 3].fill(255);
+                        pixels[at + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    upload_texture(W, H, gl::RGBA, &pixels)
 }
 
 fn link(fs: &str) -> u32 {
@@ -693,7 +785,11 @@ impl ApplicationHandler<Frame> for App {
             p
         };
         let ov_prog = link(OFS);
-        let ov_tex = self.overlay.as_deref().and_then(load_overlay).unwrap_or(0);
+        let ov_tex = match self.overlay.as_deref().map(str::trim) {
+            None | Some("") => generated_overlay(),
+            Some("none") => 0,
+            Some(path) => load_overlay(path),
+        };
         self.gfx = Some(Gfx {
             ctx,
             surf,

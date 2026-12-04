@@ -432,7 +432,8 @@ pub struct ViewerConfig {
     /// Horizontal and vertical magnification, default `[1, 1]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<[f64; 2]>,
-    /// PNG drawn over the whole viewer, `~` is expanded.
+    /// Overlay drawn over the whole viewer. Unset: the generated measuring
+    /// ruler; `none`: no overlay; otherwise a PNG path (`~` is expanded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay: Option<String>,
     /// Frame rate cap, default 288.
