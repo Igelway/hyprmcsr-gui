@@ -422,7 +422,9 @@ pub struct ModeConfig {
 #[serde(rename_all = "camelCase")]
 pub struct ViewerConfig {
     /// Output name (e.g. `DP-2`) or index of the monitor to show the viewer on.
-    /// Without it the viewer opens as a normal window.
+    /// `secondary` picks the monitor the game is not on (the Monitors tab's
+    /// secondary output when it is connected). Without it the viewer opens as a
+    /// normal window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
     /// Output to capture (e.g. `DP-9`), the monitor the game window is centred

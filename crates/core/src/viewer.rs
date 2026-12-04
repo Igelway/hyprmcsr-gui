@@ -121,6 +121,41 @@ pub fn args_match(store: &StateStore, wanted: &[String]) -> bool {
         .is_some_and(|stored| stored == wanted)
 }
 
+/// Symbolic `viewer.monitor` value: the monitor the game is *not* on.
+pub const SECONDARY_MONITOR: &str = "secondary";
+
+/// Replaces a symbolic `viewer.monitor` (`secondary`) with a real output name.
+/// The Monitors tab's secondary output wins when it is connected; otherwise the
+/// first enabled output that is not the capture monitor is used.
+pub fn resolve_config(
+    config: &ViewerConfig,
+    profile: &Profile,
+    hypr: &Hyprland,
+    capture: Option<&str>,
+) -> ViewerConfig {
+    let mut resolved = config.clone();
+    if resolved.monitor.as_deref() == Some(SECONDARY_MONITOR) {
+        resolved.monitor = secondary_monitor(profile, hypr, capture);
+    }
+    resolved
+}
+
+fn secondary_monitor(profile: &Profile, hypr: &Hyprland, capture: Option<&str>) -> Option<String> {
+    let monitors: Vec<_> = hypr
+        .monitors()
+        .ok()?
+        .into_iter()
+        .filter(|monitor| !monitor.disabled && Some(monitor.name.as_str()) != capture)
+        .collect();
+    let configured = profile.monitors.as_ref().map(|m| m.secondary().to_string());
+    if let Some(configured) = configured {
+        if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == configured) {
+            return Some(monitor.name.clone());
+        }
+    }
+    monitors.into_iter().next().map(|monitor| monitor.name)
+}
+
 /// The viewer's window address, if the window is mapped.
 pub fn window_address(hypr: &Hyprland) -> Result<Option<String>> {
     Ok(hypr
@@ -321,6 +356,50 @@ mod tests {
             ),
             ["--capture", "DP-2"]
         );
+    }
+
+    #[test]
+    fn secondary_monitor_resolves_to_the_other_output() {
+        struct Fake(&'static str);
+        impl crate::hyprland::HyprctlRunner for Fake {
+            fn run(&self, _args: &[String]) -> Result<String> {
+                Ok(self.0.to_string())
+            }
+        }
+        let monitors = r#"[
+            {"id":"0","name":"DP-2","width":1920,"height":1080,"scale":1,"refreshRate":60,"disabled":false,"focused":false},
+            {"id":"2","name":"DP-4","width":2560,"height":1440,"scale":1.25,"refreshRate":120,"disabled":false,"focused":true},
+            {"id":"3","name":"DP-9","width":1920,"height":1080,"scale":1,"refreshRate":144,"disabled":false,"focused":false}
+        ]"#;
+        let hypr = Hyprland::with_runner(
+            crate::hyprland::IpcMode::Lua,
+            Box::new(Fake(monitors)),
+        );
+        let config = ViewerConfig {
+            monitor: Some(SECONDARY_MONITOR.to_string()),
+            ..Default::default()
+        };
+
+        // The Monitors tab's secondary output wins when it is connected.
+        let profile = Profile {
+            monitors: Some(serde_json::from_str(r#"{"secondary":"DP-4"}"#).unwrap()),
+            ..Default::default()
+        };
+        let resolved = resolve_config(&config, &profile, &hypr, Some("DP-9"));
+        assert_eq!(resolved.monitor.as_deref(), Some("DP-4"));
+
+        // Otherwise the first output that is not the capture monitor.
+        let profile = Profile::default();
+        let resolved = resolve_config(&config, &profile, &hypr, Some("DP-9"));
+        assert_eq!(resolved.monitor.as_deref(), Some("DP-2"));
+
+        // A concrete monitor is left alone.
+        let config = ViewerConfig {
+            monitor: Some("DP-4".into()),
+            ..Default::default()
+        };
+        let resolved = resolve_config(&config, &profile, &hypr, Some("DP-9"));
+        assert_eq!(resolved.monitor.as_deref(), Some("DP-4"));
     }
 
     #[test]

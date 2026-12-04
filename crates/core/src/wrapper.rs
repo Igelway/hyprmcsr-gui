@@ -183,10 +183,11 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
             .ok()
             .flatten()
             .map(|monitor| monitor.name);
+        let config = viewer::resolve_config(config, profile, hypr, capture.as_deref());
         if let Ok(snapshot) = store.snapshot() {
             let env_base = ChildEnv::from_state(paths, &snapshot);
             viewer::preload(
-                config,
+                &config,
                 capture.as_deref(),
                 &window.address,
                 &store,

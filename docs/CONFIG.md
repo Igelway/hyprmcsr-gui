@@ -189,13 +189,17 @@ as before.
 
 ```jsonc
 "viewer": {
-  "monitor": "DP-2",                   // output name or index; omitted = normal window
+  "monitor": "DP-2",                   // output name/index, or "secondary" = the monitor the game is not on
   "capture": "DP-9",                   // output to capture; default = the game window's monitor
   "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
   "overlay": "~/mcsr/measuring_overlay.png", // optional; unset = generated ruler, "none" = off
   "fps": 144                           // optional frame cap; default is uncapped, damage-driven
 }
 ```
+
+`monitor: "secondary"` resolves at start time: the Monitors tab's secondary
+output when it is connected, otherwise the first enabled output that is not the
+capture monitor.
 
 The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) captures the centre
 of the game window's monitor with `wlr-screencopy` (no portal, no picker) and

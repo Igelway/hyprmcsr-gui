@@ -8,6 +8,10 @@ use crate::style;
 use crate::ui::{card, t_muted};
 use hyprmcsr_core::config::{ModeConfig, Sensitivity, ViewerConfig};
 use hyprmcsr_core::protocol::Request;
+use hyprmcsr_core::viewer::SECONDARY_MONITOR;
+
+/// Pick-list entry for the viewer on the monitor the game is not on.
+const SECONDARY_LABEL: &str = "Second monitor (not the game's)";
 
 fn sensitivity_text(sensitivity: Option<&Sensitivity>) -> String {
     sensitivity
@@ -59,8 +63,10 @@ fn viewer_summary(viewer: Option<&ViewerConfig>) -> String {    let Some(viewer)
         return String::new();
     };
     let mut parts = Vec::new();
-    if let Some(monitor) = viewer.monitor.as_deref().filter(|m| !m.is_empty()) {
-        parts.push(format!("on {monitor}"));
+    match viewer.monitor.as_deref().filter(|m| !m.is_empty()) {
+        Some(SECONDARY_MONITOR) => parts.push("on the second monitor".to_string()),
+        Some(monitor) => parts.push(format!("on {monitor}")),
+        None => {}
     }
     if let Some([x, y]) = viewer.zoom {
         parts.push(format!("zoom {x}x{y}"));
@@ -165,12 +171,18 @@ impl Tab {
         self.monitors = monitors.into_iter().filter(|name| !name.is_empty()).collect();
     }
 
-    /// Monitor pick-list entries: the connected outputs plus the stored value,
-    /// which may not be connected right now.
+    /// Monitor pick-list entries: the symbolic "second monitor" plus the
+    /// connected outputs and the stored value, which may not be connected.
     fn monitor_options(&self, current: &str) -> Vec<String> {
-        let mut options = self.monitors.clone();
-        if !current.is_empty() && !options.iter().any(|name| name == current) {
-            options.push(current.to_string());
+        let mut options = vec![SECONDARY_LABEL.to_string()];
+        options.extend(self.monitors.iter().cloned());
+        let label = if current == SECONDARY_MONITOR {
+            SECONDARY_LABEL
+        } else {
+            current
+        };
+        if !label.is_empty() && !options.iter().any(|name| name == label) {
+            options.push(label.to_string());
         }
         options
     }
@@ -224,10 +236,17 @@ impl Tab {
             }
             Message::ViewerToggle(enabled) => {
                 self.mode_form.viewer_enabled = enabled;
+                if enabled && self.mode_form.viewer_monitor.is_empty() {
+                    self.mode_form.viewer_monitor = SECONDARY_MONITOR.to_string();
+                }
                 Task::none()
             }
             Message::ViewerMonitor(value) => {
-                self.mode_form.viewer_monitor = value;
+                self.mode_form.viewer_monitor = if value == SECONDARY_LABEL {
+                    SECONDARY_MONITOR.to_string()
+                } else {
+                    value
+                };
                 Task::none()
             }
             Message::ViewerZoomX(value) => {
@@ -471,6 +490,13 @@ impl Tab {
         let mut viewer_fields = column![].spacing(8);
         if self.mode_form.viewer_enabled {
             let monitor = self.mode_form.viewer_monitor.clone();
+            let monitor_selected = if monitor.is_empty() {
+                None
+            } else if monitor == SECONDARY_MONITOR {
+                Some(SECONDARY_LABEL.to_string())
+            } else {
+                Some(monitor.clone())
+            };
             viewer_fields = viewer_fields
                 .push(
                     row![
@@ -478,7 +504,7 @@ impl Tab {
                             t_muted("Viewer monitor"),
                             pick_list(
                                 self.monitor_options(&monitor),
-                                (!monitor.is_empty()).then_some(monitor.clone()),
+                                monitor_selected,
                                 Message::ViewerMonitor,
                             ),
                         ]
@@ -628,6 +654,13 @@ mod tests {
         assert_eq!(viewer.zoom, Some([32.0, 2.0]));
         assert_eq!(viewer.capture, None);
         assert_eq!(viewer.fps, None);
+
+        let mut secondary = form();
+        secondary.viewer_monitor = SECONDARY_MONITOR.to_string();
+        assert_eq!(
+            viewer_from_form(&secondary).unwrap().unwrap().monitor,
+            Some(SECONDARY_MONITOR.to_string())
+        );
 
         let disabled = ModeForm {
             viewer_enabled: false,

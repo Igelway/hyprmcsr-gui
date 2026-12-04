@@ -220,8 +220,9 @@ fn switch_impl(
                 .map(|m| m.name),
             None => None,
         };
+        let config = viewer::resolve_config(config, profile, hypr, capture_monitor.as_deref());
         let wanted = viewer::launch_args(
-            config,
+            &config,
             capture_monitor.as_deref(),
             store,
             &Env::from_process(),
@@ -235,7 +236,7 @@ fn switch_impl(
                 warn!(%err, "could not add the viewer no-focus rule");
             }
             viewer::start(
-                config,
+                &config,
                 capture_monitor.as_deref(),
                 store,
                 &hook_env,
