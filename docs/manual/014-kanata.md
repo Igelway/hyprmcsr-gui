@@ -35,9 +35,11 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
   change the on-screen view, never the stored Kanata name.
 - **Binding editor**: while the editor is open, press a key to set the trigger.
   **Escape cancels the whole binding** (useful after a misclick). Then search
-  the target list (human label and Kanata name both match) or turn on
-  **Advanced** for raw Kanata names and actions. Typing in the target field is
-  not treated as a trigger. Invalid rows are blocked inline before Apply.
+  the target list (human label and Kanata name both match), or turn on
+  **Manual key names** to type an unusual Kanata key name (for example `kp+`,
+  `ß`, `<` or a name from `deflocalkeys`). Macros and layer actions belong in
+  the **Advanced / raw config** view. Typing in the target field is not treated
+  as a trigger. Invalid rows are blocked inline before Apply.
 - The generated config always contains a **default layer** (active at startup)
   and a **remap layer**. The toggle key (default `f8`) switches between them,
   so remaps only apply while the remap layer is on. Auto-switching on Minecraft

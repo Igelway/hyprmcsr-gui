@@ -483,7 +483,7 @@ impl Tab {
             Some(err.to_string())
         } else if !editor.advanced && !Self::target_is_known(target) {
             Some(
-                "Not a common key. Switch on Advanced to use a raw Kanata name or action."
+                "Not a common key. Turn on manual key names to use any Kanata key name."
                     .to_string(),
             )
         } else {
@@ -1887,11 +1887,19 @@ impl Tab {
             format!("{} ({})", human_label(&editor.source), editor.source)
         };
         let source_controls: Element<'_, Message> = if editor.advanced {
-            text_input("e.g. caps", &editor.source)
-                .on_input(Message::EditorSource)
-                .into()
+            column![
+                text_input("e.g. caps, lsft, kp5, key_z_oben", &editor.source)
+                    .on_input(Message::EditorSource),
+                t_muted("Physical key name as Kanata sees it, including names from deflocalkeys.",)
+                    .size(10),
+            ]
+            .spacing(4)
+            .into()
         } else {
-            t_muted("Type only in the target field; other key presses change the trigger.").into()
+            t_muted(
+                "Usually just press the key. Manual key names is for keys the keyboard does not draw.",
+            )
+            .into()
         };
 
         let mut suggestions = row![].spacing(6);
@@ -1923,9 +1931,10 @@ impl Tab {
                 .width(Fill),
                 column![
                     t_muted("Send (target)"),
-                    text_input("Search, e.g. Enter or ret", &editor.target)
+                    text_input("e.g. Enter, ret, S-1, kp+, ß", &editor.target)
                         .on_input(Message::EditorTarget),
-                    t_muted("Type to filter. Common targets are listed below.").size(11),
+                    t_muted("Type to filter. Pick a suggestion or enter any Kanata key name.",)
+                        .size(11),
                     suggestions,
                 ]
                 .spacing(6)
@@ -1944,11 +1953,19 @@ impl Tab {
             content = content.push(t_danger(message.clone()).size(12));
         }
         content = content.push(
+            t_muted(if editor.advanced {
+                "Manual key names is on: type unusual Kanata key names directly. Macros and layer actions belong in Advanced / raw config."
+            } else {
+                "Manual key names is off: pressing keys is preferred. Turn it on only for keys that are not on the keyboard."
+            })
+            .size(11),
+        );
+        content = content.push(
             row![
                 button(text(if editor.advanced {
-                    "Advanced mode: on"
+                    "Manual key names: on"
                 } else {
-                    "Advanced mode: off"
+                    "Manual key names: off"
                 }))
                 .on_press(Message::ToggleAdvancedEditor)
                 .style(style::secondary_button),
