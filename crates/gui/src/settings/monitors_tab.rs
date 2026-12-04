@@ -833,8 +833,7 @@ impl Tab {
         let description = column![
             text("Monitors").size(18),
             t_muted(
-                "Set a session mode and a restore mode for each monitor. Session mode is \
-                 applied when a session starts; restore mode is applied when it ends. Every \
+                "Session mode applies when a session starts; restore mode when it ends. Each \
                  monitor is configured independently, so Minecraft uses the right mode even if \
                  it launches after the session starts."
             )
@@ -953,8 +952,8 @@ impl Tab {
             column![
                 text("Per-monitor modes").size(16),
                 t_muted(
-                    "Each mode includes resolution and refresh rate. Use the advanced layout \
-                     editor for positions and scale."
+                    "Modes include resolution and refresh rate; use the advanced editor for \
+                     position and scale."
                 )
                 .size(12)
                 .wrapping(Wrapping::Word),
@@ -970,15 +969,9 @@ impl Tab {
         }))
         .on_press(Message::MonitorAdvancedToggle)
         .style(style::tab_button);
-        let mut advanced_card = column![
-            row![
-                advanced_toggle,
-                space::horizontal(),
-                t_muted("Layout positions, scale and raw JSON").size(11),
-            ]
-            .align_y(Alignment::Center),
-        ]
-        .spacing(10);
+        let mut advanced_card =
+            column![row![advanced_toggle, space::horizontal()].align_y(Alignment::Center)]
+                .spacing(10);
         if self.editor.advanced {
             let mut segmented = row![].spacing(4);
             for kind in [LayoutKind::Start, LayoutKind::Restore] {
@@ -1006,8 +999,8 @@ impl Tab {
                     column![
                         text("Advanced layout editor").size(14),
                         t_muted(
-                            "Drag monitors to set session and restore positions. Changes stay \
-                             in the editor until you save."
+                            "Drag monitors to set positions. Changes stay in the editor until \
+                             you save."
                         )
                         .size(12),
                     ]
@@ -1096,10 +1089,7 @@ impl Tab {
                         .spacing(10),
                     )
                 }
-                None => card(
-                    t_muted("Click a monitor in the canvas to edit its positions and scale.")
-                        .size(12),
-                ),
+                None => card(t_muted("Select a monitor to edit position and scale.").size(12)),
             };
 
             let advanced_fields = column![
@@ -1130,9 +1120,7 @@ impl Tab {
         let advanced_card = card(advanced_card);
 
         let status_line: Element<'_, Message> = if self.editor.message.is_empty() {
-            t_muted("Save writes the configuration; Reload re-reads it from the profile.")
-                .size(11)
-                .into()
+            t_muted("Save writes; Reload re-reads.").size(11).into()
         } else {
             t_accent(self.editor.message.clone()).size(12).into()
         };
@@ -1185,7 +1173,13 @@ mod tests {
     #[test]
     fn header_stacks_only_below_the_breakpoint() {
         assert_eq!(header_layout(0.0), HeaderLayout::Inline);
-        assert_eq!(header_layout(479.0), HeaderLayout::Stacked);
+        for width in [320.0, 400.0, 479.0] {
+            assert_eq!(
+                header_layout(width),
+                HeaderLayout::Stacked,
+                "width {width} must stack the description above the toggle"
+            );
+        }
         assert_eq!(header_layout(480.0), HeaderLayout::Inline);
         assert_eq!(header_layout(980.0), HeaderLayout::Inline);
     }

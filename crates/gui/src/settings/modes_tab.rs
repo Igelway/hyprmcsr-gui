@@ -364,7 +364,7 @@ impl Tab {
             column![
                 text("Modes").size(17),
                 t_muted(
-                    "Hotkeys are installed as Hyprland binds. Mode switching happens only via those hotkeys.",
+                    "Hotkeys are installed as Hyprland binds; switching happens only via them."
                 )
                 .size(12),
                 list,

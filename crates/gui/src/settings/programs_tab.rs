@@ -283,10 +283,7 @@ impl Tab {
         let runjar_card = card(
             column![
                 text("run-jar programs").size(17),
-                t_muted(
-                    "Programs from repositories.json started with $HYPRMCSR run-jar. Toggling writes to onStart.",
-                )
-                .size(12),
+                t_muted("Started with $HYPRMCSR run-jar; toggling writes to onStart.").size(12),
                 runjars,
             ]
             .spacing(12),

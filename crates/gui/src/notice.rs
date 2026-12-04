@@ -13,6 +13,7 @@ use iced::{Alignment, Element, Fill, Length};
 
 use crate::settings::SettingsTab;
 use crate::style;
+use crate::ui::icon_button;
 
 /// How a notice is shown and how long it lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,9 +188,9 @@ impl Notices {
     }
 }
 
-/// Renders one notice as a full-width banner with a dismiss button, an
-/// optional "Details" toggle for the raw technical text and a "Copy" action so
-/// errors can be pasted into a bug report.
+/// Renders one notice as a full-width banner with a dismiss action, an optional
+/// expand affordance for the raw technical text and a "Copy" action so errors
+/// can be pasted into a bug report.
 pub fn view<'a, M, D, T, C>(
     notice: &'a Notice,
     on_dismiss: D,
@@ -232,16 +233,17 @@ where
 
     let mut controls = row![].spacing(6).align_y(Alignment::Center);
     if notice.detail.is_some() {
-        let label = if notice.expanded {
-            "Hide details"
+        let (glyph, label) = if notice.expanded {
+            ("▾", "Hide details")
         } else {
-            "Details"
+            ("▸", "Show details")
         };
-        controls = controls.push(
-            button(text(label))
-                .on_press(on_toggle(notice.id))
-                .style(style::tab_button),
-        );
+        controls = controls.push(icon_button(
+            glyph,
+            label,
+            on_toggle(notice.id),
+            style::tab_button,
+        ));
     }
     if notice.detail.is_some() || notice.level == Level::Error {
         let payload = match &notice.detail {
@@ -254,11 +256,12 @@ where
                 .style(style::secondary_button),
         );
     }
-    controls = controls.push(
-        button(text("Dismiss"))
-            .on_press(on_dismiss(notice.id))
-            .style(style::secondary_button),
-    );
+    controls = controls.push(icon_button(
+        "×",
+        "Dismiss notice",
+        on_dismiss(notice.id),
+        style::secondary_button,
+    ));
     body = body.push(controls);
 
     container(body)
