@@ -679,6 +679,8 @@ struct App {
     visible_file: Option<PathBuf>,
     visible: bool,
     zoom: (f64, f64),
+    /// Fixed captured region `(width, height)`; wins over `zoom` when set.
+    crop: Option<(u32, u32)>,
     min_frame: Option<Duration>,
     crop_tx: Sender<(u32, u32)>,
     ack_tx: Sender<()>,
@@ -689,9 +691,17 @@ struct App {
 }
 
 impl App {
+    /// The captured region: a fixed crop when configured, otherwise the window
+    /// divided by the zoom. A fixed crop keeps the field of view when the
+    /// viewer window is resized.
     fn send_crop(&self, w: u32, h: u32) {
-        let cw = ((w as f64 / self.zoom.0).floor().max(1.0)) as u32;
-        let ch = ((h as f64 / self.zoom.1).floor().max(1.0)) as u32;
+        let (cw, ch) = match self.crop {
+            Some((cw, ch)) => (cw.max(1), ch.max(1)),
+            None => (
+                ((w as f64 / self.zoom.0).floor().max(1.0)) as u32,
+                ((h as f64 / self.zoom.1).floor().max(1.0)) as u32,
+            ),
+        };
         let _ = self.crop_tx.send((cw, ch));
     }
 
@@ -899,7 +909,7 @@ impl ApplicationHandler<Frame> for App {
 
 fn main() {
     // Usage: hyprmcsr-viewer --capture NAME [--monitor NAME|INDEX] [--zoom ZX ZY]
-    //                      [--overlay PATH] [--fps N] [--visible-file PATH]
+    //                      [--crop CW CH] [--overlay PATH] [--fps N] [--visible-file PATH]
     let args: Vec<String> = std::env::args().collect();
     let (crop_tx, crop_rx) = std::sync::mpsc::channel();
     let (ack_tx, ack_rx) = std::sync::mpsc::channel();
@@ -911,6 +921,7 @@ fn main() {
         visible_file: None,
         visible: true,
         zoom: (1.0, 1.0),
+        crop: None,
         min_frame: None,
         crop_tx,
         ack_tx,
@@ -935,6 +946,10 @@ fn main() {
                 app.zoom = (args[i + 1].parse().unwrap(), args[i + 2].parse().unwrap());
                 i += 2
             }
+            "--crop" => {
+                app.crop = Some((args[i + 1].parse().unwrap(), args[i + 2].parse().unwrap()));
+                i += 2
+            }
             "--overlay" => {
                 app.overlay = Some(args[i + 1].clone());
                 i += 1
@@ -953,7 +968,7 @@ fn main() {
         i += 1;
     }
     let Some(capture_output) = capture_output else {
-        eprintln!("usage: hyprmcsr-viewer --capture OUTPUT [--monitor OUTPUT] [--zoom X Y] [--overlay PATH] [--fps N] [--visible-file PATH]");
+        eprintln!("usage: hyprmcsr-viewer --capture OUTPUT [--monitor OUTPUT] [--zoom X Y] [--crop W H] [--overlay PATH] [--fps N] [--visible-file PATH]");
         std::process::exit(1);
     };
     app.visible = app.read_visibility();

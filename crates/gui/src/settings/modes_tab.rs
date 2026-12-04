@@ -71,6 +71,13 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
             _ => return Err("Viewer FPS must be a positive number."),
         },
     };
+    let crop = match (form.viewer_crop_x.trim(), form.viewer_crop_y.trim()) {
+        ("", "") => None,
+        (x, y) => match (x.parse::<u32>(), y.parse::<u32>()) {
+            (Ok(x), Ok(y)) if x > 0 && y > 0 => Some([x, y]),
+            _ => return Err("Viewer crop must be two pixel sizes > 0."),
+        },
+    };
     let overlay = form.viewer_overlay.trim();
     let size = form.viewer_size.trim();
     if !size.is_empty() && hyprmcsr_core::viewer::parse_window_size(size).is_none() {
@@ -90,6 +97,7 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
         monitor: (!monitor.is_empty()).then(|| monitor.to_string()),
         capture: None,
         zoom,
+        crop,
         size: (!size.is_empty()).then(|| size.to_string()),
         position,
         overlay: (!overlay.is_empty()).then(|| overlay.to_string()),
@@ -110,6 +118,9 @@ fn viewer_summary(viewer: Option<&ViewerConfig>) -> String {
     }
     if let Some([x, y]) = viewer.zoom {
         parts.push(format!("zoom {x}x{y}"));
+    }
+    if let Some([w, h]) = viewer.crop {
+        parts.push(format!("shows {w}x{h} px"));
     }
     if let Some(size) = viewer.size.as_deref().filter(|s| !s.is_empty()) {
         parts.push(format!("{size} big"));
@@ -140,6 +151,8 @@ pub struct ModeForm {
     pub viewer_monitor: String,
     pub viewer_zoom_x: String,
     pub viewer_zoom_y: String,
+    pub viewer_crop_x: String,
+    pub viewer_crop_y: String,
     pub viewer_size: String,
     pub viewer_position: String,
     pub viewer_overlay: String,
@@ -173,6 +186,8 @@ pub enum Message {
     ViewerMonitor(String),
     ViewerZoomX(String),
     ViewerZoomY(String),
+    ViewerCropX(String),
+    ViewerCropY(String),
     ViewerSize(String),
     ViewerPosition(String),
     ViewerOverlay(String),
@@ -199,6 +214,8 @@ impl Message {
                 | Message::ViewerMonitor(_)
                 | Message::ViewerZoomX(_)
                 | Message::ViewerZoomY(_)
+                | Message::ViewerCropX(_)
+                | Message::ViewerCropY(_)
                 | Message::ViewerSize(_)
                 | Message::ViewerPosition(_)
                 | Message::ViewerOverlay(_)
@@ -306,6 +323,14 @@ impl Tab {
                 self.mode_form.viewer_zoom_y = value;
                 Task::none()
             }
+            Message::ViewerCropX(value) => {
+                self.mode_form.viewer_crop_x = value;
+                Task::none()
+            }
+            Message::ViewerCropY(value) => {
+                self.mode_form.viewer_crop_y = value;
+                Task::none()
+            }
             Message::ViewerSize(value) => {
                 self.mode_form.viewer_size = value;
                 Task::none()
@@ -350,6 +375,14 @@ impl Tab {
                     viewer_zoom_y: viewer
                         .and_then(|viewer| viewer.zoom)
                         .map(|zoom| zoom[1].to_string())
+                        .unwrap_or_default(),
+                    viewer_crop_x: viewer
+                        .and_then(|viewer| viewer.crop)
+                        .map(|crop| crop[0].to_string())
+                        .unwrap_or_default(),
+                    viewer_crop_y: viewer
+                        .and_then(|viewer| viewer.crop)
+                        .map(|crop| crop[1].to_string())
                         .unwrap_or_default(),
                     viewer_size: viewer
                         .and_then(|viewer| viewer.size.clone())
@@ -598,6 +631,33 @@ impl Tab {
                 .push(
                     row![
                         column![
+                            t_muted("Crop X"),
+                            text_input("optional", &self.mode_form.viewer_crop_x)
+                                .on_input(Message::ViewerCropX)
+                                .width(Length::Fixed(120.0)),
+                        ]
+                        .spacing(4),
+                        column![
+                            t_muted("Crop Y"),
+                            text_input("optional", &self.mode_form.viewer_crop_y)
+                                .on_input(Message::ViewerCropY)
+                                .width(Length::Fixed(120.0)),
+                        ]
+                        .spacing(4),
+                    ]
+                    .spacing(10),
+                )
+                .push(
+                    t_muted(
+                        "Crop = visible game pixels (e.g. 60x540 for Boat Eye). The zoom then \
+                         follows from the viewer size and stays the same field of view when the \
+                         window is resized; it wins over zoom X/Y.",
+                    )
+                    .size(11),
+                )
+                .push(
+                    row![
+                        column![
                             t_muted("Viewer size"),
                             text_input("100%, 960x540 or 50%x50%", &self.mode_form.viewer_size)
                                 .on_input(Message::ViewerSize)
@@ -762,6 +822,14 @@ mod tests {
         assert_eq!(viewer.size.as_deref(), Some("960x540"));
         assert_eq!(viewer.position, Some([100, 200]));
 
+        let mut cropped = form();
+        cropped.viewer_crop_x = "60".to_string();
+        cropped.viewer_crop_y = "540".to_string();
+        assert_eq!(
+            viewer_from_form(&cropped).unwrap().unwrap().crop,
+            Some([60, 540])
+        );
+
         // Empty size/position keep the viewer on the whole monitor.
         let viewer = viewer_from_form(&form()).unwrap().unwrap();
         assert_eq!(viewer.size, None);
@@ -809,5 +877,10 @@ mod tests {
         let mut bad_position = form();
         bad_position.viewer_position = "100".to_string();
         assert!(viewer_from_form(&bad_position).is_err());
+
+        let mut bad_crop = form();
+        bad_crop.viewer_crop_x = "0".to_string();
+        bad_crop.viewer_crop_y = "540".to_string();
+        assert!(viewer_from_form(&bad_crop).is_err());
     }
 }

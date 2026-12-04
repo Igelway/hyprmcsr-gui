@@ -45,7 +45,11 @@ pub fn args(config: &ViewerConfig, capture_monitor: Option<&str>, env: &Env) -> 
     if let Some(monitor) = &config.monitor {
         args.extend(["--monitor".to_string(), monitor.trim().to_string()]);
     }
-    if let Some([x, y]) = config.zoom {
+    // A fixed crop is independent of the window size, an explicit magnification
+    // is not: the crop wins when both are set.
+    if let Some([w, h]) = config.crop {
+        args.extend(["--crop".to_string(), w.to_string(), h.to_string()]);
+    } else if let Some([x, y]) = config.zoom {
         args.extend(["--zoom".to_string(), x.to_string(), y.to_string()]);
     }
     if let Some(overlay) = &config.overlay {
@@ -463,6 +467,19 @@ mod tests {
             ]
         );
         assert!(args(&ViewerConfig::default(), None, &env()).is_empty());
+        // A fixed crop replaces the magnification: it survives window resizes.
+        assert_eq!(
+            args(
+                &ViewerConfig {
+                    crop: Some([60, 540]),
+                    zoom: Some([32.0, 2.0]),
+                    ..Default::default()
+                },
+                None,
+                &env()
+            ),
+            ["--crop", "60", "540"]
+        );
         // The monitor of the game window is the capture fallback.
         assert_eq!(
             args(&ViewerConfig::default(), Some("DP-9"), &env()),

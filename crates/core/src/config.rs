@@ -435,6 +435,12 @@ pub struct ViewerConfig {
     /// Horizontal and vertical magnification, default `[1, 1]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<[f64; 2]>,
+    /// Visible area in captured pixels, e.g. `[60, 540]` for Boat Eye: the
+    /// magnification then follows from the window size (`window / crop`), so
+    /// shrinking or moving the viewer keeps the same field of view. Wins over
+    /// `zoom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[u32; 2]>,
     /// Window size on the monitor: `WxH` in pixels (e.g. `"960x540"`),
     /// `P%xP%` of the monitor (e.g. `"50%x50%"`), or a single percentage for
     /// both axes. Unset: the whole monitor.
@@ -1213,6 +1219,13 @@ fn validate_viewer(mode: &str, viewer: &ViewerConfig) -> Result<()> {
         return Err(Error::Config(format!(
             "modeSwitch.modes.{mode}.viewer.fps must be positive"
         )));
+    }
+    if let Some([w, h]) = viewer.crop {
+        if w == 0 || h == 0 {
+            return Err(Error::Config(format!(
+                "modeSwitch.modes.{mode}.viewer.crop must be two positive pixel sizes"
+            )));
+        }
     }
     if let Some(size) = viewer.size.as_deref().map(str::trim) {
         if !size.is_empty() && crate::viewer::parse_window_size(size).is_none() {

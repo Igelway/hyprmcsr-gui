@@ -196,6 +196,7 @@ as before.
   "monitor": "DP-2",                   // output name/index, "secondary" = not the game's monitor, "primary" = the game's
   "capture": "DP-9",                   // output to capture; default = the game window's monitor
   "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
+  "crop": [60, 540],                   // captured pixels (visible area); overrides zoom
   "size": "960x540",                   // optional; "50%x50%" or "50%" of the monitor; default = whole monitor
   "position": [100, 200],              // optional pixel offset from the monitor's top-left corner, default [0, 0]
   "overlay": "~/mcsr/measuring_overlay.png", // optional; unset = generated ruler, "none" = off
@@ -210,9 +211,15 @@ tab's primary output (where the game usually runs), falling back to the capture
 monitor and then to the first enabled output.
 
 `size` and `position` are optional and only affect the window, not the capture:
-without them the viewer fills its monitor from its top-left corner. A smaller
-window shows a correspondingly smaller crop (`window / zoom`) at the same
-magnification. Both are clamped, so the window always stays on the monitor.
+without them the viewer fills its monitor from its top-left corner. Both are
+clamped, so the window always stays on the monitor.
+
+`zoom` and `crop` describe the same thing from two sides. `zoom` is the
+magnification: the captured region is `window / zoom` (Boat Eye's `[32, 2]` on a
+1920x1080 viewer shows 60x540 pixels). `crop` names that region directly, so the
+magnification follows from whatever size the window has — `crop: [60, 540]` keeps
+the same field of view when the viewer is smaller or moved. `crop` wins when both
+are set. Without either, the viewer shows the capture 1:1.
 
 `primary` is what a one-monitor Boat Eye setup uses: the game (the narrow
 tall-res window) and the viewer share the output, the viewer is placed beside
@@ -222,12 +229,17 @@ the stack, anything that covers the whole monitor — a fullscreen game — hide
 The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) captures the centre
 of the game window's monitor with `wlr-screencopy` (no portal, no picker) and
 shows that region magnified with nearest-neighbour scaling. The capture region
-is `viewerOutput / zoom`, centred on the capture monitor: the game window must be
-centred there, which `modeSwitch` does for non-fullscreen sizes, and the capture
-monitor must run at scale 1. The pointer is not captured. Because the viewer
-does not touch the obs-vkcapture socket, OBS can record via vkcapture at the
-same time. Startup failures are logged to `$STATE_DIR/viewer.log` and never fail
-the mode switch.
+is `crop`, or `viewerOutput / zoom`, centred on the capture monitor: the game
+window must be centred there, which `modeSwitch` does for non-fullscreen sizes,
+and the capture monitor must run at scale 1. The pointer is not captured.
+Because the viewer does not touch the obs-vkcapture socket, OBS can record via
+vkcapture at the same time. Startup failures are logged to `$STATE_DIR/viewer.log`
+and never fail the mode switch.
+
+The generated ruler assumes the Boat Eye crop: its band is 3/10 of the window
+width and its 18 blocks are labelled `9..1 | 1..9`, which is exactly 18 of the
+60 captured pixels. With a different `crop`/`zoom` the block labels no longer
+match pixels; use a PNG overlay for such setups.
 
 ### Deprecated-field semantics
 
