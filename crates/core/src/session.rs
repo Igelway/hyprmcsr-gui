@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
@@ -45,6 +46,170 @@ pub struct DestroyReport {
     pub warnings: Vec<String>,
     pub binds_removed: usize,
     pub monitors_restored: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LaunchReport {
+    pub instance_id: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum MinecraftLaunchPlan {
+    Mcsr(mcsrlauncher::LaunchPlan),
+    Prism {
+        prism_ctx: PrismContext,
+        instance_id: String,
+    },
+}
+
+impl MinecraftLaunchPlan {
+    pub fn instance_id(&self) -> &str {
+        match self {
+            MinecraftLaunchPlan::Mcsr(plan) => &plan.instance_id,
+            MinecraftLaunchPlan::Prism { instance_id, .. } => instance_id,
+        }
+    }
+}
+
+/// Resolves the configured launcher without spawning anything. Used both by
+/// session auto-launch and the explicit `minecraft.launch` RPC.
+pub fn plan_minecraft_launch(paths: &Paths, profile: &Profile) -> Result<MinecraftLaunchPlan> {
+    match profile.minecraft.launcher() {
+        LauncherBackend::Mcsr => Ok(MinecraftLaunchPlan::Mcsr(mcsrlauncher::launch_plan(
+            profile, &paths.env,
+        )?)),
+        LauncherBackend::Prism => {
+            let instance_id = prism::resolve_instance_ids(paths, profile)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| {
+                    Error::Config(
+                        "minecraft.prismLauncher.instanceId is not set, so Minecraft cannot be launched"
+                            .to_string(),
+                    )
+                })?;
+            Ok(MinecraftLaunchPlan::Prism {
+                prism_ctx: PrismContext::resolve(profile, &paths.env),
+                instance_id,
+            })
+        }
+    }
+}
+
+/// Cheap, non-I/O check for the GUI button. The launch RPC still resolves and
+/// validates the real plan before spawning.
+pub fn minecraft_launch_configured(profile: &Profile) -> bool {
+    match profile.minecraft.launcher() {
+        LauncherBackend::Mcsr => profile
+            .minecraft
+            .mcsr_launcher
+            .as_ref()
+            .is_some_and(|launcher| {
+                launcher.base_dir().is_some()
+                    && launcher.launcher().is_some()
+                    && launcher.instance_id().is_some()
+            }),
+        LauncherBackend::Prism => {
+            profile
+                .minecraft
+                .prism_launcher
+                .as_ref()
+                .is_some_and(|launcher| {
+                    let instance = launcher
+                        .instance_id
+                        .as_deref()
+                        .is_some_and(|id| !id.trim().is_empty() && id != "null");
+                    let script = launcher
+                        .instance_id_script
+                        .as_deref()
+                        .is_some_and(|script| !script.trim().is_empty() && script != "null");
+                    instance || script
+                })
+        }
+    }
+}
+
+/// Spawns the launcher described by `plan` with the existing session
+/// environment and log files. It does not touch binds, monitors, the observer
+/// or the state machine.
+pub fn launch_minecraft(
+    plan: &MinecraftLaunchPlan,
+    env: &ChildEnv,
+    log_dir: &Path,
+) -> Result<LaunchReport> {
+    match plan {
+        MinecraftLaunchPlan::Mcsr(plan) => {
+            thread::sleep(Duration::from_secs(2));
+            spawn_detached(
+                &plan.program,
+                &plan.args,
+                env,
+                Some(&plan.cwd),
+                Some(&log_dir.join("mcsrlauncher.log")),
+                true,
+            )?;
+            Ok(LaunchReport {
+                instance_id: plan.instance_id.clone(),
+                warnings: Vec::new(),
+            })
+        }
+        MinecraftLaunchPlan::Prism {
+            prism_ctx,
+            instance_id,
+        } => {
+            thread::sleep(Duration::from_secs(2));
+            let argv = prism_ctx.launch_argv(instance_id);
+            let args: Vec<String> = argv.into_iter().skip(1).collect();
+            spawn_detached(
+                &argv_program(prism_ctx),
+                &args,
+                env,
+                None,
+                Some(&log_dir.join("prismlauncher.log")),
+                true,
+            )?;
+            Ok(LaunchReport {
+                instance_id: instance_id.clone(),
+                warnings: Vec::new(),
+            })
+        }
+    }
+}
+
+fn launch_env(
+    paths: &Paths,
+    profile: &Profile,
+    store: &StateStore,
+    prism_ctx: &PrismContext,
+) -> Result<ChildEnv> {
+    let snapshot = store.snapshot()?;
+    let backend = profile.minecraft.launcher();
+    let mut env = ChildEnv::from_state(paths, &snapshot);
+    env.insert("PRISM_PREFIX", prism_ctx.prefix.display().to_string());
+    let minecraft_root = match backend {
+        LauncherBackend::Mcsr => {
+            mcsrlauncher::minecraft_root(profile, &paths.env).map(|root| root.display().to_string())
+        }
+        LauncherBackend::Prism => snapshot.minecraft_root.clone(),
+    };
+    if let Some(root) = &minecraft_root {
+        env.insert("MINECRAFT_ROOT", root);
+        if backend == LauncherBackend::Mcsr {
+            // Let the observer follow the selected instance even before the
+            // wrapper monitor has seen `INST_MC_DIR`.
+            let _ = store.set_minecraft_root(root);
+            if let Some(id) = profile
+                .minecraft
+                .mcsr_launcher
+                .as_ref()
+                .and_then(|launcher| launcher.instance_id())
+            {
+                let _ = store.set_prism_instance_id(id);
+            }
+        }
+    }
+    Ok(env)
 }
 
 pub fn start(
@@ -129,32 +294,7 @@ pub fn start(
         }
     }
 
-    let snapshot = store.snapshot()?;
-    let mut env = ChildEnv::from_state(paths, &snapshot);
-    env.insert("PRISM_PREFIX", prism_ctx.prefix.display().to_string());
-    let minecraft_root = match backend {
-        LauncherBackend::Mcsr => {
-            mcsrlauncher::minecraft_root(profile, &paths.env).map(|root| root.display().to_string())
-        }
-        LauncherBackend::Prism => snapshot.minecraft_root.clone(),
-    };
-    if let Some(root) = &minecraft_root {
-        env.insert("MINECRAFT_ROOT", root);
-        if backend == LauncherBackend::Mcsr {
-            // Let the observer follow the selected instance even before the
-            // wrapper monitor has seen `INST_MC_DIR`.
-            let _ = store.set_minecraft_root(root);
-            if let Some(id) = profile
-                .minecraft
-                .mcsr_launcher
-                .as_ref()
-                .and_then(|launcher| launcher.instance_id())
-            {
-                let _ = store.set_prism_instance_id(id);
-            }
-        }
-    }
-
+    let env = launch_env(paths, profile, store, &prism_ctx)?;
     let log_dir = paths.log_dir()?;
 
     if options.start_tools && !profile.on_start.is_empty() {
@@ -179,74 +319,35 @@ pub fn start(
         }
     }
 
-    match backend {
-        LauncherBackend::Mcsr => {
-            let auto_launch = profile
-                .minecraft
-                .mcsr_launcher
-                .as_ref()
-                .map(|launcher| launcher.auto_launch())
-                .unwrap_or(false);
-            if auto_launch {
-                match mcsrlauncher::launch_plan(profile, &paths.env) {
-                    Ok(plan) => {
-                        thread::sleep(Duration::from_secs(2));
-                        match spawn_detached(
-                            &plan.program,
-                            &plan.args,
-                            &env,
-                            Some(&plan.cwd),
-                            Some(&log_dir.join("mcsrlauncher.log")),
-                            true,
-                        ) {
-                            Ok(_) => {
-                                report.autolaunch = Some(plan.instance_id);
-                                info!("autolaunched MCSR Launcher instance");
-                            }
-                            Err(err) => report
-                                .warnings
-                                .push(format!("could not autolaunch MCSR Launcher: {err}")),
-                        }
-                    }
-                    Err(err) => report
-                        .warnings
-                        .push(format!("could not autolaunch MCSR Launcher: {err}")),
-                }
+    let auto_launch = match backend {
+        LauncherBackend::Mcsr => profile
+            .minecraft
+            .mcsr_launcher
+            .as_ref()
+            .map(|launcher| launcher.auto_launch())
+            .unwrap_or(false),
+        LauncherBackend::Prism => profile
+            .minecraft
+            .prism_launcher
+            .as_ref()
+            .map(|launcher| launcher.auto_launch())
+            .unwrap_or(false),
+    };
+    if auto_launch {
+        let label = match backend {
+            LauncherBackend::Mcsr => "MCSR Launcher",
+            LauncherBackend::Prism => "PrismLauncher",
+        };
+        match plan_minecraft_launch(paths, profile)
+            .and_then(|plan| launch_minecraft(&plan, &env, &log_dir))
+        {
+            Ok(launched) => {
+                report.autolaunch = Some(launched.instance_id);
+                info!(launcher = label, "autolaunched Minecraft instance");
             }
-        }
-        LauncherBackend::Prism => {
-            let auto_launch = profile
-                .minecraft
-                .prism_launcher
-                .as_ref()
-                .map(|launcher| launcher.auto_launch())
-                .unwrap_or(false);
-            if auto_launch {
-                if let Some(id) = prism::resolve_instance_ids(paths, profile)?
-                    .into_iter()
-                    .next()
-                {
-                    thread::sleep(Duration::from_secs(2));
-                    let argv = prism_ctx.launch_argv(&id);
-                    let extra_args: Vec<String> = argv.into_iter().skip(1).collect();
-                    match spawn_detached(
-                        &argv_program(&prism_ctx),
-                        &extra_args,
-                        &env,
-                        None,
-                        Some(&log_dir.join("prismlauncher.log")),
-                        true,
-                    ) {
-                        Ok(_) => {
-                            report.autolaunch = Some(id);
-                            info!("autolaunched Minecraft instance");
-                        }
-                        Err(err) => report
-                            .warnings
-                            .push(format!("could not autolaunch PrismLauncher: {err}")),
-                    }
-                }
-            }
+            Err(err) => report
+                .warnings
+                .push(format!("could not autolaunch {label}: {err}")),
         }
     }
 
@@ -466,6 +567,32 @@ pub fn start_session(
     Ok(report)
 }
 
+/// Launches only Minecraft for the current running session. Unlike
+/// [`start_session`], it does not install binds, apply monitors, run `onStart`,
+/// restart the observer or change the session lifecycle.
+pub fn launch_minecraft_session(
+    engine: &mut Engine,
+    session_running: bool,
+) -> Result<LaunchReport> {
+    if !session_running {
+        return Err(Error::Session(
+            "no running session to launch Minecraft for".to_string(),
+        ));
+    }
+    engine.reload_profile()?;
+    let profile = engine.profile().clone();
+    if let Some(address) = engine.store.window_address()? {
+        if !address.is_empty() && engine.hypr.window_exists(&address).unwrap_or(false) {
+            return Err(Error::Session("Minecraft is already running".to_string()));
+        }
+    }
+    let plan = plan_minecraft_launch(&engine.paths, &profile)?;
+    let prism_ctx = PrismContext::resolve(&profile, &engine.paths.env);
+    let env = launch_env(&engine.paths, &profile, &engine.store, &prism_ctx)?;
+    let log_dir = engine.paths.log_dir()?;
+    launch_minecraft(&plan, &env, &log_dir)
+}
+
 pub fn stop_session(
     engine: &mut Engine,
     installed_binds: &mut Vec<String>,
@@ -569,5 +696,59 @@ mod tests {
 
     fn _profile() -> Profile {
         Profile::template()
+    }
+
+    #[test]
+    fn minecraft_launch_configured_checks_launcher_fields() {
+        let mut profile = Profile::template();
+        assert!(!minecraft_launch_configured(&profile));
+
+        profile
+            .minecraft
+            .prism_launcher
+            .as_mut()
+            .unwrap()
+            .instance_id = Some("1.16.1".into());
+        assert!(minecraft_launch_configured(&profile));
+
+        let mut mcsr = Profile::default();
+        mcsr.minecraft.launcher = Some("mcsr".into());
+        mcsr.minecraft.mcsr_launcher = Some(crate::config::McsrLauncher {
+            base_dir: Some("/mcsr".into()),
+            launcher: Some("MCSRLauncher.jar".into()),
+            instance_id: Some("rsg".into()),
+            ..Default::default()
+        });
+        assert!(minecraft_launch_configured(&mcsr));
+    }
+
+    #[test]
+    fn minecraft_launch_requires_a_running_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = crate::paths::Env {
+            config_home: Some(dir.path().join("cfg")),
+            home: Some(dir.path().join("home")),
+            runtime_dir: Some(dir.path().join("run")),
+            cache_home: Some(dir.path().join("cache")),
+            data_home: Some(dir.path().join("data")),
+            uid: 1000,
+            profile: Some("default".into()),
+        };
+        std::fs::create_dir_all(dir.path().join("run")).unwrap();
+        let paths = crate::paths::Paths::discover(None, env).unwrap();
+        let mut engine = Engine::new(
+            paths,
+            Profile::template(),
+            Hyprland::with_runner(
+                IpcMode::Legacy,
+                Box::new(FakeHypr {
+                    clients: Mutex::new("[]".into()),
+                    monitors: Mutex::new("[]".into()),
+                    sensitivity: Mutex::new(None),
+                }),
+            ),
+        );
+        let err = launch_minecraft_session(&mut engine, false).unwrap_err();
+        assert!(err.to_string().contains("no running session"), "{err}");
     }
 }

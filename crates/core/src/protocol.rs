@@ -101,6 +101,9 @@ pub enum Request {
     SessionLease {},
     #[serde(rename = "session.status")]
     SessionStatus {},
+    /// Launches only Minecraft for the current running session.
+    #[serde(rename = "minecraft.launch")]
+    MinecraftLaunch {},
     #[serde(rename = "binds.list")]
     BindsList {},
     #[serde(rename = "binds.set")]
@@ -365,6 +368,10 @@ pub struct Status {
     pub minecraft_root: Option<String>,
     #[serde(default)]
     pub instance_id: Option<String>,
+    /// Whether the current profile has enough launcher configuration for the
+    /// dedicated `minecraft.launch` action.
+    #[serde(default)]
+    pub minecraft_launchable: bool,
     #[serde(default)]
     pub observer: ObserverInfo,
     #[serde(default)]
@@ -560,6 +567,15 @@ pub struct SessionStopReport {
 pub struct SessionStatusReport {
     #[serde(default)]
     pub session: SessionInfo,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MinecraftLaunchReport {
+    #[serde(default)]
+    pub instance_id: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -796,6 +812,44 @@ mod tests {
             Request::BindsToggle { enabled } => assert_eq!(enabled, None),
             other => panic!("unexpected request: {other:?}"),
         }
+    }
+
+    #[test]
+    fn minecraft_launch_has_a_dedicated_request_and_report() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "method": "minecraft.launch",
+            "params": {}
+        }))
+        .expect("minecraft.launch request");
+        assert!(matches!(request, Request::MinecraftLaunch {}));
+
+        let report = round_trip(&MinecraftLaunchReport {
+            instance_id: "1.16.1".into(),
+            warnings: vec!["fallback".into()],
+        });
+        assert_eq!(report["instanceId"], "1.16.1");
+        assert_eq!(report["warnings"][0], "fallback");
+    }
+
+    #[test]
+    fn start_minecraft_preserves_window_exists_on_the_wire() {
+        let without_exists: WindowInfo = serde_json::from_value(serde_json::json!({
+            "address": "0x1"
+        }))
+        .expect("older status without exists");
+        assert_eq!(without_exists.exists, None);
+
+        let value = serde_json::to_value(Status {
+            minecraft_launchable: true,
+            window: WindowInfo {
+                address: Some("0x1".into()),
+                exists: Some(true),
+            },
+            ..Status::default()
+        })
+        .expect("status json");
+        assert_eq!(value["window"]["exists"], true);
+        assert_eq!(value["minecraftLaunchable"], true);
     }
 
     #[test]

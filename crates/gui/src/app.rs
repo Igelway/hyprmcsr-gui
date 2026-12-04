@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::{Size, Task, Theme, window};
 use serde::de::DeserializeOwned;
@@ -23,6 +23,9 @@ pub struct Shared {
     pub status: Option<Status>,
     pub jars: Option<JarsInfo>,
     pub busy: bool,
+    /// Optimistic window while an explicit Minecraft launch is still starting;
+    /// cleared by the next status that reports the window (or by a timeout).
+    pub minecraft_starting: Option<Instant>,
     pub notices: Notices,
 }
 
@@ -368,7 +371,15 @@ impl App {
                 None => Task::none(),
             },
             Message::Tick => {
-                self.shared.notices.expire(std::time::Instant::now());
+                let now = Instant::now();
+                self.shared.notices.expire(now);
+                if self
+                    .shared
+                    .minecraft_starting
+                    .is_some_and(|deadline| now >= deadline)
+                {
+                    self.shared.minecraft_starting = None;
+                }
                 if self.shared.busy {
                     return Task::none();
                 }
@@ -412,6 +423,9 @@ impl App {
             Message::StatusLoaded(result) => match result {
                 Ok(status) => {
                     self.shared.resolve(Origin::Main, "status");
+                    if status.window.exists == Some(true) || !status.running() {
+                        self.shared.minecraft_starting = None;
+                    }
                     self.shared.status = Some(status);
                     Task::none()
                 }

@@ -34,7 +34,7 @@ inspection of other profiles.
 | `version` | `{}` | `{version, commit, protocol}` |
 | `daemon.status` | `{}` | `{pid, profile, socket, startedMs, uptimeMs, observing, session, lease, protocol}` |
 | `daemon.stop` | `{}` | `{stopping: true}` |
-| `status` | `{}` | `{profile, session, liveState, mode, availableModes, bindsEnabled, window, minecraftRoot, instanceId, observer, wallLockMs}` |
+| `status` | `{}` | `{profile, session, liveState, mode, availableModes, bindsEnabled, window, minecraftRoot, instanceId, minecraftLaunchable, observer, wallLockMs}` (`window.exists` is checked from the stored Hyprland address and is `false` after a crash) |
 | `profiles.list` | `{}` | `{profiles: [{name, path, isCurrent, valid}]}` |
 | `profiles.get` | `{name}` | `{name, config, warnings}` |
 | `profiles.create` | `{name, base?}` | `{name, path}` |
@@ -52,6 +52,7 @@ inspection of other profiles.
 | `session.lease` | `{}` (connection is held open) | `{leased, owner, session}` |
 | `session.stop` | `{}` | `{session, warnings, bindsRemoved, monitorsRestored}` |
 | `session.status` | `{}` | `{session}` |
+| `minecraft.launch` | `{}` | `{instanceId, warnings}` (relaunches only Minecraft for a running session; fails when no session is running, the launcher profile is unusable or Minecraft is already running; no binds/monitors/`onStart`/observer changes) |
 | `binds.list` | `{}` | `{toggleBinds, modeSwitch, custom}` |
 | `binds.set` | `{kind: "toggle"|"mode"|"custom", key, value?}` | `{binds}` |
 | `binds.remove` | `{kind, key?}` | `{binds}` |
@@ -180,7 +181,9 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
 
 1. **Main window**
    - `status` + `state.get` every two seconds; Start/Stop map to
-     `session.start`/`session.stop`.
+     `session.start`/`session.stop`. **Start Minecraft** maps to
+     `minecraft.launch` and is enabled only while a session is running,
+     Minecraft is not detected and the profile has launcher configuration.
    - Shows state, world, screen, mode, binds and observer, plus error/notice
      banners. Profile editing stays locked while `session.status == "running"`.
 2. **Profile tab**

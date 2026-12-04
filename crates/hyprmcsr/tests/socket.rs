@@ -100,6 +100,15 @@ fn daemon_serves_rpc_and_stops_cleanly() {
             .expect_err("lease must fail without a session");
     assert!(error.to_string().contains("no running session"), "{error}");
 
+    // minecraft.launch is a real method and refuses without a session.
+    let error = hyprmcsr_core::client::call(
+        &socket,
+        &Request::MinecraftLaunch {},
+        Duration::from_secs(5),
+    )
+    .expect_err("launch must fail without a session");
+    assert!(error.to_string().contains("no running session"), "{error}");
+
     hyprmcsr_core::client::stop(&socket, Duration::from_secs(10)).expect("daemon stop");
     handle
         .join()

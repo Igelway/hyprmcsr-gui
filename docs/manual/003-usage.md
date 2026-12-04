@@ -82,7 +82,9 @@ hyprmcsr run
 - With `autoDestroyOnExit: true` (the default), Ctrl+C stops the session and
   cleans up. With it set to `false`, the session is left running and the CLI
   says so.
-- You can restart Minecraft yourself through the launcher if it crashes.
+- If Minecraft crashes during a session, use **Start Minecraft** in the GUI to
+  relaunch only the game. The session, binds, monitor layout and `onStart`
+  tools stay as they are; you can also restart through the launcher yourself.
 
 Alternative profile:
 
