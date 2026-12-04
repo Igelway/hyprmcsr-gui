@@ -2,6 +2,12 @@
 
 All notable changes are documented here. Versions come from git tags.
 
+## [0.3.2] - 2026-12-04
+
+### Added
+
+- **viewer:** Per-mode viewer via wlr-screencopy
+
 ## [0.3.1] - 2026-12-04
 
 ### Added
