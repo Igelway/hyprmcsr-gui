@@ -1301,7 +1301,7 @@ impl Tab {
                 .spacing(12)
                 .align_y(Alignment::Center),
                 t_muted(if enabled {
-                    "Remap keys before Minecraft sees them."
+                    "Simple two-layer config for common remaps. For macros or custom layers, use Kanata outside this tab."
                 } else {
                     "Editor paused and hidden; the saved config is kept."
                 })
@@ -1462,6 +1462,13 @@ impl Tab {
             state = state.push(t_warn("Unsaved changes").size(11));
         }
         content = content.push(state);
+        content = content.push(
+            t_muted(
+                "One shared config for all profiles. Apply backs up the previous managed file, \
+                 writes hyprmcsr.kbd and replaces only hyprmcsr's start/stop pair in this profile.",
+            )
+            .size(11),
+        );
 
         if let Some(check) = &self.check {
             if check.valid {

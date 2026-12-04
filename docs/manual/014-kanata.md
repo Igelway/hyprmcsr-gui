@@ -18,6 +18,14 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 The tab is ordered for the common flow: **Use Kanata → (only on problems) status
 → Keyboard → Remaps → Apply → Import / Export / Advanced**.
 
+The visual editor intentionally builds only a **simple two-layer config** for
+common remaps. For macros, extra layers, `deflocalkeys`, tap-hold or other
+advanced constructs, use **Advanced / raw config**, the manual profile
+integration below, or Kanata outside this tab. **Apply** affects only the
+managed shared file (the previous managed copy is backed up) and hyprmcsr's own
+start/stop pair in the current profile; it does not touch your global
+`~/.config/kanata/kanata.kbd`, other profiles, or unmanaged files.
+
 - **Use Kanata** is a single global toggle with a one-line note. When it is off,
   the editor is paused and hidden. Turning it off pauses Kanata: the managed
   start/stop commands are removed and the running process is stopped, but the
