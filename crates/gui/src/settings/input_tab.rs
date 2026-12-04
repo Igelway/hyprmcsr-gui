@@ -6,7 +6,7 @@ use iced::{Alignment, Element, Fill, Font, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::client::{self, CallError};
-use crate::settings::{Data, SettingsTab};
+use crate::settings::Data;
 use crate::style;
 use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
 use hyprmcsr_core::kanata::{self, DEFAULT_TOGGLE_KEY, Remap, Setup};
@@ -693,8 +693,9 @@ impl Tab {
                         self.status = Some(status);
                         Task::none()
                     }
-                    Err(err) => shared.fail_settings_with(
-                        SettingsTab::Input,
+                    Err(err) => shared.fail_with(
+                        crate::notice::Origin::Settings,
+                        crate::notice::Place::Toast,
                         "input.status",
                         "Could not read the Kanata setup.",
                         Some(err.details()),
@@ -711,8 +712,9 @@ impl Tab {
                     Err(err) => {
                         self.check = None;
                         self.message = Some(err.summary());
-                        return shared.fail_settings_with(
-                            SettingsTab::Input,
+                        return shared.fail_with(
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::Toast,
                             "input.validate",
                             "Could not validate the Kanata config.",
                             Some(err.details()),
@@ -736,7 +738,7 @@ impl Tab {
                         shared.notify(
                             crate::notice::Level::Success,
                             crate::notice::Origin::Settings,
-                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            crate::notice::Place::Toast,
                             "input.apply",
                             detail,
                             None,
@@ -751,8 +753,9 @@ impl Tab {
                     }
                     Err(err) => {
                         self.message = Some(err.summary());
-                        shared.fail_settings_with(
-                            SettingsTab::Input,
+                        shared.fail_with(
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::Toast,
                             "input.apply",
                             "Could not apply the Kanata setup.",
                             Some(err.details()),
@@ -776,7 +779,7 @@ impl Tab {
                         shared.notify(
                             crate::notice::Level::Success,
                             crate::notice::Origin::Settings,
-                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            crate::notice::Place::Toast,
                             "input.disable",
                             detail,
                             None,
@@ -793,8 +796,9 @@ impl Tab {
                     }
                     Err(err) => {
                         self.message = Some(err.summary());
-                        shared.fail_settings_with(
-                            SettingsTab::Input,
+                        shared.fail_with(
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::Toast,
                             "input.disable",
                             "Could not remove the Kanata setup.",
                             Some(err.details()),
@@ -817,7 +821,7 @@ impl Tab {
                         shared.notify(
                             crate::notice::Level::Success,
                             crate::notice::Origin::Settings,
-                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            crate::notice::Place::Toast,
                             "input.enabled",
                             detail,
                             None,
@@ -829,8 +833,9 @@ impl Tab {
                     }
                     Err(err) => {
                         self.message = Some(err.summary());
-                        shared.fail_settings_with(
-                            SettingsTab::Input,
+                        shared.fail_with(
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::Toast,
                             "input.enabled",
                             "Could not change the Kanata setting.",
                             Some(err.details()),
@@ -846,7 +851,7 @@ impl Tab {
                         shared.notify(
                             crate::notice::Level::Success,
                             crate::notice::Origin::Settings,
-                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            crate::notice::Place::Toast,
                             "input.stop",
                             if stopped {
                                 "Stopped the Kanata process tracked by hyprmcsr."
@@ -857,8 +862,9 @@ impl Tab {
                         );
                         load_task(&shared.profile)
                     }
-                    Err(err) => shared.fail_settings_with(
-                        SettingsTab::Input,
+                    Err(err) => shared.fail_with(
+                        crate::notice::Origin::Settings,
+                        crate::notice::Place::Toast,
                         "input.stop",
                         "Could not stop Kanata.",
                         Some(err.details()),
@@ -876,7 +882,7 @@ impl Tab {
                         shared.notify(
                             crate::notice::Level::Success,
                             crate::notice::Origin::Settings,
-                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            crate::notice::Place::Toast,
                             "input.export",
                             format!("Kanata config exported to {}", report.path),
                             None,
@@ -885,8 +891,9 @@ impl Tab {
                     Err(err) => {
                         self.export_status = None;
                         self.message = Some(err.summary());
-                        return shared.fail_settings_with(
-                            SettingsTab::Input,
+                        return shared.fail_with(
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::Toast,
                             "input.export",
                             "Could not export the Kanata config.",
                             Some(err.details()),
@@ -939,8 +946,9 @@ impl Tab {
                     Err(err) => {
                         self.import_status = None;
                         self.message = Some(err.summary());
-                        return shared.fail_settings_with(
-                            SettingsTab::Input,
+                        return shared.fail_with(
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::Toast,
                             "input.import",
                             "Could not import the Kanata config.",
                             Some(err.details()),
@@ -961,7 +969,7 @@ impl Tab {
                         shared.notify(
                             crate::notice::Level::Success,
                             crate::notice::Origin::Settings,
-                            crate::notice::Place::SettingsTab(SettingsTab::Input),
+                            crate::notice::Place::Toast,
                             "input.executable",
                             format!(
                                 "Kanata executable: {} ({})",
@@ -972,8 +980,9 @@ impl Tab {
                         );
                         load_task(&shared.profile)
                     }
-                    Err(err) => shared.fail_settings_with(
-                        SettingsTab::Input,
+                    Err(err) => shared.fail_with(
+                        crate::notice::Origin::Settings,
+                        crate::notice::Place::Toast,
                         "input.executable",
                         "Could not save the Kanata executable path.",
                         Some(err.details()),
@@ -2300,9 +2309,10 @@ fn code_to_kanata(code: key::Code) -> Option<&'static str> {
 mod tests {
     use super::{Editor, LegendLayout, Message, Tab};
     use crate::app::Shared;
-    use crate::settings::Data;
+    use crate::notice::Place;
+    use crate::settings::{Data, SettingsTab};
     use hyprmcsr_core::kanata::Setup;
-    use hyprmcsr_core::protocol::KanataStatusReport;
+    use hyprmcsr_core::protocol::{KanataApplyReport, KanataStatusReport};
 
     fn status_with(setup: Setup) -> KanataStatusReport {
         KanataStatusReport {
@@ -2386,6 +2396,30 @@ mod tests {
         let _ = tab.update(Message::SaveEditor, &mut data, &mut shared);
         assert_eq!(tab.remaps.len(), 3);
         assert!(tab.editor.as_ref().unwrap().message.is_some());
+    }
+
+    #[test]
+    fn success_feedback_is_a_toast_not_an_inline_banner() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::Applied(Ok(KanataApplyReport {
+                config_path: "/tmp/hyprmcsr.kbd".to_string(),
+                ..KanataApplyReport::default()
+            })),
+            &mut data,
+            &mut shared,
+        );
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Input))
+                .next()
+                .is_none(),
+            "success feedback must not push the tab body down"
+        );
+        assert!(shared.notices.at(Place::Toast).next().is_some());
     }
 
     #[test]
