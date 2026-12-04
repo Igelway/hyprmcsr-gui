@@ -2,16 +2,52 @@
 
 All notable changes are documented here. Versions come from git tags.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-04
 
 ### Added
 
 - **gui:** Add stop-daemon-on-exit setting
+- **gui:** Replace global error banner with contextual notices
+- **gui:** Add guided Kanata input setup
+- **gui:** Make Kanata remaps toggleable
+- **gui:** Enlarge raw JSON editors
+- **gui:** Simplify monitor session and restore modes
+- **gui:** Make Kanata input setup approachable
+- **gui:** Make Kanata diagnostics copyable
+- **gui:** Scale Kanata keyboard and add numpad toggle
+- **gui:** Capture trigger keys and list off-keyboard bindings
+- **gui:** Open the Kanata binding editor as a modal
+- **gui:** Add Kanata config pickers and keep scroll position
+- **gui:** Clarify manual key names and accept local key tokens
+- **gui:** Add contextual help and doc links
+- **gui:** Add Start Minecraft action
+- **config:** Move world cleanup into the profile
 
 ### Changed
 
 - **core:** Debounce the state observer with notify-debouncer-mini
 - **core:** Report launch backends as optional dependencies
+- **protocol:** Return typed reports from the daemon
+- **gui:** Decode typed RPC reports
+- **core:** Make edition 2024 drop order explicit
+- **gui:** Remove Kanata input presets
+- **gui:** Use one full Kanata keyboard view
+- **gui:** Compact Kanata input layout
+- **gui:** Clarify Kanata config scope and apply
+- **gui:** Clarify Kanata shared vs profile state
+- **gui:** Use icon actions and trim redundant copy
+- **gui:** Move world cleanup to the profile tab
+- **gui:** Replace help links with button tooltips
+- **gui:** Keep world cleanup in the system tab
+
+### Documentation
+
+- Clarify Minecraft version support
+- Port manual batch 1
+- **migration:** Drop planar-abuse rename note
+- Port manual batch 2
+- Port manual batch 3
+- Tighten manual batch 3
 
 ### Fixed
 
@@ -29,11 +65,29 @@ All notable changes are documented here. Versions come from git tags.
 - **gui:** Ignore stale profile config responses
 - **gui:** Guard monitor toggle and align GUI defaults
 - **gui:** Save advanced JSON without Profile roundtrip
+- **server:** Map monitors.set validation to invalid params
+- **core:** Guard mode switch on scaled monitors
+- **gui:** Merge run-jar toggle into a single switch
+- **core:** Remove requireSudo and fail sudo commands clearly
+- **gui:** Reflow monitors header on narrow widths
+- **gui:** Render Input notices as corner toasts
+- **gui:** Keep toast actions inside the toast
+- **gui:** Center key labels inside the rendered keyboard
+- **session:** Preserve Prism autolaunch behavior
+- **gui:** Move Start Minecraft and align toast close
+- **gui:** Hide Start Minecraft while launch is pending
 
 ### Miscellaneous
 
 - **ci:** Run just check on push and pull requests
 - **ci:** Install pactl for audio tests
+- **workspace:** Adopt Rust edition 2024
+- **workspace:** Document and serialize unsafe env access
+- **gui:** Upgrade to iced 0.14
+
+### Style
+
+- **gui:** Use dark dropdowns with light-blue accents
 
 ### Testing
 
