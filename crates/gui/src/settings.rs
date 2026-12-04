@@ -461,6 +461,8 @@ impl Settings {
             },
             Message::MonitorsLoaded(result) => match result {
                 Ok(data) => {
+                    self.modes_tab
+                        .load_monitors(data.monitors.iter().map(|m| m.name.clone()).collect());
                     self.data.apply_monitors(data.config.clone());
                     self.monitors_tab.load(data);
                     Task::none()

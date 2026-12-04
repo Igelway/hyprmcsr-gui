@@ -1,4 +1,4 @@
-use iced::widget::{button, column, horizontal_space, row, text, text_input};
+use iced::widget::{button, checkbox, column, horizontal_space, pick_list, row, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::{self, Shared};
@@ -6,8 +6,11 @@ use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload};
 use crate::style;
 use crate::ui::{card, t_muted};
-use hyprmcsr_core::config::{ModeConfig, Sensitivity};
+use hyprmcsr_core::config::{ModeConfig, Sensitivity, ViewerConfig};
 use hyprmcsr_core::protocol::Request;
+
+/// Pick-list entry for "no explicit capture" (the game window's monitor).
+const GAME_MONITOR: &str = "(game window's monitor)";
 
 fn sensitivity_text(sensitivity: Option<&Sensitivity>) -> String {
     sensitivity
@@ -24,6 +27,58 @@ fn parse_sensitivity(value: &str) -> Sensitivity {
         .unwrap_or_else(|| Sensitivity::Text(value.to_string()))
 }
 
+/// Builds the viewer block from the form. `Err` carries a message for the
+/// settings banner.
+fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static str> {
+    if !form.viewer_enabled {
+        return Ok(None);
+    }
+    let monitor = form.viewer_monitor.trim();
+    let capture = form.viewer_capture.trim();
+    let zoom = match (form.viewer_zoom_x.trim(), form.viewer_zoom_y.trim()) {
+        ("", "") => None,
+        (x, y) => match (x.parse::<f64>(), y.parse::<f64>()) {
+            (Ok(x), Ok(y)) if x >= 1.0 && y >= 1.0 => Some([x, y]),
+            _ => return Err("Viewer zoom must be two numbers >= 1."),
+        },
+    };
+    let fps = match form.viewer_fps.trim() {
+        "" => None,
+        text => match text.parse::<u32>() {
+            Ok(fps) if fps > 0 => Some(fps),
+            _ => return Err("Viewer FPS must be a positive number."),
+        },
+    };
+    let overlay = form.viewer_overlay.trim();
+    Ok(Some(ViewerConfig {
+        monitor: (!monitor.is_empty()).then(|| monitor.to_string()),
+        capture: (!capture.is_empty()).then(|| capture.to_string()),
+        zoom,
+        overlay: (!overlay.is_empty()).then(|| overlay.to_string()),
+        fps,
+    }))
+}
+
+fn viewer_summary(viewer: Option<&ViewerConfig>) -> String {    let Some(viewer) = viewer else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    if let Some(monitor) = viewer.monitor.as_deref().filter(|m| !m.is_empty()) {
+        parts.push(format!("on {monitor}"));
+    }
+    if let Some([x, y]) = viewer.zoom {
+        parts.push(format!("zoom {x}x{y}"));
+    }
+    if let Some(capture) = viewer.capture.as_deref().filter(|c| !c.is_empty()) {
+        parts.push(format!("captures {capture}"));
+    }
+    if parts.is_empty() {
+        "viewer".to_string()
+    } else {
+        format!("viewer {}", parts.join(", "))
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ModeForm {
     pub original: Option<String>,
@@ -31,6 +86,13 @@ pub struct ModeForm {
     pub size: String,
     pub sensitivity: String,
     pub hotkey: String,
+    pub viewer_enabled: bool,
+    pub viewer_monitor: String,
+    pub viewer_capture: String,
+    pub viewer_zoom_x: String,
+    pub viewer_zoom_y: String,
+    pub viewer_overlay: String,
+    pub viewer_fps: String,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +101,7 @@ pub struct ModeRow {
     pub size: String,
     pub sensitivity: String,
     pub hotkey: String,
+    pub viewer: String,
 }
 
 #[derive(Default)]
@@ -46,6 +109,7 @@ pub struct Tab {
     pub binds: Option<Binds>,
     pub toggle_key: String,
     pub mode_form: ModeForm,
+    pub monitors: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +118,13 @@ pub enum Message {
     ModeSize(String),
     ModeSensitivity(String),
     ModeHotkey(String),
+    ViewerToggle(bool),
+    ViewerMonitor(String),
+    ViewerCapture(String),
+    ViewerZoomX(String),
+    ViewerZoomY(String),
+    ViewerOverlay(String),
+    ViewerFps(String),
     ModeEdit(String),
     ModeReset,
     ModeSave,
@@ -72,6 +143,13 @@ impl Message {
                 | Message::ModeSize(_)
                 | Message::ModeSensitivity(_)
                 | Message::ModeHotkey(_)
+                | Message::ViewerToggle(_)
+                | Message::ViewerMonitor(_)
+                | Message::ViewerCapture(_)
+                | Message::ViewerZoomX(_)
+                | Message::ViewerZoomY(_)
+                | Message::ViewerOverlay(_)
+                | Message::ViewerFps(_)
                 | Message::ModeEdit(_)
                 | Message::ModeReset
                 | Message::ModeSave
@@ -88,6 +166,29 @@ impl Tab {
     pub fn load_binds(&mut self, binds: Binds) {
         self.toggle_key = binds.toggle_binds.clone().unwrap_or_default();
         self.binds = Some(binds);
+    }
+
+    pub fn load_monitors(&mut self, monitors: Vec<String>) {
+        self.monitors = monitors.into_iter().filter(|name| !name.is_empty()).collect();
+    }
+
+    /// Monitor pick-list entries: the connected outputs plus the stored value,
+    /// which may not be connected right now.
+    fn monitor_options(&self, current: &str) -> Vec<String> {
+        let mut options = self.monitors.clone();
+        if !current.is_empty() && !options.iter().any(|name| name == current) {
+            options.push(current.to_string());
+        }
+        options
+    }
+
+    fn capture_options(&self, current: &str) -> Vec<String> {
+        let mut options = vec![GAME_MONITOR.to_string()];
+        options.extend(self.monitors.iter().cloned());
+        if !current.is_empty() && !options.iter().any(|name| name == current) {
+            options.push(current.to_string());
+        }
+        options
     }
 
     pub fn rows(&self, data: &Data) -> Vec<ModeRow> {
@@ -107,6 +208,7 @@ impl Tab {
                 size: mode.size.clone().unwrap_or_default(),
                 sensitivity: sensitivity_text(mode.sensitivity.as_ref()),
                 hotkey,
+                viewer: viewer_summary(mode.viewer.as_ref()),
             });
         }
         rows.sort_by_key(|row| row.name.to_lowercase());
@@ -136,11 +238,44 @@ impl Tab {
                 self.mode_form.hotkey = value;
                 Task::none()
             }
+            Message::ViewerToggle(enabled) => {
+                self.mode_form.viewer_enabled = enabled;
+                Task::none()
+            }
+            Message::ViewerMonitor(value) => {
+                self.mode_form.viewer_monitor = value;
+                Task::none()
+            }
+            Message::ViewerCapture(value) => {
+                self.mode_form.viewer_capture = if value == GAME_MONITOR {
+                    String::new()
+                } else {
+                    value
+                };
+                Task::none()
+            }
+            Message::ViewerZoomX(value) => {
+                self.mode_form.viewer_zoom_x = value;
+                Task::none()
+            }
+            Message::ViewerZoomY(value) => {
+                self.mode_form.viewer_zoom_y = value;
+                Task::none()
+            }
+            Message::ViewerOverlay(value) => {
+                self.mode_form.viewer_overlay = value;
+                Task::none()
+            }
+            Message::ViewerFps(value) => {
+                self.mode_form.viewer_fps = value;
+                Task::none()
+            }
             Message::ModeEdit(name) => {
                 let mode = data
                     .config
                     .as_ref()
                     .and_then(|profile| profile.mode_switch.modes.get(&name));
+                let viewer = mode.and_then(|mode| mode.viewer.as_ref());
                 self.mode_form = ModeForm {
                     original: Some(name.clone()),
                     name: name.clone(),
@@ -151,6 +286,28 @@ impl Tab {
                         .as_ref()
                         .and_then(|binds| binds.mode_switch.get(&name))
                         .cloned()
+                        .unwrap_or_default(),
+                    viewer_enabled: viewer.is_some(),
+                    viewer_monitor: viewer
+                        .and_then(|viewer| viewer.monitor.clone())
+                        .unwrap_or_default(),
+                    viewer_capture: viewer
+                        .and_then(|viewer| viewer.capture.clone())
+                        .unwrap_or_default(),
+                    viewer_zoom_x: viewer
+                        .and_then(|viewer| viewer.zoom)
+                        .map(|zoom| zoom[0].to_string())
+                        .unwrap_or_default(),
+                    viewer_zoom_y: viewer
+                        .and_then(|viewer| viewer.zoom)
+                        .map(|zoom| zoom[1].to_string())
+                        .unwrap_or_default(),
+                    viewer_overlay: viewer
+                        .and_then(|viewer| viewer.overlay.clone())
+                        .unwrap_or_default(),
+                    viewer_fps: viewer
+                        .and_then(|viewer| viewer.fps)
+                        .map(|fps| fps.to_string())
                         .unwrap_or_default(),
                 };
                 Task::none()
@@ -191,6 +348,10 @@ impl Tab {
                 mode.size = (!size.is_empty()).then_some(size);
                 mode.sensitivity =
                     (!sensitivity.is_empty()).then(|| parse_sensitivity(&sensitivity));
+                mode.viewer = match viewer_from_form(&self.mode_form) {
+                    Ok(viewer) => viewer,
+                    Err(message) => return shared.fail(message),
+                };
                 if hotkey.is_empty() {
                     profile.binds.mode_switch.remove(&name);
                 } else {
@@ -288,6 +449,9 @@ impl Tab {
             if !mode.sensitivity.is_empty() {
                 meta = meta.push(t_muted(format!("sensitivity {}", mode.sensitivity)).size(11));
             }
+            if !mode.viewer.is_empty() {
+                meta = meta.push(t_muted(mode.viewer.clone()).size(11));
+            }
             list = list.push(
                 row![
                     meta,
@@ -320,6 +484,86 @@ impl Tab {
             Some(name) => format!("Edit mode “{name}”"),
             None => "Add mode".to_string(),
         };
+
+        let mut viewer_fields = column![].spacing(8);
+        if self.mode_form.viewer_enabled {
+            let monitor = self.mode_form.viewer_monitor.clone();
+            let capture = self.mode_form.viewer_capture.clone();
+            let capture_selected = if capture.is_empty() {
+                GAME_MONITOR.to_string()
+            } else {
+                capture.clone()
+            };
+            viewer_fields = viewer_fields
+                .push(
+                    row![
+                        column![
+                            t_muted("Viewer monitor"),
+                            pick_list(
+                                self.monitor_options(&monitor),
+                                (!monitor.is_empty()).then_some(monitor.clone()),
+                                Message::ViewerMonitor,
+                            ),
+                        ]
+                        .spacing(4),
+                        column![
+                            t_muted("Capture"),
+                            pick_list(
+                                self.capture_options(&capture),
+                                Some(capture_selected),
+                                Message::ViewerCapture,
+                            ),
+                        ]
+                        .spacing(4),
+                    ]
+                    .spacing(10),
+                )
+                .push(
+                    row![
+                        column![
+                            t_muted("Zoom X"),
+                            text_input("1", &self.mode_form.viewer_zoom_x)
+                                .on_input(Message::ViewerZoomX)
+                                .width(Length::Fixed(120.0)),
+                        ]
+                        .spacing(4),
+                        column![
+                            t_muted("Zoom Y"),
+                            text_input("1", &self.mode_form.viewer_zoom_y)
+                                .on_input(Message::ViewerZoomY)
+                                .width(Length::Fixed(120.0)),
+                        ]
+                        .spacing(4),
+                        column![
+                            t_muted("FPS cap"),
+                            text_input("optional", &self.mode_form.viewer_fps)
+                                .on_input(Message::ViewerFps)
+                                .width(Length::Fixed(140.0)),
+                        ]
+                        .spacing(4),
+                    ]
+                    .spacing(10),
+                )
+                .push(
+                    column![
+                        t_muted("Overlay PNG"),
+                        text_input(
+                            "~/mcsr/measuring_overlay.png",
+                            &self.mode_form.viewer_overlay
+                        )
+                        .on_input(Message::ViewerOverlay),
+                    ]
+                    .spacing(4),
+                )
+                .push(
+                    t_muted(
+                        "The viewer starts once at game launch and stays black on its monitor; \
+                         entering the mode shows the magnified centre of the capture monitor.",
+                    )
+                    .size(11),
+                );
+        }
+
         let form = card(
             column![
                 text(form_title).size(17),
@@ -353,6 +597,9 @@ impl Tab {
                     "Enter hotkeys in Hyprland syntax; there is no key capture in the native window.",
                 )
                 .size(11),
+                checkbox("Show a viewer for this mode", self.mode_form.viewer_enabled)
+                    .on_toggle(Message::ViewerToggle),
+                viewer_fields,
                 row![
                     button(text(if self.mode_form.original.is_some() {
                         "Save mode"
@@ -391,5 +638,55 @@ impl Tab {
         );
 
         column![modes_card, form, toggle].spacing(14).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form() -> ModeForm {
+        ModeForm {
+            viewer_enabled: true,
+            viewer_monitor: " DP-2 ".to_string(),
+            viewer_zoom_x: "32".to_string(),
+            viewer_zoom_y: "2".to_string(),
+            viewer_overlay: "~/o.png".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn viewer_form_builds_the_config() {
+        let viewer = viewer_from_form(&form()).unwrap().unwrap();
+        assert_eq!(viewer.monitor.as_deref(), Some("DP-2"));
+        assert_eq!(viewer.zoom, Some([32.0, 2.0]));
+        assert_eq!(viewer.capture, None);
+        assert_eq!(viewer.fps, None);
+
+        let disabled = ModeForm {
+            viewer_enabled: false,
+            ..form()
+        };
+        assert!(viewer_from_form(&disabled).unwrap().is_none());
+    }
+
+    #[test]
+    fn viewer_form_rejects_invalid_zoom_and_fps() {
+        let mut bad_zoom = form();
+        bad_zoom.viewer_zoom_x = "0".to_string();
+        assert!(viewer_from_form(&bad_zoom).is_err());
+
+        let mut bad_zoom = form();
+        bad_zoom.viewer_zoom_y = "abc".to_string();
+        assert!(viewer_from_form(&bad_zoom).is_err());
+
+        let mut zero_fps = form();
+        zero_fps.viewer_fps = "0".to_string();
+        assert!(viewer_from_form(&zero_fps).is_err());
+
+        let mut good_fps = form();
+        good_fps.viewer_fps = "144".to_string();
+        assert_eq!(viewer_from_form(&good_fps).unwrap().unwrap().fps, Some(144));
     }
 }
