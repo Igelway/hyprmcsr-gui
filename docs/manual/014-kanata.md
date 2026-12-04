@@ -27,9 +27,11 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
   access). The one-time setup commands are behind a disclosure and must be run
   in a terminal. `sudo` is only for that setup; do not run the session with
   sudo. On systemd 258+ `uinput` may be a system group.
-- **Keyboard**: a generic ANSI-style keyboard without a numpad (QWERTY/QWERTZ/
-  AZERTY labels) shows bound keys. Clicking a key opens the binding editor.
-  The legend only changes on-screen labels, never the stored Kanata name.
+- **Keyboard**: a generic ANSI-style keyboard (QWERTY/QWERTZ/AZERTY labels)
+  shows bound keys and scales to the window width. A **Show numpad** toggle
+  adds `kp0`–`kp9`, `kp.`, `kp+`, `kp-`, `kp*`, `kp/` and `kprt`. Clicking a
+  key opens the binding editor. The legend and numpad toggle only change the
+  on-screen view, never the stored Kanata name.
 - **Binding editor**: capture the trigger with **Press key** (Escape cancels),
   then search the target list (human label and Kanata name both match) or turn
   on **Advanced** for raw Kanata names and actions. Invalid rows are blocked

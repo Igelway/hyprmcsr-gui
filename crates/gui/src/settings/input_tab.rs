@@ -72,6 +72,7 @@ pub struct Tab {
     pub custom_executable: String,
     pub show_setup: bool,
     pub show_permissions: bool,
+    pub show_numpad: bool,
     pub dirty: bool,
     initialized: bool,
 }
@@ -96,6 +97,7 @@ impl Default for Tab {
             custom_executable: String::new(),
             show_setup: false,
             show_permissions: false,
+            show_numpad: false,
             dirty: false,
             initialized: false,
         }
@@ -135,6 +137,7 @@ pub enum Message {
     SaveEditor,
     CancelEditor,
     Legend(LegendLayout),
+    ToggleNumpad(bool),
     ShowSetup(bool),
     ShowPermissions(bool),
     SetRawMode(bool),
@@ -529,6 +532,10 @@ impl Tab {
             }
             Message::Legend(layout) => {
                 self.legend = layout;
+                Task::none()
+            }
+            Message::ToggleNumpad(show) => {
+                self.show_numpad = show;
                 Task::none()
             }
             Message::ShowSetup(value) => {
@@ -1247,7 +1254,7 @@ impl Tab {
                 )
             });
 
-        let board_card = card(self.board_view());
+        let board_card = card(self.board_view(shared));
 
         let list_card = card(self.list_view());
 
@@ -1437,11 +1444,15 @@ impl Tab {
             .into()
     }
 
-    fn board_view(&self) -> Element<'_, Message> {
+    fn board_view(&self, shared: &Shared) -> Element<'_, Message> {
         let mut content = column![
             text("Keyboard").size(17),
             t_muted("Click a key to edit its binding. Bound keys are highlighted.").size(12),
             row![
+                toggler(self.show_numpad)
+                    .label("Show numpad")
+                    .on_toggle(Message::ToggleNumpad),
+                space::horizontal(),
                 t_muted("Legend layout").size(11),
                 layout_button(self.legend, LegendLayout::Qwerty, Message::Legend),
                 layout_button(self.legend, LegendLayout::Qwertz, Message::Legend),
@@ -1456,25 +1467,41 @@ impl Tab {
         ]
         .spacing(10);
 
-        let mut keyboard = column![].spacing(6);
-        for line in KEYBOARD_ROWS.iter().copied() {
-            let mut keys = row![].spacing(4);
-            for (code, width) in line {
-                keys = keys.push(self.key_button(code, *width));
-            }
-            keyboard = keyboard.push(keys);
+        let available = (shared.settings_width - 96.0).max(360.0);
+        let gap = if self.show_numpad { 14.0 } else { 0.0 };
+        let mut total_units = KEYBOARD_ROWS
+            .iter()
+            .map(|row| row_units(row))
+            .fold(0.0_f32, f32::max);
+        if self.show_numpad {
+            total_units += NUMPAD_ROWS
+                .iter()
+                .map(|row| row_units(row))
+                .fold(0.0_f32, f32::max);
         }
-        content = content.push(
-            container(keyboard)
-                .padding(10)
-                .width(Fill)
-                .style(style::inset),
-        );
+        let key_width = ((available - gap) / total_units).clamp(22.0, 38.0);
+
+        let main = self.keyboard_grid(KEYBOARD_ROWS, key_width);
+        let board: Element<'_, Message> = if self.show_numpad {
+            row![
+                main,
+                container(text("")).width(Length::Fixed(gap)),
+                self.keyboard_grid(NUMPAD_ROWS, key_width),
+            ]
+            .align_y(Alignment::Start)
+            .into()
+        } else {
+            main
+        };
+        content = content.push(container(board).padding(10).width(Fill).style(style::inset));
 
         let unbound = self
             .remaps
             .iter()
-            .filter(|row| !keyboard_contains(&row.source))
+            .filter(|row| {
+                !main_keyboard_contains(&row.source)
+                    && !(self.show_numpad && numpad_contains(&row.source))
+            })
             .collect::<Vec<_>>();
         if !unbound.is_empty() {
             let mut extra = row![].spacing(6);
@@ -1497,11 +1524,29 @@ impl Tab {
         content.into()
     }
 
-    fn key_button(&self, code: &str, width: f32) -> Element<'_, Message> {
+    fn keyboard_grid(
+        &self,
+        rows: &'static [&'static [(&'static str, f32)]],
+        key_width: f32,
+    ) -> Element<'_, Message> {
+        let mut keyboard = column![].spacing(6);
+        for line in rows.iter().copied() {
+            let mut keys = row![].spacing(0);
+            for (code, units) in line {
+                keys = keys.push(self.key_slot(code, *units, key_width));
+            }
+            keyboard = keyboard.push(keys);
+        }
+        keyboard.into()
+    }
+
+    fn key_slot(&self, code: &str, units: f32, key_width: f32) -> Element<'_, Message> {
+        let width = units * key_width;
+        let height = (key_width * 1.06).clamp(30.0, 38.0);
         if code.is_empty() {
             return container(text(""))
-                .width(Length::Fixed(34.0 * width))
-                .height(Length::Fixed(36.0))
+                .width(Length::Fixed(width))
+                .height(Length::Fixed(height))
                 .into();
         }
         let bound = self
@@ -1519,19 +1564,26 @@ impl Tab {
         } else {
             style::secondary_button
         };
-        button(
-            column![
-                text(legend_short(code, self.legend)).size(10),
-                t_muted(code.to_string()).size(8),
-            ]
+        let short_size = if key_width < 30.0 { 8.0 } else { 10.0 };
+        let code_size = if key_width < 30.0 { 7.0 } else { 8.0 };
+        container(
+            button(
+                column![
+                    text(legend_short(code, self.legend)).size(short_size),
+                    t_muted(code.to_string()).size(code_size),
+                ]
+                .width(Fill)
+                .align_x(Alignment::Center),
+            )
             .width(Fill)
-            .align_x(Alignment::Center),
+            .height(Fill)
+            .padding(0)
+            .on_press(Message::KeyClicked(code.to_string()))
+            .style(style_fn),
         )
-        .width(Length::Fixed(34.0 * width))
-        .height(Length::Fixed(36.0))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
         .padding(2)
-        .on_press(Message::KeyClicked(code.to_string()))
-        .style(style_fn)
         .into()
     }
 
@@ -1796,6 +1848,11 @@ fn human_label(code: &str) -> String {
     if lower.len() == 1 && lower.chars().all(|c| c.is_ascii_alphanumeric()) {
         return lower.to_ascii_uppercase();
     }
+    if let Some(digit) = lower.strip_prefix("kp") {
+        if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) {
+            return format!("Num {digit}");
+        }
+    }
     let label = match lower.as_str() {
         "esc" => "Escape",
         "ret" => "Enter",
@@ -1826,6 +1883,12 @@ fn human_label(code: &str) -> String {
         "slck" => "Scroll Lock",
         "pause" => "Pause",
         "nlck" => "Num Lock",
+        "kp." => "Num .",
+        "kp+" => "Num +",
+        "kp-" => "Num -",
+        "kp*" => "Num *",
+        "kp/" => "Num /",
+        "kprt" => "Num Enter",
         "-" => "Minus",
         "=" => "Equals",
         "[" => "Left bracket",
@@ -1857,6 +1920,11 @@ fn legend_short(code: &str, layout: LegendLayout) -> String {
         }
         return value.to_ascii_uppercase();
     }
+    if let Some(digit) = value.strip_prefix("kp") {
+        if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) {
+            return digit.to_string();
+        }
+    }
     match (layout, value.as_str()) {
         (LegendLayout::Qwertz, "-") => "ß".to_string(),
         (LegendLayout::Qwertz, "=") => "´".to_string(),
@@ -1870,6 +1938,13 @@ fn legend_short(code: &str, layout: LegendLayout) -> String {
             "lctl" | "rctl" => "Ctrl".to_string(),
             "lalt" | "ralt" => "Alt".to_string(),
             "lmet" | "rmet" => "Meta".to_string(),
+            "nlck" => "Num".to_string(),
+            "kp." => ".".to_string(),
+            "kp+" => "+".to_string(),
+            "kp-" => "-".to_string(),
+            "kp*" => "*".to_string(),
+            "kp/" => "/".to_string(),
+            "kprt" => "Enter".to_string(),
             "up" => "↑".to_string(),
             "down" => "↓".to_string(),
             "left" => "←".to_string(),
@@ -1887,7 +1962,9 @@ fn catalog() -> &'static [&'static str] {
         "down", "left", "rght", "caps", "lsft", "rsft", "lctl", "rctl", "lalt", "ralt", "lmet",
         "rmet", "menu", "prtsc", "slck", "pause", "nlck", "-", "=", "[", "]", "\\", ";", "'", "`",
         ",", ".", "/", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
-        "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24",
+        "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "kp0",
+        "kp1", "kp2", "kp3", "kp4", "kp5", "kp6", "kp7", "kp8", "kp9", "kp.", "kp+", "kp-", "kp*",
+        "kp/", "kprt",
     ]
 }
 
@@ -2026,8 +2103,26 @@ const KEYBOARD_ROWS: &[&[(&str, f32)]] = &[
     ],
 ];
 
-fn keyboard_contains(code: &str) -> bool {
+const NUMPAD_ROWS: &[&[(&str, f32)]] = &[
+    &[("nlck", 1.0), ("kp/", 1.0), ("kp*", 1.0), ("kp-", 1.0)],
+    &[("kp7", 1.0), ("kp8", 1.0), ("kp9", 1.0), ("kp+", 1.0)],
+    &[("kp4", 1.0), ("kp5", 1.0), ("kp6", 1.0), ("", 1.0)],
+    &[("kp1", 1.0), ("kp2", 1.0), ("kp3", 1.0), ("kprt", 1.0)],
+    &[("kp0", 2.0), ("kp.", 1.0), ("", 1.0)],
+];
+
+fn row_units(row: &[(&str, f32)]) -> f32 {
+    row.iter().map(|(_, units)| *units).sum()
+}
+
+fn main_keyboard_contains(code: &str) -> bool {
     KEYBOARD_ROWS
+        .iter()
+        .any(|line| line.iter().any(|(key, _)| key.eq_ignore_ascii_case(code)))
+}
+
+fn numpad_contains(code: &str) -> bool {
+    NUMPAD_ROWS
         .iter()
         .any(|line| line.iter().any(|(key, _)| key.eq_ignore_ascii_case(code)))
 }
@@ -2221,6 +2316,23 @@ fn code_to_kanata(code: key::Code) -> Option<&'static str> {
         Code::Comma => ",",
         Code::Period => ".",
         Code::Slash => "/",
+        Code::NumLock => "nlck",
+        Code::Numpad0 => "kp0",
+        Code::Numpad1 => "kp1",
+        Code::Numpad2 => "kp2",
+        Code::Numpad3 => "kp3",
+        Code::Numpad4 => "kp4",
+        Code::Numpad5 => "kp5",
+        Code::Numpad6 => "kp6",
+        Code::Numpad7 => "kp7",
+        Code::Numpad8 => "kp8",
+        Code::Numpad9 => "kp9",
+        Code::NumpadAdd => "kp+",
+        Code::NumpadSubtract => "kp-",
+        Code::NumpadMultiply => "kp*",
+        Code::NumpadDivide => "kp/",
+        Code::NumpadDecimal => "kp.",
+        Code::NumpadEnter => "kprt",
         _ => return None,
     })
 }
@@ -2325,6 +2437,6 @@ mod tests {
             ..Tab::default()
         };
         assert_eq!(tab.legend.label(), "QWERTZ");
-        assert!(super::keyboard_contains("ret"));
+        assert!(super::main_keyboard_contains("ret"));
     }
 }
