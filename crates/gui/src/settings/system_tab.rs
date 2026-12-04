@@ -253,8 +253,7 @@ impl Tab {
             column![
                 text("Hyprland window behavior").size(17),
                 t_muted(
-                    "When enabled, a runtime window rule keeps hyprmcsr windows floating instead of tiling. \
-                     The rule is also installed on the next launch.",
+                    "Keeps hyprmcsr windows floating instead of tiled; also installed on the next launch.",
                 )
                 .size(12),
                 toggler(shared.gui.float_window)
@@ -268,9 +267,8 @@ impl Tab {
             column![
                 text("Daemon lifecycle").size(17),
                 t_muted(
-                    "Stop the per-profile daemon when this window is closed, so no background \
-                     process keeps running. If a session is active, closing the window ends it and \
-                     restores your Hyprland settings.",
+                    "Stops the per-profile daemon when this window closes. If a session is active, \
+                     closing the window ends it and restores your Hyprland settings.",
                 )
                 .size(12),
                 toggler(shared.gui.stop_daemon_on_exit)

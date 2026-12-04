@@ -2,7 +2,7 @@ use iced::widget::{button, column, container, row, text, text_editor};
 use iced::{Alignment, Element, Fill};
 
 use crate::style;
-use crate::ui::t_muted;
+use crate::ui::{icon_button, t_muted};
 
 /// Opens the larger editing surface from the compact editor.
 pub fn expand_button<'a, M: Clone + 'a>(on_press: M) -> Element<'a, M> {
@@ -27,9 +27,7 @@ pub fn expanded<'a, M: Clone + 'a>(
         column![text(title).size(18), t_muted(hint).size(12)]
             .spacing(3)
             .width(Fill),
-        button(text("Close editor"))
-            .on_press(on_close)
-            .style(style::secondary_button),
+        icon_button("×", "Close editor", on_close, style::secondary_button),
     ]
     .spacing(12)
     .width(Fill)

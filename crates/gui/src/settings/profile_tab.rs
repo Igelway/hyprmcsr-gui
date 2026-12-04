@@ -498,7 +498,6 @@ impl Tab {
 
                 let mut fields = column![
                     text("Minecraft launcher").size(17),
-                    t_muted("Essential settings for starting a session.").size(12),
                     row![
                         t_muted("Launcher"),
                         pick_list(

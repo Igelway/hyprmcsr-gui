@@ -6,7 +6,7 @@ use crate::client::{CallError, Ignored};
 use crate::data::{self, Binds, Instances, MonitorData, ProfileDetail};
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
-use crate::ui::{t_muted, t_warn};
+use crate::ui::{icon_button, t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
 use hyprmcsr_core::protocol::{
     AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
@@ -748,9 +748,12 @@ impl Settings {
             button(text("Refresh"))
                 .on_press(Message::Refresh)
                 .style(style::secondary_button),
-            button(text("Close"))
-                .on_press(Message::Close)
-                .style(style::secondary_button),
+            icon_button(
+                "×",
+                "Close settings",
+                Message::Close,
+                style::secondary_button,
+            ),
         ]
         .spacing(12)
         .align_y(Alignment::Center);

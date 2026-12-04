@@ -218,7 +218,7 @@ impl Tab {
         let repos_card = card(
             column![
                 text("Repositories").size(17),
-                t_muted("Names from repositories.json; used by run-jar programs.").size(12),
+                t_muted("Used by run-jar programs.").size(12),
                 repos,
                 rule::horizontal(1),
                 text(form_title).size(15),

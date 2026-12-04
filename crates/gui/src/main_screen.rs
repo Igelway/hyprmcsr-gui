@@ -352,8 +352,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
                 t_muted("run-jar tools").size(11),
             ]
             .align_y(Alignment::Center),
-            t_muted("Start a tool from repositories.json without starting a full session.")
-                .size(12),
+            t_muted("Runs directly from repositories.json.").size(12),
             quick,
         ]
         .spacing(10),
@@ -362,11 +361,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     let mut stack = column![header, profile_row, hero, quick_card].spacing(14);
 
     stack = stack.push(
-        t_muted(
-            "Modes are switched with Hyprland hotkeys. This window starts and stops the \
-             session and launches tools; configuration lives in the separate Settings window.",
-        )
-        .size(11),
+        t_muted("Modes switch with Hyprland hotkeys; configure everything in Settings.").size(11),
     );
 
     let base: Element<'_, Message> = container(stack)

@@ -110,6 +110,19 @@ pub fn banner_notice(_theme: &Theme) -> container::Style {
     }
 }
 
+pub fn tooltip(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(panel_alt())),
+        border: Border {
+            color: border_strong(),
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        text_color: Some(text_color()),
+        ..container::Style::default()
+    }
+}
+
 pub fn banner_lock(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgb8(0x2a, 0x24, 0x17))),

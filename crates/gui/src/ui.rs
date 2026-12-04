@@ -1,8 +1,29 @@
 use iced::widget::text::Text;
-use iced::widget::{container, text};
-use iced::{Background, Border, Element, Fill, Length};
+use iced::widget::{button, container, text, tooltip};
+use iced::{Background, Border, Element, Fill, Length, Theme};
 
 use crate::style;
+
+/// A compact glyph button with a supplemental tooltip. The glyph stays visible
+/// as the button label; the tooltip names the action for keyboard and pointer
+/// users without replacing the text.
+pub fn icon_button<'a, M: Clone + 'a>(
+    glyph: &'static str,
+    tooltip_text: &'static str,
+    on_press: M,
+    style_fn: fn(&Theme, button::Status) -> button::Style,
+) -> Element<'a, M> {
+    tooltip(
+        button(text(glyph).size(15))
+            .on_press(on_press)
+            .style(style_fn),
+        text(tooltip_text).size(11),
+        tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .style(style::tooltip)
+    .into()
+}
 
 pub fn t_muted<'a>(value: impl Into<String>) -> Text<'a> {
     text(value.into()).style(style::muted_text)
