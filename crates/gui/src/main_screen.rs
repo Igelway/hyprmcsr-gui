@@ -2,10 +2,11 @@ use iced::widget::{Column, Stack, button, column, container, pick_list, row, spa
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
-use crate::client::CallError;
+use crate::client::{self, CallError};
+use crate::docs;
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
-use crate::ui::{card, status_dot, t_muted, t_warn};
+use crate::ui::{card, doc_link, status_dot, t_muted, t_warn};
 use hyprmcsr_core::protocol::{JarsRunReport, Request, SessionStartReport, SessionStopReport};
 
 #[derive(Debug, Clone, Default)]
@@ -26,6 +27,7 @@ pub enum Message {
         name: String,
         result: Result<JarsRunReport, CallError>,
     },
+    OpenDocs(&'static str),
     NoticeDismiss(u64),
     NoticeToggle(u64),
     Copy(String),
@@ -155,6 +157,10 @@ impl Main {
                         Some(err.details()),
                     ),
                 }
+            }
+            Message::OpenDocs(url) => {
+                let _ = client::open_url(url);
+                Task::none()
             }
             Message::NoticeDismiss(id) => {
                 shared.dismiss(id);
@@ -317,14 +323,16 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         .map(|jars| jars.repositories.clone())
         .unwrap_or_default();
     let mut quick: Column<'_, Message> = column![].spacing(6);
-    if repositories.is_empty() {
+    if shared.jars.is_none() {
+        quick = quick.push(t_muted("Loading tools…").size(12));
+    } else if repositories.is_empty() {
         quick = quick.push(
-            t_muted(if shared.jars.is_none() {
-                "Loading tools…"
-            } else {
-                "No run-jar programs. Add repositories in Tools & Repos."
-            })
-            .size(12),
+            row![
+                t_muted("No run-jar programs. Add repositories in Tools & Repos.").size(12),
+                doc_link("Usage guide", Message::OpenDocs(docs::USAGE)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         );
     }
     for (name, slug) in &repositories {

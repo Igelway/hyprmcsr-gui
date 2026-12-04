@@ -1,6 +1,7 @@
 mod app;
 mod client;
 mod data;
+mod docs;
 mod main_screen;
 mod monitor_editor;
 mod notice;

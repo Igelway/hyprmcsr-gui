@@ -25,6 +25,15 @@ pub fn icon_button<'a, M: Clone + 'a>(
     .into()
 }
 
+/// A small link to the matching topic page. The label names the topic; the
+/// caller decides how the URL is opened.
+pub fn doc_link<'a, M: Clone + 'a>(label: &'a str, on_press: M) -> Element<'a, M> {
+    button(text(label).size(11))
+        .on_press(on_press)
+        .style(style::secondary_button)
+        .into()
+}
+
 pub fn t_muted<'a>(value: impl Into<String>) -> Text<'a> {
     text(value.into()).style(style::muted_text)
 }

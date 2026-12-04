@@ -9,6 +9,7 @@ use iced::{Alignment, Element, Fill, Font, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::client::{self, CallError};
+use crate::docs;
 use crate::settings::Data;
 use crate::style;
 use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
@@ -17,10 +18,6 @@ use hyprmcsr_core::protocol::{
     KanataApplyReport, KanataCheckReport, KanataDisableReport, KanataEnabledReport,
     KanataExecutableReport, KanataExportReport, KanataImportReport, KanataStatusReport, Request,
 };
-
-const KANATA_DOCS: &str =
-    "https://github.com/Igelway/hyprmcsr-gui/blob/main/docs/manual/014-kanata.md";
-const CONFIG_DOCS: &str = "https://github.com/Igelway/hyprmcsr-gui/blob/main/docs/CONFIG.md";
 
 #[derive(Debug, Clone)]
 pub struct RemapRow {
@@ -1905,10 +1902,10 @@ impl Tab {
             content = content.push(
                 row![
                     button(text("Kanata guide"))
-                        .on_press(Message::OpenDocs(KANATA_DOCS.to_string()))
+                        .on_press(Message::OpenDocs(docs::KANATA.to_string()))
                         .style(style::secondary_button),
                     button(text("Config reference"))
-                        .on_press(Message::OpenDocs(CONFIG_DOCS.to_string()))
+                        .on_press(Message::OpenDocs(docs::CONFIG_REFERENCE.to_string()))
                         .style(style::secondary_button),
                 ]
                 .spacing(8),

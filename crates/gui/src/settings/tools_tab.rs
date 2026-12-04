@@ -4,9 +4,10 @@ use regex::Regex;
 
 use crate::app::{self, Shared};
 use crate::client;
+use crate::docs;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, t_muted};
+use crate::ui::{card, doc_link, t_muted};
 use hyprmcsr_core::protocol::Request;
 
 #[derive(Debug, Clone, Default)]
@@ -31,6 +32,7 @@ pub enum Message {
     RequestDeleteRepo(String),
     ConfirmDeleteRepo(String),
     OpenRepo(String),
+    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -178,6 +180,10 @@ impl Tab {
                 }
                 Task::none()
             }
+            Message::OpenDocs(url) => {
+                let _ = client::open_url(url);
+                Task::none()
+            }
         }
     }
 
@@ -219,6 +225,10 @@ impl Tab {
             column![
                 text("Repositories").size(17),
                 t_muted("Used by run-jar programs.").size(12),
+                doc_link(
+                    "Repository setup guide",
+                    Message::OpenDocs(docs::CONFIGURATION),
+                ),
                 repos,
                 rule::horizontal(1),
                 text(form_title).size(15),

@@ -3,9 +3,11 @@ use iced::{Alignment, Element, Fill, Task};
 use regex::Regex;
 
 use crate::app::{self, Shared};
+use crate::client;
+use crate::docs;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, t_danger, t_muted, t_ok, t_warn};
+use crate::ui::{card, doc_link, t_danger, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{Command, Profile};
 use hyprmcsr_core::protocol::{
     AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
@@ -36,6 +38,7 @@ pub enum Message {
     WorldCleanupSave,
     RequestDeleteWorlds,
     ConfirmDeleteWorlds,
+    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -245,6 +248,10 @@ impl Tab {
                     },
                 )
             }
+            Message::OpenDocs(url) => {
+                let _ = client::open_url(url);
+                Task::none()
+            }
         }
     }
 
@@ -252,10 +259,7 @@ impl Tab {
         let float_card = card(
             column![
                 text("Hyprland window behavior").size(17),
-                t_muted(
-                    "Keeps hyprmcsr windows floating instead of tiled; also installed on the next launch.",
-                )
-                .size(12),
+                t_muted("Also applied the next time the GUI starts.").size(12),
                 toggler(shared.gui.float_window)
                     .label("Open hyprmcsr windows floating (not tiled)")
                     .on_toggle(Message::SetFloatWindow),
@@ -267,8 +271,8 @@ impl Tab {
             column![
                 text("Daemon lifecycle").size(17),
                 t_muted(
-                    "Stops the per-profile daemon when this window closes. If a session is active, \
-                     closing the window ends it and restores your Hyprland settings.",
+                    "If a session is active, closing the window ends it and restores your \
+                     Hyprland settings.",
                 )
                 .size(12),
                 toggler(shared.gui.stop_daemon_on_exit)
@@ -320,6 +324,10 @@ impl Tab {
                 } else {
                     t_muted(format!("Sinks: {sinks}")).size(11)
                 },
+                doc_link(
+                    "Audio splitting guide",
+                    Message::OpenDocs(docs::AUDIO_SPLITTING),
+                ),
             ]
             .spacing(10),
         );
@@ -359,6 +367,7 @@ impl Tab {
                         .style(style::danger_button),
                 ]
                 .spacing(8),
+                doc_link("World cleanup guide", Message::OpenDocs(docs::USAGE)),
             ]
             .spacing(10),
         );
@@ -407,8 +416,18 @@ impl Tab {
             Some(false) => t_warn("Required dependencies are missing.").size(11).into(),
             None => t_muted("Dependency status unavailable.").size(11).into(),
         };
-        let deps_card =
-            card(column![text("Dependencies").size(17), deps_summary, deps_list].spacing(10));
+        let deps_card = card(
+            column![
+                text("Dependencies").size(17),
+                deps_summary,
+                deps_list,
+                doc_link(
+                    "Troubleshooting guide",
+                    Message::OpenDocs(docs::TROUBLESHOOTING),
+                ),
+            ]
+            .spacing(10),
+        );
 
         let version = self
             .version
