@@ -15,7 +15,7 @@ use tracing::{info, warn};
 use crate::commands::{spawn_detached, ChildEnv};
 use crate::config::{Profile, ViewerConfig};
 use crate::error::Result;
-use crate::hyprland::Hyprland;
+use crate::hyprland::{Hyprland, WindowPlacement};
 use crate::paths::{expand_tilde, Env};
 use crate::state::StateStore;
 
@@ -205,6 +205,48 @@ pub fn install_focus_rule(hypr: &Hyprland) -> Result<()> {
     hypr.add_no_focus_rule("hyprmcsr-viewer", WINDOW_CLASS)
 }
 
+/// Turns the freshly mapped (fullscreen, at the right output) viewer window into
+/// a normal floating window covering its output, pushed below every other
+/// window: Ninjabrain or notes stay visible on top of it.
+pub fn prepare_window(hypr: &Hyprland, address: &str, monitor: Option<&str>) {
+    // Without a monitor the viewer is a plain window, not a full-output panel.
+    let Some(monitor) = monitor else {
+        disable_animations(hypr, address);
+        return;
+    };
+    if let Err(err) = hypr.set_floating(address) {
+        warn!(%err, "could not float the viewer window");
+    }
+    match hypr.window(address) {
+        Ok(Some(client)) if client.fullscreen == 2 => {
+            if let Err(err) = hypr.unset_fullscreen(address) {
+                warn!(%err, "could not leave fullscreen");
+            }
+        }
+        Ok(_) => {}
+        Err(err) => warn!(%err, "could not read the viewer window state"),
+    }
+    if let Ok(Some(output)) = hypr.monitor_by_id_or_name(monitor) {
+        let (width, height) = output.logical_size();
+        let placement = WindowPlacement::Corner {
+            x: output.x.round() as i32,
+            y: output.y.round() as i32,
+        };
+        if let Err(err) = hypr.resize_and_place(
+            address,
+            width.round() as u32,
+            height.round() as u32,
+            placement,
+        ) {
+            warn!(%err, "could not place the viewer window");
+        }
+    }
+    if let Err(err) = hypr.alter_zorder(address, true) {
+        warn!(%err, "could not send the viewer window to the back");
+    }
+    disable_animations(hypr, address);
+}
+
 /// Starts the viewer ahead of the first mode switch. From then on it stays
 /// mapped on its monitor and only toggles between image and black.
 pub fn preload(
@@ -220,6 +262,7 @@ pub fn preload(
     }
     start(config, capture_monitor, store, env_base, env);
     let game_window = game_window.to_string();
+    let viewer_monitor = config.monitor.clone();
     std::thread::spawn(move || {
         let hypr = Hyprland::process();
         for _ in 0..30 {
@@ -227,7 +270,7 @@ pub fn preload(
             let Some(address) = window_address(&hypr).ok().flatten() else {
                 continue;
             };
-            disable_animations(&hypr, &address);
+            prepare_window(&hypr, &address, viewer_monitor.as_deref());
             if let Err(err) = hypr.focus_window(&game_window) {
                 warn!(%err, "could not hand focus back to the game window");
             }

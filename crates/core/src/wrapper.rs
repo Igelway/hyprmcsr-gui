@@ -358,6 +358,7 @@ mod tests {
             class: class.map(ToOwned::to_owned),
             title: title.map(ToOwned::to_owned),
             monitor: Some("0".into()),
+            fullscreen: 0,
         }
     }
 

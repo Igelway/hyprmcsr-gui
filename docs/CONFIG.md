@@ -172,14 +172,16 @@ It is only passed to Hyprland when configured (not empty and not `null`).
 ### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
 
 Any mode (or `modeSwitch.default`) may declare a `viewer`. The viewer process is
-started once, when the game window is found at launch, and then stays mapped on
-its monitor for the whole session. While no mode with a `viewer` is active it
-draws black; entering such a mode makes it draw the captured image, leaving it
-makes it black again (a one-byte state file, `$STATE_DIR/viewer.visible`). The
-window is never re-mapped or moved: Hyprland would focus the monitor of a newly
-mapped window and warp the cursor, which must not happen in the middle of a run.
-The process is stopped when the session is destroyed. Nothing is tied to a mode
-name: Boat Eye is just a mode with `zoom: [32, 2]`.
+started once, when the game window is found at launch. Its window covers its
+output as a normal floating window at the bottom of the stack (leaving fullscreen
+right after mapping), so other windows — Ninjabrain, notes — stay visible on top
+of it. While no mode with a `viewer` is active it draws black; entering such a
+mode makes it draw the captured image, leaving it makes it black again (a
+one-byte state file, `$STATE_DIR/viewer.visible`). The window is never re-mapped
+or moved: Hyprland would focus the monitor of a newly mapped window and warp the
+cursor, which must not happen in the middle of a run. The process is stopped
+when the session is destroyed. Nothing is tied to a mode name: Boat Eye is just
+a mode with `zoom: [32, 2]`.
 
 Because the viewer occupies its monitor for the whole session, `monitor` should
 point at a display you only use for the viewer. Preloading only happens when
