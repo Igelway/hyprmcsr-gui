@@ -39,7 +39,7 @@ single source of truth scoped to the profile whose state files it owns.
 | `last_monitor` | last monitor id | session |
 | `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
 | `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
-| `viewer.pid`, `viewer.log` | running `hyprmcsr-viewer` of the active mode | session |
+| `viewer.pid`, `viewer.log`, `viewer.args`, `viewer.visible` | running `hyprmcsr-viewer`, its arguments and whether it shows the image | session |
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
 
@@ -171,9 +171,21 @@ It is only passed to Hyprland when configured (not empty and not `null`).
 
 ### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
 
-Any mode (or `modeSwitch.default`) may declare a `viewer`. It is started when the
-mode is entered and stopped when it is left or the session is destroyed. Nothing
-is tied to a mode name: Boat Eye is just a mode with `zoom: [32, 2]`.
+Any mode (or `modeSwitch.default`) may declare a `viewer`. The viewer process is
+started once, when the game window is found at launch, and then stays mapped on
+its monitor for the whole session. While no mode with a `viewer` is active it
+draws black; entering such a mode makes it draw the captured image, leaving it
+makes it black again (a one-byte state file, `$STATE_DIR/viewer.visible`). The
+window is never re-mapped or moved: Hyprland would focus the monitor of a newly
+mapped window and warp the cursor, which must not happen in the middle of a run.
+The process is stopped when the session is destroyed. Nothing is tied to a mode
+name: Boat Eye is just a mode with `zoom: [32, 2]`.
+
+Because the viewer occupies its monitor for the whole session, `monitor` should
+point at a display you only use for the viewer. Preloading only happens when
+every `viewer` block in the profile (including `modeSwitch.default`) is
+identical. A mode with different arguments starts its own viewer on the switch,
+as before.
 
 ```jsonc
 "viewer": {

@@ -14,11 +14,12 @@ use crate::error::{Error, Result};
 use crate::hyprland::{Client, Hyprland};
 use crate::mcsrlauncher;
 use crate::observer::Engine;
-use crate::paths::Paths;
+use crate::paths::{Env, Paths};
 use crate::prism::PrismContext;
 use crate::protocol::WrapperReport;
 use crate::session;
 use crate::state::StateStore;
+use crate::viewer;
 
 #[derive(Debug, Clone, Default)]
 pub struct BeforeState {
@@ -171,6 +172,28 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
         // The reference still performs audio routing and minecraft.onStart when
         // window detection fails (e.g. xwayland titles that never match).
         warn!("Minecraft window not found within 20s");
+    }
+
+    // Preload the viewer while the player is still in the menu. Entering the
+    // mode later only moves the already mapped window, so no new toplevel
+    // steals the focus or warps the cursor in the middle of a run.
+    if let (Some(window), Some(config)) = (&found, viewer::preload_config(profile)) {
+        let capture = hypr
+            .monitor_for_window(&window.address)
+            .ok()
+            .flatten()
+            .map(|monitor| monitor.name);
+        if let Ok(snapshot) = store.snapshot() {
+            let env_base = ChildEnv::from_state(paths, &snapshot);
+            viewer::preload(
+                config,
+                capture.as_deref(),
+                &window.address,
+                &store,
+                &env_base,
+                &Env::from_process(),
+            );
+        }
     }
 
     if audio::config_path(&paths.env)?.is_file() {

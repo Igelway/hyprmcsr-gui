@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use tracing::{info, warn};
 
@@ -178,9 +178,13 @@ fn switch_impl(
         let commands = hooks(profile, &previous, false);
         let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
         log_failures("onExit", &results);
-        if viewer::resolved(profile, &previous).is_some() {
-            if let Err(err) = viewer::stop(store) {
-                warn!(%err, "could not stop viewer");
+        if viewer::resolved(profile, &previous).is_some()
+            && viewer::resolved(profile, &next).is_none()
+        {
+            // The viewer stays mapped and switches to black; mapping it again on
+            // the next switch would steal focus and warp the cursor.
+            if let Err(err) = viewer::set_visible(store, false) {
+                warn!(%err, "could not hide the viewer");
             }
         }
     }
@@ -216,13 +220,34 @@ fn switch_impl(
                 .map(|m| m.name),
             None => None,
         };
-        viewer::start(
+        let wanted = viewer::launch_args(
             config,
             capture_monitor.as_deref(),
             store,
-            &hook_env,
             &Env::from_process(),
         );
+        if viewer::running(store) && viewer::args_match(store, &wanted) {
+            if let Err(err) = viewer::set_visible(store, true) {
+                warn!(%err, "could not show the viewer");
+            }
+        } else {
+            if let Err(err) = viewer::install_focus_rule(hypr) {
+                warn!(%err, "could not add the viewer no-focus rule");
+            }
+            viewer::start(
+                config,
+                capture_monitor.as_deref(),
+                store,
+                &hook_env,
+                &Env::from_process(),
+            );
+            if let Err(err) = viewer::set_visible(store, true) {
+                warn!(%err, "could not show the viewer");
+            }
+            // Hyprland focuses a new toplevel when it maps, so a freshly started
+            // viewer takes the keyboard from the game until we hand it back.
+            refocus_after_viewer(window_address.clone());
+        }
     }
 
     info!(previous, next, width, height, exact, "mode applied");
@@ -273,6 +298,34 @@ pub fn hooks(profile: &Profile, mode: &str, entering: bool) -> Vec<crate::config
             }
         }
     }
+}
+
+/// Hands the keyboard back to the game once the viewer window is mapped. The
+/// viewer runs as a separate process, so we poll briefly for its window; the
+/// mode switch already focused the game, but that was before the viewer existed
+/// and Hyprland focuses a new toplevel when it maps.
+fn refocus_after_viewer(game_window: String) {
+    std::thread::spawn(move || {
+        let hypr = Hyprland::process();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(100));
+            let Ok(clients) = hypr.clients() else {
+                return;
+            };
+            let Some(address) = clients
+                .iter()
+                .find(|client| client.class.as_deref() == Some(viewer::WINDOW_CLASS))
+                .map(|client| client.address.clone())
+            else {
+                continue;
+            };
+            viewer::disable_animations(&hypr, &address);
+            if let Err(err) = hypr.focus_window(&game_window) {
+                warn!(%err, "could not hand focus back to the game window");
+            }
+            return;
+        }
+    });
 }
 
 fn log_failures(kind: &str, results: &[Result<crate::commands::CommandOutcome>]) {

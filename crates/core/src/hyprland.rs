@@ -269,6 +269,12 @@ impl Hyprland {
         self.run_mode_call(|ipc| Ok(setprop_call(ipc, address, prop, value)))
     }
 
+    /// Adds a `no_focus` window rule for a class at runtime. Like the binds, it
+    /// lives in the running compositor only (a reload removes it).
+    pub fn add_no_focus_rule(&self, name: &str, class: &str) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(no_focus_rule_call(ipc, name, class)))
+    }
+
     pub fn move_cursor(&self, x: f64, y: f64) -> Result<()> {
         self.run_mode_call(|ipc| Ok(move_cursor_call(ipc, x, y)))
     }
@@ -638,6 +644,28 @@ pub fn setprop_call(mode: IpcMode, address: &str, prop: &str, value: &str) -> Ve
     }
 }
 
+/// Adds a `no_focus` rule for a window class. Legacy IPC uses `keyword`, the
+/// Lua IPC the `hl.window_rule` table. Runtime only: a reload drops it.
+pub fn no_focus_rule_call(mode: IpcMode, name: &str, class: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "keyword".into(),
+            "windowrule".into(),
+            format!("no_focus,class:^({class})$"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.window_rule({{ name = {}, match = {{ class = {} }}, no_focus = true }})",
+                lua_string(name),
+                lua_string(&format!("^{class}$"))
+            ),
+        ],
+    }
+}
+
 pub fn move_cursor_call(mode: IpcMode, x: f64, y: f64) -> Vec<String> {
     let x = format_number(x);
     let y = format_number(y);
@@ -989,6 +1017,23 @@ mod tests {
         assert_eq!(
             move_cursor_call(IpcMode::Legacy, 960.0, 540.5),
             vec!["-q", "dispatch", "movecursor", "960", "540.5"]
+        );
+        assert_eq!(
+            no_focus_rule_call(IpcMode::Legacy, "viewer", "hyprmcsr-viewer"),
+            vec![
+                "-q",
+                "keyword",
+                "windowrule",
+                "no_focus,class:^(hyprmcsr-viewer)$"
+            ]
+        );
+        assert_eq!(
+            no_focus_rule_call(IpcMode::Lua, "viewer", "hyprmcsr-viewer"),
+            vec![
+                "-q",
+                "eval",
+                "hl.window_rule({ name = [==[viewer]==], match = { class = [==[^hyprmcsr-viewer$]==] }, no_focus = true })"
+            ]
         );
     }
 

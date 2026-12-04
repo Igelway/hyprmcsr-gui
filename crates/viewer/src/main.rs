@@ -5,6 +5,7 @@
 use std::ffi::CString;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +22,7 @@ use raw_window_handle::HasWindowHandle;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{Fullscreen, Window, WindowId};
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
 use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WEnum};
@@ -552,6 +554,17 @@ impl Gfx {
         }
         self.surf.swap_buffers(&self.ctx).unwrap();
     }
+
+    /// The viewer window stays mapped for the whole session; while no viewer
+    /// mode is active it shows black instead of disappearing.
+    fn draw_black(&self, win: (u32, u32)) {
+        unsafe {
+            gl::Viewport(0, 0, win.0 as i32, win.1 as i32);
+            gl::ClearColor(0., 0., 0., 1.);
+            gl::Clear(gl::COLOR_BUFFER_BIT);
+        }
+        self.surf.swap_buffers(&self.ctx).unwrap();
+    }
 }
 
 struct App {
@@ -559,6 +572,8 @@ struct App {
     gfx: Option<Gfx>,
     monitor: Option<String>,
     overlay: Option<String>,
+    visible_file: Option<PathBuf>,
+    visible: bool,
     zoom: (f64, f64),
     min_frame: Option<Duration>,
     crop_tx: Sender<(u32, u32)>,
@@ -575,6 +590,33 @@ impl App {
         let ch = ((h as f64 / self.zoom.1).floor().max(1.0)) as u32;
         let _ = self.crop_tx.send((cw, ch));
     }
+
+    /// Visibility is driven by a one-byte state file the mode switch rewrites.
+    /// While hidden the window keeps its size and shows black, so showing it
+    /// again never maps a window (no focus steal, no animation).
+    fn read_visibility(&self) -> bool {
+        match &self.visible_file {
+            Some(path) => std::fs::read_to_string(path)
+                .map(|text| text.trim() != "0")
+                .unwrap_or(false),
+            None => true,
+        }
+    }
+
+    fn poll_visibility(&mut self) {
+        if self.visible_file.is_none() {
+            return;
+        }
+        let visible = self.read_visibility();
+        if visible == self.visible {
+            return;
+        }
+        self.visible = visible;
+        self.needs_draw = visible;
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
 }
 
 impl ApplicationHandler<Frame> for App {
@@ -584,6 +626,7 @@ impl ApplicationHandler<Frame> for App {
         }
         let mut attrs = Window::default_attributes()
             .with_title("hyprmcsr-viewer")
+            .with_name("hyprmcsr-viewer", "hyprmcsr-viewer")
             .with_inner_size(winit::dpi::PhysicalSize::new(960, 540));
         if let Some(sel) = &self.monitor {
             let m = match sel.parse::<usize>() {
@@ -672,7 +715,7 @@ impl ApplicationHandler<Frame> for App {
         if !capped {
             if let Some(g) = self.gfx.as_mut() {
                 g.upload(&f);
-                self.needs_draw = true;
+                self.needs_draw = self.visible;
             }
         }
         drop(f);
@@ -683,6 +726,17 @@ impl ApplicationHandler<Frame> for App {
             if let Some(w) = &self.window {
                 w.request_redraw();
             }
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.poll_visibility();
+        if self.visible_file.is_some() {
+            // Cheap wake-up to pick up the state file; frames themselves are
+            // damage-driven.
+            el.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(16),
+            ));
         }
     }
 
@@ -706,12 +760,19 @@ impl ApplicationHandler<Frame> for App {
                 self.send_crop(s.width, s.height);
             }
             WindowEvent::RedrawRequested => {
+                let window = self.window.as_ref().unwrap();
+                let s = window.inner_size();
+                if !self.visible {
+                    if let Some(g) = &self.gfx {
+                        g.draw_black((s.width, s.height));
+                    }
+                    self.needs_draw = false;
+                    return;
+                }
                 if !self.needs_draw {
                     return;
                 }
                 self.needs_draw = false;
-                let w = self.window.as_ref().unwrap();
-                let s = w.inner_size();
                 self.gfx.as_ref().unwrap().draw((s.width, s.height));
                 self.frames += 1;
                 if self.last.elapsed().as_secs() >= 2 {
@@ -730,7 +791,7 @@ impl ApplicationHandler<Frame> for App {
 
 fn main() {
     // Usage: hyprmcsr-viewer --capture NAME [--monitor NAME|INDEX] [--zoom ZX ZY]
-    //                      [--overlay PATH] [--fps N]
+    //                      [--overlay PATH] [--fps N] [--visible-file PATH]
     let args: Vec<String> = std::env::args().collect();
     let (crop_tx, crop_rx) = std::sync::mpsc::channel();
     let (ack_tx, ack_rx) = std::sync::mpsc::channel();
@@ -739,6 +800,8 @@ fn main() {
         gfx: None,
         monitor: None,
         overlay: None,
+        visible_file: None,
+        visible: true,
         zoom: (1.0, 1.0),
         min_frame: None,
         crop_tx,
@@ -773,14 +836,19 @@ fn main() {
                 app.min_frame = Some(Duration::from_micros(1_000_000 / fps.max(1) as u64));
                 i += 1
             }
+            "--visible-file" => {
+                app.visible_file = Some(PathBuf::from(&args[i + 1]));
+                i += 1
+            }
             _ => {}
         }
         i += 1;
     }
     let Some(capture_output) = capture_output else {
-        eprintln!("usage: hyprmcsr-viewer --capture OUTPUT [--monitor OUTPUT] [--zoom X Y] [--overlay PATH] [--fps N]");
+        eprintln!("usage: hyprmcsr-viewer --capture OUTPUT [--monitor OUTPUT] [--zoom X Y] [--overlay PATH] [--fps N] [--visible-file PATH]");
         std::process::exit(1);
     };
+    app.visible = app.read_visibility();
     let el = EventLoop::<Frame>::with_user_event().build().unwrap();
     el.set_control_flow(ControlFlow::Wait);
     let proxy = el.create_proxy();

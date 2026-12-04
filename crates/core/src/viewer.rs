@@ -1,20 +1,31 @@
-//! Mode viewers: a `hyprmcsr-viewer` process that lives exactly as long as a mode
-//! with a `viewer` block is active. Started by `modes::switch_impl`, stopped on
-//! mode exit and in `session::destroy`. The PID is kept in `$STATE_DIR/viewer.pid`
-//! because mode switches may run in short-lived CLI processes.
+//! Mode viewers: a `hyprmcsr-viewer` process that shows the centre of the game
+//! window's monitor, magnified. It is preloaded once when the game window
+//! appears and then stays mapped for the session: entering a viewer mode only
+//! toggles its content (image vs. black), because mapping a new toplevel would
+//! focus its monitor and warp the cursor in Hyprland. Started by
+//! `viewer::preload` or as a fallback by `modes::switch_impl`, stopped in
+//! `session::destroy`. State is kept in `$STATE_DIR/viewer.*` because mode
+//! switches may run in short-lived CLI processes.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use tracing::{info, warn};
 
 use crate::commands::{spawn_detached, ChildEnv};
 use crate::config::{Profile, ViewerConfig};
 use crate::error::Result;
+use crate::hyprland::Hyprland;
 use crate::paths::{expand_tilde, Env};
 use crate::state::StateStore;
 
 pub const PID_FILE: &str = "viewer.pid";
 pub const LOG_FILE: &str = "viewer.log";
+pub const ARGS_FILE: &str = "viewer.args";
+/// `1` while a viewer mode is active, `0` while the viewer shows black.
+pub const VISIBLE_FILE: &str = "viewer.visible";
+/// Window class (`app_id`) of the viewer window, as the viewer sets it.
+pub const WINDOW_CLASS: &str = "hyprmcsr-viewer";
 const BINARY: &str = "hyprmcsr-viewer";
 
 /// The viewer of a mode, falling back to `modeSwitch.default.viewer`.
@@ -85,7 +96,124 @@ pub fn stop(store: &StateStore) -> Result<()> {
             info!(pid, "viewer stopped");
         }
     }
-    store.remove(PID_FILE)
+    store.remove(PID_FILE)?;
+    store.remove(ARGS_FILE)?;
+    store.remove(VISIBLE_FILE)
+}
+
+/// Whether a viewer process is still running for this state directory.
+pub fn running(store: &StateStore) -> bool {
+    store
+        .read(PID_FILE)
+        .ok()
+        .flatten()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .is_some_and(is_viewer)
+}
+
+/// Whether the running viewer was started with exactly these arguments.
+pub fn args_match(store: &StateStore, wanted: &[String]) -> bool {
+    store
+        .read(ARGS_FILE)
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+        .is_some_and(|stored| stored == wanted)
+}
+
+/// The viewer's window address, if the window is mapped.
+pub fn window_address(hypr: &Hyprland) -> Result<Option<String>> {
+    Ok(hypr
+        .clients()?
+        .into_iter()
+        .find(|client| client.class.as_deref() == Some(WINDOW_CLASS))
+        .map(|client| client.address))
+}
+
+/// Shows the captured image (`true`) or black (`false`). The viewer window stays
+/// mapped at its size, so switching never maps a new toplevel: no focus steal,
+/// no cursor warp, no animation. The viewer polls the file every frame.
+pub fn set_visible(store: &StateStore, visible: bool) -> Result<()> {
+    store.write(VISIBLE_FILE, if visible { "1" } else { "0" })
+}
+
+/// Hyprland's window animations are for humans, not for a view that has to be
+/// there at the same instant as the mode switch. Called once per viewer window.
+pub fn disable_animations(hypr: &Hyprland, address: &str) {
+    for (prop, value) in [("no_anim", "true"), ("rounding", "0")] {
+        if let Err(err) = hypr.set_window_prop(address, prop, value) {
+            warn!(prop, %err, "could not set viewer window property");
+        }
+    }
+}
+
+/// The viewer config shared by every mode (and the default), if there is one.
+/// Preloading only makes sense when no mode needs different arguments later;
+/// otherwise the viewer would have to be restarted on the mode switch.
+pub fn preload_config(profile: &Profile) -> Option<&ViewerConfig> {
+    let mut configs: Vec<&ViewerConfig> = profile.mode_switch.default.viewer.iter().collect();
+    configs.extend(
+        profile
+            .mode_switch
+            .modes
+            .values()
+            .filter_map(|mode| mode.viewer.as_ref()),
+    );
+    let first = *configs.first()?;
+    configs.iter().all(|config| *config == first).then_some(first)
+}
+
+/// Keeps the viewer out of the focus stack. With `follow_mouse` a permanently
+/// mapped overlay on another monitor would otherwise take the keyboard away as
+/// soon as the pointer crosses it.
+pub fn install_focus_rule(hypr: &Hyprland) -> Result<()> {
+    hypr.add_no_focus_rule("hyprmcsr-viewer", WINDOW_CLASS)
+}
+
+/// Starts the viewer ahead of the first mode switch. From then on it stays
+/// mapped on its monitor and only toggles between image and black.
+pub fn preload(
+    config: &ViewerConfig,
+    capture_monitor: Option<&str>,
+    game_window: &str,
+    store: &StateStore,
+    env_base: &ChildEnv,
+    env: &Env,
+) {
+    if let Err(err) = install_focus_rule(&Hyprland::process()) {
+        warn!(%err, "could not add the viewer no-focus rule");
+    }
+    start(config, capture_monitor, store, env_base, env);
+    let game_window = game_window.to_string();
+    std::thread::spawn(move || {
+        let hypr = Hyprland::process();
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(100));
+            let Some(address) = window_address(&hypr).ok().flatten() else {
+                continue;
+            };
+            disable_animations(&hypr, &address);
+            if let Err(err) = hypr.focus_window(&game_window) {
+                warn!(%err, "could not hand focus back to the game window");
+            }
+            return;
+        }
+    });
+}
+
+/// The full argument list, including the state file that drives visibility.
+pub fn launch_args(
+    config: &ViewerConfig,
+    capture_monitor: Option<&str>,
+    store: &StateStore,
+    env: &Env,
+) -> Vec<String> {
+    let mut args = args(config, capture_monitor, env);
+    args.extend([
+        "--visible-file".to_string(),
+        store.path(VISIBLE_FILE).display().to_string(),
+    ]);
+    args
 }
 
 /// Replaces any running viewer with a new one. `capture_monitor` is the fallback
@@ -102,10 +230,16 @@ pub fn start(
     if let Err(err) = stop(store) {
         warn!(%err, "could not stop previous viewer");
     }
+    // A fresh viewer starts black; the mode switch that starts it sets this to
+    // `1` right away.
+    if let Err(err) = set_visible(store, false) {
+        warn!(%err, "could not reset viewer visibility");
+    }
+    let args = launch_args(config, capture_monitor, store, env);
     let log = store.path(LOG_FILE);
     match spawn_detached(
         &binary().display().to_string(),
-        &args(config, capture_monitor, env),
+        &args,
         env_base,
         None,
         Some(&log as &Path),
@@ -115,6 +249,12 @@ pub fn start(
             info!(pid = child.pid, "viewer started");
             if let Err(err) = store.write(PID_FILE, &child.pid.to_string()) {
                 warn!(%err, "could not record viewer pid");
+            }
+            if let Err(err) = store.write(
+                ARGS_FILE,
+                &serde_json::to_string(&args).unwrap_or_default(),
+            ) {
+                warn!(%err, "could not record viewer arguments");
             }
         }
         Err(err) => warn!(%err, "could not start viewer"),
@@ -181,6 +321,40 @@ mod tests {
             ),
             ["--capture", "DP-2"]
         );
+    }
+
+    #[test]
+    fn preload_config_needs_one_shared_viewer_config() {
+        let mut profile = Profile::default();
+        assert!(preload_config(&profile).is_none());
+
+        profile.mode_switch.modes.insert(
+            "boat-eye".into(),
+            ModeConfig {
+                viewer: Some(ViewerConfig::default()),
+                ..Default::default()
+            },
+        );
+        assert!(preload_config(&profile).is_some());
+
+        // A mode with different viewer arguments cannot be preloaded: it would
+        // have to restart the viewer on the switch.
+        profile.mode_switch.modes.insert(
+            "tall".into(),
+            ModeConfig {
+                viewer: Some(ViewerConfig {
+                    zoom: Some([8.0, 8.0]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(preload_config(&profile).is_none());
+
+        // A default viewer with the same settings keeps it preloadable.
+        profile.mode_switch.modes.remove("tall");
+        profile.mode_switch.default.viewer = Some(ViewerConfig::default());
+        assert!(preload_config(&profile).is_some());
     }
 
     #[test]
