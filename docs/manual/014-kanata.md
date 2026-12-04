@@ -15,54 +15,70 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 `onStart`/`onDestroy` pair in the current profile. It never touches your global
 `~/.config/kanata/kanata.kbd`.
 
-- **Use Kanata** is a single global toggle. When it is off, the editor is
-  hidden. Turning it off pauses Kanata: the managed start/stop commands are
-  removed and the running process is stopped, but the shared config is kept.
-  **Remove permanently** deletes the shared config as well; the old
-  per-profile file is still kept.
-- **Detected executable**: hyprmcsr checks `PATH`, then known locations, then
-  an optional custom path. The detected path and `kanata --version` are shown
-  inline. A failed detection is not fatal; set the path and re-check.
-- **Permissions** can be checked inline (group membership and `/dev/uinput`
-  access). The one-time setup commands are behind a disclosure and must be run
-  in a terminal. `sudo` is only for that setup; do not run the session with
-  sudo. On systemd 258+ `uinput` may be a system group.
+The tab is ordered for the common flow: **Use Kanata → (only on problems) status
+→ Keyboard → Remaps → Apply → Import / Export / Advanced**.
+
+- **Use Kanata** is a single global toggle with a one-line note. When it is off,
+  the editor is paused and hidden. Turning it off pauses Kanata: the managed
+  start/stop commands are removed and the running process is stopped, but the
+  shared config is kept. **Remove permanently** deletes the shared config as
+  well; the old per-profile file is still kept.
+- **Checks only appear when something is wrong.** With a working installation,
+  the tab shows a single subtle status line (`Kanata ready · version · via …`)
+  and **Re-check**; there are no permanent executable/permission cards. If
+  Kanata is missing, permissions are incomplete, or there are warnings, a
+  compact warning block appears with **Re-check**, a **Show setup** disclosure
+  (install hint, group/`/dev/uinput` checks and one-time commands) and
+  **Copy diagnostics**. The custom executable path lives under **Advanced**.
+- **Detected executable**: hyprmcsr checks `PATH`, then known locations, then an
+  optional custom path. A failed detection is not fatal; set the path and
+  re-check.
+- **Permissions** are checked for the `input`/`uinput` groups and `/dev/uinput`
+  access. The one-time setup commands must be run in a terminal; `sudo` is only
+  for that setup, never for the session. On systemd 258+ `uinput` may be a
+  system group. The details are reachable through **Show setup**.
 - **Keyboard**: a generic ANSI-style keyboard (QWERTY/QWERTZ/AZERTY labels)
-  shows bound keys and scales to the window width. A **Show numpad** toggle
-  adds `kp0`–`kp9`, `kp.`, `kp+`, `kp-`, `kp*`, `kp/` and `kprt`. Clicking a
-  key opens the binding editor. Bound keys that are not on the keyboard (or in
-  a hidden numpad) are listed below it. The legend and numpad toggle only
-  change the on-screen view, never the stored Kanata name.
+  shows bound keys and scales to the window width. A **Numpad** toggle adds
+  `kp0`–`kp9`, `kp.`, `kp+`, `kp-`, `kp*`, `kp/` and `kprt`. Clicking a key
+  opens the binding editor. Bound keys that are not on the keyboard (or in a
+  hidden numpad) are listed below it. The legend and numpad toggle only change
+  the on-screen view, never the stored Kanata name.
 - **Binding editor**: while the editor is open, press a key to set the trigger.
   **Escape cancels the whole binding** (useful after a misclick). Then search
   the target list (human label and Kanata name both match), or turn on
   **Manual key names** to type an unusual Kanata key name (for example `kp+`,
-  `ß`, `<` or a name from `deflocalkeys`). Macros and layer actions belong in
-  the **Advanced / raw config** view. Typing in the target field is not treated
+  `ß`, `<` or a name from `deflocalkeys`). Suggested targets sit in fixed-width
+  slots, so the row does not jump while you filter. Macros and layer actions
+  belong in **Advanced / raw config**. Typing in the target field is not treated
   as a trigger. Invalid rows are blocked inline before Apply.
 - The generated config always contains a **default layer** (active at startup)
   and a **remap layer**. The toggle key (default `f8`) switches between them,
   so remaps only apply while the remap layer is on. Auto-switching on Minecraft
   focus is not part of this version; the manual toggle stays available.
-- **Validate config** runs `kanata --check` and keeps the exact error inline.
+- **Validate config** runs `kanata --check`. A valid result is a short line; a
+  failure keeps the exact error inline with a copy button.
 - **Apply** validates first, backs up a previous managed config, writes the
   shared file and manages the start/stop pair. The process is tracked as
   `$STATE_DIR/hyprmcsr-kanata.pid`. Apply refuses to overwrite an unmanaged
   file at the shared path and refuses if `onStart` already starts `kanata`.
+  The generated config preview and **Copy preview** are behind a disclosure.
 - **Stop Kanata now** ends the tracked process immediately without changing
-  the profile.
-- **Import** loads an existing `.kbd`; **Browse…** opens a path picker. If the
-  file uses only the generated
+  the profile. It stays visible in the Apply section while the setup is applied.
+- **Import** is a secondary, collapsed section. It loads an existing `.kbd`;
+  **Browse…** opens a path picker. If the file uses only the generated
   default/remap structure it opens in the visual editor; anything else (macros,
   extra aliases, `deflocalkeys`) opens in the raw view and is written unchanged
   apart from the managed marker.
-- **Advanced / raw config** edits the config text directly; the visual and raw
-  views are alternatives, not merged.
-- **Export a copy** saves the preview to a path you choose (or pick a folder
-  with **Browse…**) and refuses to overwrite an existing file.
+- **Advanced / raw config** is a secondary, collapsed section that holds the raw
+  config text, the custom executable path and the documentation links. The
+  visual and raw views are alternatives, not merged.
+- **Export a copy** is a secondary, collapsed section. It saves the preview to a
+  path you choose (or pick a folder with **Browse…**) and refuses to overwrite an
+  existing file.
 
 The generated config enables `process-unmapped-keys yes`, so keys outside the
 remap list keep working. The toggle key must differ from every trigger key.
+
 
 Older hyprmcsr versions wrote `$CONFIG_ROOT/kanata/<profile>.kbd`. That file is
 still read for migration (the Input tab shows its setup and a note) and is left

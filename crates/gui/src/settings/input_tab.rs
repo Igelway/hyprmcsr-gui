@@ -182,8 +182,11 @@ pub struct Tab {
     pub import_error: bool,
     pub custom_executable: String,
     pub show_setup: bool,
-    pub show_permissions: bool,
     pub show_numpad: bool,
+    pub show_preview: bool,
+    pub show_import: bool,
+    pub show_export: bool,
+    pub show_advanced: bool,
     pub dirty: bool,
     initialized: bool,
 }
@@ -209,8 +212,11 @@ impl Default for Tab {
             import_error: false,
             custom_executable: String::new(),
             show_setup: false,
-            show_permissions: false,
             show_numpad: false,
+            show_preview: false,
+            show_import: false,
+            show_export: false,
+            show_advanced: false,
             dirty: false,
             initialized: false,
         }
@@ -250,7 +256,10 @@ pub enum Message {
     Legend(LegendLayout),
     ToggleNumpad(bool),
     ShowSetup(bool),
-    ShowPermissions(bool),
+    ShowPreview(bool),
+    ShowImport(bool),
+    ShowExport(bool),
+    ShowAdvanced(bool),
     SetRawMode(bool),
     UseVisualEditor,
     RawAction(text_editor::Action),
@@ -649,8 +658,20 @@ impl Tab {
                 self.show_setup = value;
                 Task::none()
             }
-            Message::ShowPermissions(value) => {
-                self.show_permissions = value;
+            Message::ShowPreview(value) => {
+                self.show_preview = value;
+                Task::none()
+            }
+            Message::ShowImport(value) => {
+                self.show_import = value;
+                Task::none()
+            }
+            Message::ShowExport(value) => {
+                self.show_export = value;
+                Task::none()
+            }
+            Message::ShowAdvanced(value) => {
+                self.show_advanced = value;
                 Task::none()
             }
             Message::SetRawMode(enabled) => {
@@ -660,6 +681,7 @@ impl Tab {
                         self.raw = text_editor::Content::with_text(&preview);
                     }
                     self.raw_mode = true;
+                    self.show_advanced = true;
                 } else {
                     self.use_visual();
                 }
@@ -1149,6 +1171,8 @@ impl Tab {
                             None => {
                                 self.raw = text_editor::Content::with_text(&report.config);
                                 self.raw_mode = true;
+                                self.show_advanced = true;
+                                self.show_import = true;
                             }
                         }
                         self.dirty = true;
@@ -1250,12 +1274,6 @@ impl Tab {
         let available = status.map(|status| status.available).unwrap_or(false);
         let enabled = status.map(|status| status.enabled).unwrap_or(false);
         let applied = status.map(|status| status.applied).unwrap_or(false);
-        let config_path = status
-            .map(|status| status.config_path.clone())
-            .unwrap_or_else(|| "loading…".to_string());
-        let executable = status
-            .and_then(|status| status.executable.clone())
-            .unwrap_or_else(|| "not found".to_string());
         let executable_source = status
             .map(|status| status.executable_source.clone())
             .unwrap_or_default();
@@ -1263,277 +1281,229 @@ impl Tab {
             .and_then(|status| status.version.clone())
             .unwrap_or_else(|| "unknown version".to_string());
         let permissions = status.map(|status| &status.permissions);
+        let permissions_ready = permissions
+            .map(|permissions| permissions.ready)
+            .unwrap_or(false);
         let warnings = status
             .map(|status| status.warnings.clone())
             .unwrap_or_default();
         let legacy = status.and_then(|status| status.legacy_config.clone());
 
-        let toggle = toggler(enabled)
-            .label("Use Kanata")
-            .on_toggle(Message::SetEnabled);
-
-        let mut master = column![
-            text("Kanata input for Minecraft").size(20),
-            t_muted(
-                "Kanata remaps keys before Minecraft sees them. One shared config is used for all \
-                 profiles and is not the global ~/.config/kanata/kanata.kbd.",
-            )
-            .size(12),
-            container(toggle).padding(2),
-            t_muted(
-                "Off pauses Kanata: its start/stop commands are removed but the shared config is \
-                 kept. Only the toggle and this note stay visible.",
-            )
-            .size(11),
-        ]
-        .spacing(8);
-        for warning in &warnings {
-            master = master.push(t_warn(warning.clone()).size(12));
-        }
-        if let Some(legacy) = &legacy {
-            master = master.push(t_muted(format!(
-                "Old per-profile config found: {legacy} (kept, not deleted)."
-            )));
-        }
-        let master_card = card(master);
+        let master_card = card(
+            column![
+                row![
+                    text("Kanata").size(18),
+                    space::horizontal(),
+                    toggler(enabled)
+                        .label("Use Kanata")
+                        .on_toggle(Message::SetEnabled),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+                t_muted(if enabled {
+                    "Remap keys before Minecraft sees them."
+                } else {
+                    "Editor paused and hidden; the saved config is kept."
+                })
+                .size(12),
+            ]
+            .spacing(6),
+        );
 
         if !enabled {
             return master_card;
         }
 
-        let availability: Element<Message> = if available {
-            t_ok(format!("Kanata: {executable}")).size(13).into()
-        } else {
-            t_warn("Kanata not found. Set a custom path or install it.")
-                .size(13)
-                .into()
-        };
-        let setup_state: Element<Message> = if applied {
-            t_ok("Applied: starts and stops with this profile's session.")
-                .size(12)
-                .into()
-        } else {
-            t_muted("Not applied: Kanata is not started by this profile.")
-                .size(12)
-                .into()
-        };
-        let dirty_state: Element<Message> = if self.dirty {
-            t_warn("Unsaved changes").size(12).into()
-        } else {
-            t_muted("No unsaved changes").size(12).into()
-        };
+        let has_problems = !available || !permissions_ready || !warnings.is_empty();
+        let mut content = column![master_card].spacing(12);
 
-        let mut install = column![
-            row![availability, space::horizontal(), setup_state].spacing(10),
-            t_muted(format!("Detected via {executable_source} · {version}")).size(11),
-            t_muted(format!("Shared config: {config_path}")).size(11),
-            row![
-                dirty_state,
-                space::horizontal(),
-                button(text("Re-check"))
-                    .on_press(Message::Recheck)
+        if has_problems {
+            let mut problem = column![t_warn("Kanata needs attention.").size(13)].spacing(6);
+            if !available {
+                problem = problem.push(
+                    t_muted("Kanata was not found. Install it or set a custom path.").size(11),
+                );
+            }
+            if let Some(permissions) = permissions {
+                if !permissions.ready {
+                    problem = problem.push(
+                        row![
+                            permission_chip("input group", permissions.input_group),
+                            permission_chip("uinput group", permissions.uinput_group),
+                            permission_chip("/dev/uinput", permissions.uinput_device),
+                            permission_chip("access", permissions.uinput_access),
+                        ]
+                        .spacing(8),
+                    );
+                    if self.show_setup {
+                        for line in &permissions.guidance {
+                            problem = problem.push(t_muted(line.clone()).size(11));
+                        }
+                        for command in &permissions.setup_commands {
+                            problem = problem.push(
+                                container(
+                                    text(command.clone())
+                                        .font(Font::MONOSPACE)
+                                        .size(11)
+                                        .width(Fill),
+                                )
+                                .padding(8)
+                                .width(Fill)
+                                .style(style::inset),
+                            );
+                        }
+                    }
+                }
+            }
+            for warning in &warnings {
+                problem = problem.push(t_warn(warning.clone()).size(11));
+            }
+            if !available && self.show_setup {
+                if let Some(status) = status {
+                    problem = problem.push(t_muted(status.install_hint.clone()).size(11));
+                }
+                problem = problem.push(
+                    row![
+                        text_input("Custom kanata executable path", &self.custom_executable)
+                            .on_input(Message::CustomExecutable)
+                            .width(Fill),
+                        button(text("Save path"))
+                            .on_press(Message::SaveExecutable)
+                            .style(style::secondary_button),
+                    ]
+                    .spacing(8),
+                );
+            }
+            if let Some(legacy) = &legacy {
+                problem = problem
+                    .push(t_muted(format!("Old per-profile config kept: {legacy}")).size(11));
+            }
+            let mut controls = row![].spacing(8).align_y(Alignment::Center);
+            if !available || !permissions_ready {
+                controls = controls.push(
+                    button(text(if self.show_setup {
+                        "Hide setup"
+                    } else {
+                        "Show setup"
+                    }))
+                    .on_press(Message::ShowSetup(!self.show_setup))
                     .style(style::secondary_button),
-                button(text("Copy diagnostics"))
-                    .on_press(Message::Copy(self.diagnostics()))
-                    .style(style::secondary_button),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(8);
-        if !available {
-            install = install.push(t_warn(
-                status
-                    .map(|status| status.install_hint.clone())
-                    .unwrap_or_default(),
-            ));
-        }
-        if applied {
-            install = install.push(
+                );
+            }
+            controls = controls
+                .push(space::horizontal())
+                .push(
+                    button(text("Re-check"))
+                        .on_press(Message::Recheck)
+                        .style(style::secondary_button),
+                )
+                .push(
+                    button(text("Copy diagnostics"))
+                        .on_press(Message::Copy(self.diagnostics()))
+                        .style(style::tab_button),
+                );
+            problem = problem.push(controls);
+            content = content.push(
+                container(problem)
+                    .padding(12)
+                    .width(Fill)
+                    .style(style::banner_lock),
+            );
+        } else {
+            let mut ready = format!("Kanata ready · {version}");
+            if !executable_source.is_empty() {
+                ready.push_str(&format!(" · via {executable_source}"));
+            }
+            content = content.push(
                 row![
-                    button(text("Stop Kanata now"))
-                        .on_press(Message::StopNow)
-                        .style(style::danger_button),
-                    t_muted("Ends the running Kanata process immediately.").size(11),
+                    t_muted(ready).size(11),
+                    space::horizontal(),
+                    button(text("Re-check"))
+                        .on_press(Message::Recheck)
+                        .style(style::secondary_button),
+                    button(text("Copy diagnostics"))
+                        .on_press(Message::Copy(self.diagnostics()))
+                        .style(style::tab_button),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
-        let install_card = card(install);
 
-        let custom_row = row![
-            text_input(
-                "Optional custom kanata executable path",
-                &self.custom_executable
-            )
-            .on_input(Message::CustomExecutable)
-            .width(Fill),
-            button(text("Save path"))
-                .on_press(Message::SaveExecutable)
-                .style(style::secondary_button),
-            button(text("Kanata guide"))
-                .on_press(Message::OpenDocs(KANATA_DOCS.to_string()))
-                .style(style::secondary_button),
-            button(text("Config reference"))
-                .on_press(Message::OpenDocs(CONFIG_DOCS.to_string()))
-                .style(style::secondary_button),
-        ]
-        .spacing(8);
-        let executable_card = card(
-            column![
-                text("Kanata executable").size(17),
-                t_muted(
-                    "hyprmcsr checks PATH, then known locations, then the custom path. A detected \
-                     path and version are shown above.",
-                )
-                .size(12),
-                custom_row,
-            ]
-            .spacing(10),
-        );
-
-        let permissions_card =
-            permissions.map(|permissions| {
-                let ready = permissions.ready;
-                let status_line: Element<'_, Message> = if ready {
-                    t_ok("Permissions look ready.").size(13).into()
-                } else {
-                    t_warn("Kanata may not be able to open the keyboard yet.")
-                        .size(13)
-                        .into()
-                };
-                let mut rows = column![
-                    row![
-                        status_line,
-                        space::horizontal(),
-                        button(text(if self.show_permissions {
-                            "Hide one-time setup"
-                        } else {
-                            "Show one-time setup"
-                        }))
-                        .on_press(Message::ShowPermissions(!self.show_permissions))
-                        .style(style::secondary_button),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    row![
-                        permission_chip("input group", permissions.input_group),
-                        permission_chip("uinput group", permissions.uinput_group),
-                        permission_chip("/dev/uinput exists", permissions.uinput_device),
-                        permission_chip("/dev/uinput access", permissions.uinput_access),
-                    ]
-                    .spacing(8),
-                ]
-                .spacing(10);
-                for line in &permissions.guidance {
-                    rows = rows.push(t_muted(line.clone()).size(11));
-                }
-                if self.show_permissions {
-                    rows = rows.push(t_muted(
-                    "Run these once in a terminal, then log out and back in. sudo is only for \
-                     this setup; do not run the session with sudo.",
-                )
-                .size(11));
-                    for command in &permissions.setup_commands {
-                        rows = rows.push(
-                            container(
-                                text(command.clone())
-                                    .font(Font::MONOSPACE)
-                                    .size(11)
-                                    .width(Fill),
-                            )
-                            .padding(8)
-                            .width(Fill)
-                            .style(style::inset),
-                        );
-                    }
-                }
-                card(
-                    column![
-                    text("Permissions").size(17),
-                    t_muted(
-                        "Kanata reads /dev/input and writes /dev/uinput. Check what can be checked \
-                         here; the setup steps are shown on demand.",
-                    )
-                    .size(12),
-                    rows,
-                ]
-                    .spacing(10),
-                )
-            });
-
-        let board_card = card(self.board_view(shared));
-
-        let list_card = card(self.list_view());
-
-        let setup_card = card(self.setup_view());
-
-        let preview = kanata::render(&self.setup());
-        let mut preview_header = row![text("Generated config preview").size(17)];
-        if let Ok(config) = &preview {
-            preview_header = preview_header.push(space::horizontal()).push(
-                button(text("Copy preview"))
-                    .on_press(Message::Copy(config.clone()))
-                    .style(style::secondary_button),
+        content = content
+            .push(card(self.board_view(shared)))
+            .push(card(self.list_view()))
+            .push(self.apply_card(applied))
+            .push(self.import_card())
+            .push(self.export_card())
+            .push(self.advanced_card())
+            .push(
+                t_muted(format!(
+                    "Editing {}. Legend changes only on-screen labels, never stored Kanata names.",
+                    shared.profile
+                ))
+                .size(11),
             );
+        content.into()
+    }
+
+    fn apply_card(&self, applied: bool) -> Element<'_, Message> {
+        let mut content = column![text("Apply").size(17)].spacing(8);
+        let mut state = row![].spacing(8);
+        state = state.push(
+            t_muted(if applied {
+                "Applied for this profile."
+            } else {
+                "Not applied yet."
+            })
+            .size(11),
+        );
+        if self.dirty {
+            state = state.push(t_warn("Unsaved changes").size(11));
         }
-        let mut preview_card = column![preview_header].spacing(10);
-        match preview {
-            Ok(config) => {
-                preview_card = preview_card.push(
+        content = content.push(state);
+
+        if let Some(check) = &self.check {
+            if check.valid {
+                content = content.push(t_muted("Config valid.").size(11));
+            } else {
+                content = content.push(
                     container(
-                        scrollable(text(config).font(Font::MONOSPACE).size(11).width(Fill))
-                            .height(Length::Fixed(200.0)),
+                        column![
+                            text(check.output.clone())
+                                .font(Font::MONOSPACE)
+                                .size(11)
+                                .width(Fill),
+                            row![
+                                button(text("Copy output"))
+                                    .on_press(Message::Copy(check.output.clone()))
+                                    .style(style::secondary_button)
+                            ]
+                            .spacing(6),
+                        ]
+                        .spacing(6),
                     )
                     .padding(10)
                     .width(Fill)
-                    .style(style::inset),
+                    .style(style::banner_error),
                 );
             }
-            Err(err) => {
-                preview_card = preview_card.push(t_danger(err.to_string()).size(12));
-            }
-        }
-        if let Some(check) = &self.check {
-            let (style_fn, label): (fn(&iced::Theme) -> iced::widget::container::Style, String) =
-                if check.valid {
-                    (style::banner_notice, check.output.clone())
-                } else {
-                    (style::banner_error, check.output.clone())
-                };
-            preview_card = preview_card.push(
-                container(
-                    column![
-                        text(label.clone()).size(11),
-                        row![
-                            button(text("Copy output"))
-                                .on_press(Message::Copy(label))
-                                .style(style::secondary_button)
-                        ]
-                        .spacing(6),
-                    ]
-                    .spacing(6),
-                )
-                .padding(10)
-                .width(Fill)
-                .style(style_fn),
-            );
         }
         if let Some(message) = &self.message {
-            preview_card = preview_card.push(
+            content = content.push(
                 row![
                     t_danger(message.clone()).size(12),
                     space::horizontal(),
                     button(text("Copy error"))
                         .on_press(Message::Copy(message.clone()))
-                        .style(style::secondary_button),
+                        .style(style::tab_button),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
-        preview_card = preview_card.push(
+
+        content = content.push(
             row![
                 button(text("Validate config"))
                     .on_press(Message::Validate)
@@ -1545,149 +1515,290 @@ impl Tab {
                 }))
                 .on_press(Message::Apply)
                 .style(style::primary_button),
-                button(text("Remove permanently"))
-                    .on_press(Message::RequestDisable)
-                    .style(style::danger_button),
             ]
             .spacing(8),
         );
-        if self.confirm_disable {
-            preview_card = preview_card.push(
-                container(
-                    column![
-                        t_warn(
-                            "Permanently remove the shared Kanata config and its start/stop \
-                             commands? The old per-profile config (if any) is kept. This cannot be undone."
+
+        let preview = kanata::render(&self.setup());
+        let mut preview_header = row![
+            button(text(if self.show_preview {
+                "Hide generated config"
+            } else {
+                "Show generated config"
+            }))
+            .on_press(Message::ShowPreview(!self.show_preview))
+            .style(style::secondary_button)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if self.show_preview {
+            if let Ok(config) = &preview {
+                preview_header = preview_header.push(space::horizontal()).push(
+                    button(text("Copy preview"))
+                        .on_press(Message::Copy(config.clone()))
+                        .style(style::secondary_button),
+                );
+            }
+        }
+        content = content.push(preview_header);
+        if self.show_preview {
+            match preview {
+                Ok(config) => {
+                    content = content.push(
+                        container(
+                            scrollable(text(config).font(Font::MONOSPACE).size(11).width(Fill))
+                                .height(Length::Fixed(180.0)),
                         )
-                        .size(12),
-                        row![
-                            button(text("Confirm permanent removal"))
-                                .on_press(Message::ConfirmDisable)
-                                .style(style::danger_button),
-                            button(text("Cancel"))
-                                .on_press(Message::CancelDisable)
-                                .style(style::secondary_button),
-                        ]
-                        .spacing(8),
+                        .padding(10)
+                        .width(Fill)
+                        .style(style::inset),
+                    );
+                }
+                Err(err) => {
+                    content = content.push(t_danger(err.to_string()).size(12));
+                }
+            }
+        }
+
+        if applied {
+            content = content.push(
+                container(
+                    row![
+                        button(text("Stop Kanata now"))
+                            .on_press(Message::StopNow)
+                            .style(style::danger_button),
+                        t_muted("Ends the running Kanata process immediately.").size(11),
                     ]
-                    .spacing(8),
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 )
                 .padding(10)
                 .width(Fill)
-                .style(style::banner_lock),
+                .style(style::inset),
             );
         }
-        let preview_card = card(preview_card);
 
-        let import_status = self.import_status.clone();
-        let mut import_card = column![
-            text("Import an existing Kanata config").size(17),
-            t_muted(
-                "Loads a config into the editor, validates it before applying and keeps constructs \
-                 the visual editor does not understand in the raw view. Nothing is written until \
-                 you Apply.",
-            )
-            .size(12),
-            row![
-                text_input("~/path/to/kanata.kbd", &self.import_path)
-                    .on_input(Message::ImportPath)
-                    .width(Fill),
-                button(text("Browse…"))
-                    .on_press(Message::OpenImportPicker)
-                    .style(style::secondary_button),
-                button(text("Import"))
-                    .on_press(Message::Import)
-                    .style(style::secondary_button),
-            ]
-            .spacing(8),
-        ]
-        .spacing(10);
-        if let Some(status) = import_status {
-            let label: Element<'_, Message> = if self.import_error {
-                t_danger(status.clone()).size(11).into()
-            } else {
-                t_muted(status.clone()).size(11).into()
-            };
-            import_card = import_card.push(
+        let mut danger = column![].spacing(8);
+        if self.confirm_disable {
+            danger = danger.push(
+                t_warn(
+                    "Remove the shared config and its start/stop commands? The old per-profile \
+                     file is kept. This cannot be undone.",
+                )
+                .size(11),
+            );
+            danger = danger.push(
                 row![
-                    label,
-                    space::horizontal(),
-                    button(text("Copy"))
-                        .on_press(Message::Copy(status))
+                    button(text("Confirm removal"))
+                        .on_press(Message::ConfirmDisable)
+                        .style(style::danger_button),
+                    button(text("Cancel"))
+                        .on_press(Message::CancelDisable)
                         .style(style::secondary_button),
+                ]
+                .spacing(8),
+            );
+        } else {
+            danger = danger.push(
+                row![
+                    button(text("Remove permanently"))
+                        .on_press(Message::RequestDisable)
+                        .style(style::danger_button),
+                    t_muted("Deletes the shared config and stop commands.").size(11),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
-        let import_card = card(import_card);
+        content = content.push(
+            container(danger)
+                .padding(10)
+                .width(Fill)
+                .style(style::inset),
+        );
 
-        let mut export_card = column![
-            text("Export").size(17),
-            t_muted("Save a copy of the config. Export refuses to overwrite an existing file.",)
-                .size(12),
-            row![
-                text_input("~/hyprmcsr-kanata.kbd", &self.export_path)
-                    .on_input(Message::ExportPath)
-                    .width(Fill),
-                button(text("Browse…"))
-                    .on_press(Message::OpenExportPicker)
-                    .style(style::secondary_button),
-                button(text("Export a copy"))
-                    .on_press(Message::Export)
-                    .style(style::secondary_button),
-            ]
-            .spacing(8),
+        card(content)
+    }
+
+    fn import_card(&self) -> Element<'_, Message> {
+        let header = row![
+            text("Import").size(15),
+            space::horizontal(),
+            button(text(if self.show_import { "Hide" } else { "Show" }))
+                .on_press(Message::ShowImport(!self.show_import))
+                .style(style::secondary_button),
         ]
-        .spacing(10);
-        if let Some(status) = &self.export_status {
-            export_card = export_card.push(t_ok(status.clone()).size(12));
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let mut content = column![header].spacing(8);
+        if let Some(status) = &self.import_status {
+            let label: Element<'_, Message> = if self.import_error {
+                t_danger(status.clone()).size(11).into()
+            } else {
+                t_muted(status.clone()).size(11).into()
+            };
+            content = content.push(
+                row![
+                    label,
+                    space::horizontal(),
+                    button(text("Copy"))
+                        .on_press(Message::Copy(status.clone()))
+                        .style(style::tab_button),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
         }
-        let export_card = card(export_card);
+        if self.show_import {
+            content = content.push(
+                row![
+                    text_input("~/path/to/kanata.kbd", &self.import_path)
+                        .on_input(Message::ImportPath)
+                        .width(Fill),
+                    button(text("Browse…"))
+                        .on_press(Message::OpenImportPicker)
+                        .style(style::secondary_button),
+                    button(text("Import"))
+                        .on_press(Message::Import)
+                        .style(style::secondary_button),
+                ]
+                .spacing(8),
+            );
+            content = content.push(t_muted("Nothing is written until you Apply.").size(11));
+        }
+        card(content)
+    }
 
-        let mut content = column![master_card, install_card, executable_card].spacing(14);
-        if let Some(permissions_card) = permissions_card {
-            content = content.push(permissions_card);
+    fn export_card(&self) -> Element<'_, Message> {
+        let header = row![
+            text("Export").size(15),
+            space::horizontal(),
+            button(text(if self.show_export { "Hide" } else { "Show" }))
+                .on_press(Message::ShowExport(!self.show_export))
+                .style(style::secondary_button),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let mut content = column![header].spacing(8);
+        if self.show_export {
+            content = content.push(
+                row![
+                    text_input("~/hyprmcsr-kanata.kbd", &self.export_path)
+                        .on_input(Message::ExportPath)
+                        .width(Fill),
+                    button(text("Browse…"))
+                        .on_press(Message::OpenExportPicker)
+                        .style(style::secondary_button),
+                    button(text("Export a copy"))
+                        .on_press(Message::Export)
+                        .style(style::secondary_button),
+                ]
+                .spacing(8),
+            );
+            content = content.push(t_muted("Refuses to overwrite an existing file.").size(11));
         }
-        content = content.push(board_card).push(list_card);
-        content
-            .push(setup_card)
-            .push(preview_card)
-            .push(import_card)
-            .push(export_card)
-            .push(
-                t_muted(format!(
-                    "Editing is for {}. Legend layout changes only the on-screen labels, never the \
-                     stored Kanata key name.",
-                    shared.profile
-                ))
+        if let Some(status) = &self.export_status {
+            content = content.push(t_ok(status.clone()).size(11));
+        }
+        card(content)
+    }
+
+    fn advanced_card(&self) -> Element<'_, Message> {
+        let header = row![
+            text("Advanced / raw config").size(15),
+            space::horizontal(),
+            button(text(if self.show_advanced { "Hide" } else { "Show" }))
+                .on_press(Message::ShowAdvanced(!self.show_advanced))
+                .style(style::secondary_button),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let mut content = column![header].spacing(8);
+        if self.show_advanced {
+            content = content.push(
+                row![
+                    t_muted(if self.raw_mode {
+                        "Raw mode applies the text unchanged apart from the managed marker."
+                    } else {
+                        "Raw mode accepts any Kanata config, including macros and layers."
+                    })
+                    .size(11),
+                    space::horizontal(),
+                    button(text(if self.raw_mode {
+                        "Use visual editor"
+                    } else {
+                        "Edit raw config"
+                    }))
+                    .on_press(if self.raw_mode {
+                        Message::UseVisualEditor
+                    } else {
+                        Message::SetRawMode(true)
+                    })
+                    .style(style::secondary_button),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+            if self.raw_mode {
+                content = content.push(
+                    text_editor(&self.raw)
+                        .on_action(Message::RawAction)
+                        .height(Length::Fixed(220.0))
+                        .padding(10),
+                );
+            }
+            content = content.push(
+                t_muted(
+                    "The default layer is active at startup; the toggle key switches to the \
+                     remap layer.",
+                )
                 .size(11),
-            )
-            .into()
+            );
+            content = content.push(
+                row![
+                    text_input("Custom kanata executable path", &self.custom_executable)
+                        .on_input(Message::CustomExecutable)
+                        .width(Fill),
+                    button(text("Save path"))
+                        .on_press(Message::SaveExecutable)
+                        .style(style::secondary_button),
+                ]
+                .spacing(8),
+            );
+            content = content.push(
+                row![
+                    button(text("Kanata guide"))
+                        .on_press(Message::OpenDocs(KANATA_DOCS.to_string()))
+                        .style(style::secondary_button),
+                    button(text("Config reference"))
+                        .on_press(Message::OpenDocs(CONFIG_DOCS.to_string()))
+                        .style(style::secondary_button),
+                ]
+                .spacing(8),
+            );
+        }
+        card(content)
     }
 
     fn board_view(&self, shared: &Shared) -> Element<'_, Message> {
-        let mut content = column![
+        let header = row![
             text("Keyboard").size(17),
-            t_muted("Click a key to edit its binding. Bound keys are highlighted.").size(12),
-            row![
-                toggler(self.show_numpad)
-                    .label("Show numpad")
-                    .on_toggle(Message::ToggleNumpad),
-                space::horizontal(),
-                t_muted("Legend layout").size(11),
-                layout_button(self.legend, LegendLayout::Qwerty, Message::Legend),
-                layout_button(self.legend, LegendLayout::Qwertz, Message::Legend),
-                layout_button(self.legend, LegendLayout::Azerty, Message::Legend),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            t_muted(
-                "Changing the legend changes only the printed label, not the stored Kanata key name.",
-            )
-            .size(11),
+            space::horizontal(),
+            toggler(self.show_numpad)
+                .label("Numpad")
+                .on_toggle(Message::ToggleNumpad),
+            t_muted("Legend").size(11),
+            layout_button(self.legend, LegendLayout::Qwerty, Message::Legend),
+            layout_button(self.legend, LegendLayout::Qwertz, Message::Legend),
+            layout_button(self.legend, LegendLayout::Azerty, Message::Legend),
         ]
-        .spacing(10);
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let mut content = column![
+            header,
+            t_muted("Click a key to edit. The layout changes labels only.").size(11),
+        ]
+        .spacing(8);
 
         let available = (shared.settings_width - 96.0).max(360.0);
         let gap = if self.show_numpad { 14.0 } else { 0.0 };
@@ -1816,11 +1927,8 @@ impl Tab {
     fn list_view(&self) -> Element<'_, Message> {
         let mut list = column![
             text("Remaps").size(17),
-            t_muted(
-                "The default layer is active at startup. The toggle key switches to the remap \
-                 layer and back; remaps apply only while the remap layer is on.",
-            )
-            .size(12),
+            t_muted("The toggle key switches to the remap layer; remaps apply while it is on.")
+                .size(11),
             row![
                 column![
                     t_muted("Toggle key (always present)"),
@@ -1902,14 +2010,7 @@ impl Tab {
             .into()
         };
 
-        let mut suggestions = row![].spacing(6);
-        for code in target_suggestions(&editor.target) {
-            suggestions = suggestions.push(
-                button(text(format!("{} ({code})", human_label(code))))
-                    .on_press(Message::EditorTarget(code.to_string()))
-                    .style(style::secondary_button),
-            );
-        }
+        let suggestions = suggestion_grid(&target_suggestions(&editor.target));
 
         let mut content = column![
             text(if editor.index.is_some() {
@@ -1980,60 +2081,6 @@ impl Tab {
             .spacing(8)
             .align_y(Alignment::Center),
         );
-        content.into()
-    }
-
-    fn setup_view(&self) -> Element<'_, Message> {
-        let mut content = column![
-            row![
-                column![
-                    text("Advanced / raw config").size(17),
-                    t_muted(
-                        "The visual editor covers common keys. Raw mode accepts any Kanata config \
-                         and applies it unchanged apart from the managed marker. Use it for macros, \
-                         deflocalkeys, tap-hold and other constructs.",
-                    )
-                    .size(12),
-                ]
-                .spacing(3)
-                .width(Fill),
-                button(text(if self.raw_mode {
-                    "Use visual editor"
-                } else {
-                    "Edit raw config"
-                }))
-                .on_press(if self.raw_mode {
-                    Message::UseVisualEditor
-                } else {
-                    Message::SetRawMode(true)
-                })
-                .style(style::secondary_button),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            toggler(self.show_setup)
-                .label("Show how the layers work")
-                .on_toggle(Message::ShowSetup),
-        ]
-        .spacing(10);
-        if self.show_setup {
-            content = content.push(
-                t_muted(
-                    "A shared base layer is active for normal typing. The toggle key switches to \
-                     the remap layer with the MCSR binds and back. Auto-switching by Minecraft \
-                     focus is not part of this version; the toggle stays available.",
-                )
-                .size(11),
-            );
-        }
-        if self.raw_mode {
-            content = content.push(
-                text_editor(&self.raw)
-                    .on_action(Message::RawAction)
-                    .height(Length::Fixed(220.0))
-                    .padding(10),
-            );
-        }
         content.into()
     }
 }
@@ -2215,6 +2262,35 @@ fn target_suggestions(search: &str) -> Vec<&'static str> {
         return COMMON.to_vec();
     }
     matches
+}
+
+/// Fixed-width suggestion slots. The column count and slot width never depend
+/// on the number of suggestions or the window width, so the buttons do not
+/// jump around while the target filter changes.
+fn suggestion_grid(codes: &[&'static str]) -> Element<'static, Message> {
+    const COLUMNS: usize = 2;
+    const SLOT_WIDTH: f32 = 118.0;
+    let mut grid = column![].spacing(6);
+    for chunk in codes.chunks(COLUMNS) {
+        let mut line = row![].spacing(6);
+        for code in chunk {
+            line = line.push(
+                container(
+                    button(text(format!("{} ({code})", human_label(code))).size(11))
+                        .width(Fill)
+                        .padding(4)
+                        .on_press(Message::EditorTarget((*code).to_string()))
+                        .style(style::secondary_button),
+                )
+                .width(Length::Fixed(SLOT_WIDTH)),
+            );
+        }
+        for _ in chunk.len()..COLUMNS {
+            line = line.push(container(text("")).width(Length::Fixed(SLOT_WIDTH)));
+        }
+        grid = grid.push(line);
+    }
+    grid.into()
 }
 
 /// A generic ANSI-style keyboard without a numpad. Empty codes are visual
