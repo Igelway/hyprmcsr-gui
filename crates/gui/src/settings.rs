@@ -1,5 +1,5 @@
 use iced::widget::{Stack, button, column, container, row, scrollable, space, text, text_editor};
-use iced::{Alignment, Element, Fill, Task};
+use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::client::{CallError, Ignored};
@@ -268,6 +268,7 @@ pub enum Message {
     },
     NoticeDismiss(u64),
     NoticeToggle(u64),
+    Copy(String),
     ConfirmCancel,
 
     ProfileTab(profile_tab::Message),
@@ -716,6 +717,7 @@ impl Settings {
                 shared.toggle_detail(id);
                 Task::none()
             }
+            Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
             Message::ProfileTab(message) => {
                 self.profile_tab.update(message, &mut self.data, shared)
             }
@@ -816,6 +818,7 @@ impl Settings {
                 notice,
                 Message::NoticeDismiss,
                 Message::NoticeToggle,
+                Message::Copy,
             ));
         }
         let body: Element<'_, Message> = if self.editor_expanded() {
@@ -836,13 +839,40 @@ impl Settings {
             .notices
             .in_window(Origin::Settings)
             .filter(|notice| notice.place == Place::Toast);
-        match notice::overlay(toasts, Message::NoticeDismiss, Message::NoticeToggle) {
-            Some(layer) => Stack::with_children([base, layer])
+        let toasts = notice::overlay(
+            toasts,
+            Message::NoticeDismiss,
+            Message::NoticeToggle,
+            Message::Copy,
+        );
+        let modal = if !shared.locked() && self.tab == SettingsTab::Input {
+            self.input_tab
+                .modal()
+                .map(|modal| modal.map(Message::InputTab))
+        } else {
+            None
+        };
+
+        // Keep the base (and therefore the scrollable) at the same tree
+        // position every frame. Replacing the root with/without an overlay
+        // resets Iced's scroll state and jumps the page to the top.
+        let overlay: Element<'_, Message> = match (toasts, modal) {
+            (Some(toasts), Some(modal)) => Stack::with_children([toasts, modal])
                 .width(Fill)
                 .height(Fill)
                 .into(),
-            None => base,
-        }
+            (Some(toasts), None) => toasts,
+            (None, Some(modal)) => modal,
+            (None, None) => container(text(""))
+                .width(Length::Fixed(0.0))
+                .height(Length::Fixed(0.0))
+                .into(),
+        };
+
+        Stack::with_children([base, overlay])
+            .width(Fill)
+            .height(Fill)
+            .into()
     }
 }
 

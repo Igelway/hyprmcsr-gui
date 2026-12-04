@@ -65,11 +65,15 @@ inspection of other profiles.
 | `state.watch` | `{}` | `{subscribed: true}` → `event.state` |
 | `observer.start` / `observer.stop` | `{}` | `{observing}` |
 | `programs.preview` | `{name?, command, rememberPid?}` | `{name, onStart, onDestroy}` (Kanata PID pattern, no write) |
-| `kanata.status` | `{}` | `{available, configPath, managed, applied, config?, remaps, warnings, installHint, permissionHint}` |
-| `kanata.validate` | `{setup: {toggleKey, remaps}}` | `{available, valid, output, installHint}` (runs `kanata --check`; `setup` renders default + remap layers) |
-| `kanata.apply` | `{setup}` | `{configPath, onStart, onDestroy}` (validates first, writes `$CONFIG_ROOT/kanata/<profile>.kbd`, manages the PID pair) |
-| `kanata.disable` | `{}` | `{removed, configRemoved}` (removes only managed commands and a marked config file) |
+| `kanata.status` | `{}` | `{available, enabled, configPath, managed, applied, config?, setup, warnings, installHint, permissionHint, executable?, executableSource, customExecutable?, version?, permissions, legacyConfig?}` |
+| `kanata.validate` | `{setup: {toggleKey, remaps, raw?}}` | `{available, valid, output, installHint}` (runs `kanata --check`; a visual `setup` renders default + remap layers, `raw` is checked unchanged) |
+| `kanata.apply` | `{setup}` | `{configPath, onStart, onDestroy, backupPath?}` (validates first, writes `$CONFIG_ROOT/kanata/hyprmcsr.kbd`, manages the PID pair, sets the global toggle on) |
+| `kanata.disable` | `{}` | `{removed, configRemoved, stopped}` (removes managed commands, stops the tracked process and deletes the marked shared config; legacy per-profile files are kept) |
 | `kanata.export` | `{path, setup}` | `{path}` (refuses to overwrite an existing file) |
+| `kanata.setEnabled` | `{enabled}` | `{enabled, removed, stopped}` (global toggle; disabling pauses: removes the managed pair and stops the process but keeps the config) |
+| `kanata.setExecutable` | `{path}` | `{executable?, source, version?}` (empty path clears the custom executable) |
+| `kanata.stop` | `{}` | `true`/`false` (stops only the process tracked by the managed PID file) |
+| `kanata.import` | `{path}` | `{path, config, setup?, raw, warnings}` (never writes; `raw` is true when the visual editor cannot reproduce the file exactly) |
 | `monitors.get` | `{}` | `{config, defaults, enabled, monitors, layouts, saved, error}` (each monitor includes `availableModes`) |
 | `monitors.set` | `{config}` | `{config}` (whole validated `monitors` object or `null`; semantic errors are `-32602`/`invalid_params`) |
 | `monitors.apply` | `{}` | `{enabled, applied, warnings}` (session-start layout, debugging/RPC) |
@@ -194,13 +198,17 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      through `config.replace` (`modeSwitch.modes`, `binds.modeSwitch`).
    - The binds-toggle hotkey uses `binds.set` / `binds.remove`.
 4. **Input tab**
-   - Guided Kanata remaps with a default layer, a remap layer and an editable
-     toggle key. `kanata.status` loads the managed setup and current
-     availability; `kanata.validate` runs `kanata --check` and shows the exact
-     output inline; `kanata.apply` validates, writes the per-profile config and
-     adds only its managed `onStart`/`onDestroy` pair; `kanata.disable` removes
-     only those entries and a marked config file; `kanata.export` writes a copy
-     to a chosen path without overwriting.
+   - One global **Use Kanata** toggle plus a shared config, a default layer, a
+     remap layer and an editable toggle key. `kanata.status` loads the setup,
+     detection, version and permission checks; `kanata.setEnabled` pauses
+     (removes the managed pair, keeps the config) while `kanata.disable` removes
+     permanently; `kanata.setExecutable` stores an optional custom path;
+     `kanata.validate` runs `kanata --check` (visual or raw) and shows the exact
+     output inline; `kanata.apply` validates, backs up the previous managed
+     config, writes the shared file and adds only its managed
+     `onStart`/`onDestroy` pair to the current profile; `kanata.stop` ends only
+     the tracked process; `kanata.import` loads a file without writing;
+     `kanata.export` writes a copy without overwriting.
 5. **Programs tab**
    - run-jar rows come from `jars.list` plus configured `run-jar` commands;
      toggling writes/removes `$HYPRMCSR run-jar <name>` in `onStart`.

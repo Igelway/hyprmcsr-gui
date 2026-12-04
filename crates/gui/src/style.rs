@@ -240,6 +240,37 @@ pub fn tab_active(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A keyboard key that already has a binding: visible without competing with
+/// the primary action or the currently edited key.
+pub fn key_bound(_theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => Color::from_rgb8(0x2b, 0x4a, 0x7a),
+        _ => Color::from_rgb8(0x1e, 0x33, 0x53),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color: text_color(),
+        border: Border {
+            color: accent(),
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// Full-window dim layer behind a modal. Clicking it dismisses the modal.
+pub fn scrim(_theme: &Theme, _status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(Color {
+            a: 0.62,
+            ..Color::BLACK
+        })),
+        text_color: Color::TRANSPARENT,
+        ..button::Style::default()
+    }
+}
+
 pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
     let border = if matches!(status, button::Status::Hovered) {
         danger()

@@ -177,6 +177,8 @@ pub enum Message {
     JarsLoaded(Result<JarsInfo, CallError>),
     SetFloatWindow(bool),
     SetStopDaemonOnExit(bool),
+    KeyEvent(iced::keyboard::Event),
+    CopyToClipboard(String),
 
     Main(main_screen::Message),
     Settings(settings::Message),
@@ -288,6 +290,23 @@ impl App {
             window::close_events().map(Message::WindowClosed),
             window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
             iced::time::every(Duration::from_secs(2)).map(|_| Message::Tick),
+            iced::event::listen_with(|event, status, _window| {
+                let iced::Event::Keyboard(keyboard_event) = event else {
+                    return None;
+                };
+                let escape = matches!(
+                    &keyboard_event,
+                    iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        ..
+                    }
+                );
+                if escape || status == iced::event::Status::Ignored {
+                    Some(Message::KeyEvent(keyboard_event))
+                } else {
+                    None
+                }
+            }),
         ])
     }
 
@@ -452,6 +471,16 @@ impl App {
                 );
                 Task::none()
             }
+            Message::KeyEvent(event) => {
+                if self.settings_id.is_none() || self.settings.tab != SettingsTab::Input {
+                    return Task::none();
+                }
+                self.settings.update(
+                    settings::Message::InputTab(settings::input_tab::Message::KeyEvent(event)),
+                    &mut self.shared,
+                )
+            }
+            Message::CopyToClipboard(text) => iced::clipboard::write(text),
             Message::Main(message) => self.main.update(message, &mut self.shared),
             Message::Settings(message) => self.settings.update(message, &mut self.shared),
         }

@@ -28,6 +28,7 @@ pub enum Message {
     },
     NoticeDismiss(u64),
     NoticeToggle(u64),
+    Copy(String),
 }
 
 impl Main {
@@ -163,6 +164,7 @@ impl Main {
                 shared.toggle_detail(id);
                 Task::none()
             }
+            Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
         }
     }
 }
@@ -288,7 +290,8 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         let mut block = column![notice::view(
             notice,
             Message::NoticeDismiss,
-            Message::NoticeToggle
+            Message::NoticeToggle,
+            Message::Copy
         )]
         .spacing(6);
         if let Some(message) = retry {
@@ -377,7 +380,12 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         .notices
         .in_window(Origin::Main)
         .filter(|notice| notice.place == Place::Toast);
-    match notice::overlay(toasts, Message::NoticeDismiss, Message::NoticeToggle) {
+    match notice::overlay(
+        toasts,
+        Message::NoticeDismiss,
+        Message::NoticeToggle,
+        Message::Copy,
+    ) {
         Some(layer) => Stack::with_children([base, layer])
             .width(Fill)
             .height(Fill)
