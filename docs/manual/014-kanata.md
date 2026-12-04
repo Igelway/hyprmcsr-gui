@@ -30,12 +30,14 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 - **Keyboard**: a generic ANSI-style keyboard (QWERTY/QWERTZ/AZERTY labels)
   shows bound keys and scales to the window width. A **Show numpad** toggle
   adds `kp0`–`kp9`, `kp.`, `kp+`, `kp-`, `kp*`, `kp/` and `kprt`. Clicking a
-  key opens the binding editor. The legend and numpad toggle only change the
-  on-screen view, never the stored Kanata name.
-- **Binding editor**: capture the trigger with **Press key** (Escape cancels),
-  then search the target list (human label and Kanata name both match) or turn
-  on **Advanced** for raw Kanata names and actions. Invalid rows are blocked
-  inline before Apply.
+  key opens the binding editor. Bound keys that are not on the keyboard (or in
+  a hidden numpad) are listed below it. The legend and numpad toggle only
+  change the on-screen view, never the stored Kanata name.
+- **Binding editor**: while the editor is open, press a key to set the trigger.
+  **Escape cancels the whole binding** (useful after a misclick). Then search
+  the target list (human label and Kanata name both match) or turn on
+  **Advanced** for raw Kanata names and actions. Typing in the target field is
+  not treated as a trigger. Invalid rows are blocked inline before Apply.
 - The generated config always contains a **default layer** (active at startup)
   and a **remap layer**. The toggle key (default `f8`) switches between them,
   so remaps only apply while the remap layer is on. Auto-switching on Minecraft

@@ -290,7 +290,23 @@ impl App {
             window::close_events().map(Message::WindowClosed),
             window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
             iced::time::every(Duration::from_secs(2)).map(|_| Message::Tick),
-            iced::keyboard::listen().map(Message::KeyEvent),
+            iced::event::listen_with(|event, status, _window| {
+                let iced::Event::Keyboard(keyboard_event) = event else {
+                    return None;
+                };
+                let escape = matches!(
+                    &keyboard_event,
+                    iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        ..
+                    }
+                );
+                if escape || status == iced::event::Status::Ignored {
+                    Some(Message::KeyEvent(keyboard_event))
+                } else {
+                    None
+                }
+            }),
         ])
     }
 

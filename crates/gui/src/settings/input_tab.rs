@@ -49,7 +49,6 @@ pub struct Editor {
     index: Option<usize>,
     source: String,
     target: String,
-    recording: bool,
     advanced: bool,
     message: Option<String>,
 }
@@ -130,8 +129,6 @@ pub enum Message {
     KeyClicked(String),
     EditorSource(String),
     EditorTarget(String),
-    StartCapture,
-    CancelCapture,
     KeyEvent(keyboard::Event),
     ToggleAdvancedEditor,
     SaveEditor,
@@ -213,14 +210,6 @@ fn settings_message(message: Message) -> app::Message {
 impl Tab {
     pub fn reset(&mut self) {
         *self = Self::default();
-    }
-
-    /// Leaving the tab stops a pending capture so keys typed elsewhere are not
-    /// written into a hidden editor.
-    pub fn cancel_capture(&mut self) {
-        if let Some(editor) = self.editor.as_mut() {
-            editor.recording = false;
-        }
     }
 
     fn visual_setup(&self) -> Setup {
@@ -319,7 +308,7 @@ impl Tab {
         out
     }
 
-    fn open_editor(&mut self, index: Option<usize>, source: String, recording: bool) {
+    fn open_editor(&mut self, index: Option<usize>, source: String) {
         self.editor = Some(Editor {
             index,
             source,
@@ -327,7 +316,6 @@ impl Tab {
                 .and_then(|index| self.remaps.get(index))
                 .map(|row| row.target.clone())
                 .unwrap_or_default(),
-            recording,
             advanced: false,
             message: None,
         });
@@ -425,13 +413,13 @@ impl Tab {
                 Task::none()
             }
             Message::OpenNewRemap => {
-                self.open_editor(None, String::new(), true);
+                self.open_editor(None, String::new());
                 Task::none()
             }
             Message::EditRemap(index) => {
                 if let Some(row) = self.remaps.get(index) {
                     let source = row.source.clone();
-                    self.open_editor(Some(index), source, false);
+                    self.open_editor(Some(index), source);
                 }
                 Task::none()
             }
@@ -451,9 +439,9 @@ impl Tab {
                     .iter()
                     .position(|row| row.source.eq_ignore_ascii_case(&code))
                 {
-                    self.open_editor(Some(index), code, false);
+                    self.open_editor(Some(index), code);
                 } else {
-                    self.open_editor(None, code, false);
+                    self.open_editor(None, code);
                 }
                 Task::none()
             }
@@ -471,24 +459,8 @@ impl Tab {
                 }
                 Task::none()
             }
-            Message::StartCapture => {
-                if let Some(editor) = self.editor.as_mut() {
-                    editor.recording = true;
-                    editor.message = None;
-                }
-                Task::none()
-            }
-            Message::CancelCapture => {
-                if let Some(editor) = self.editor.as_mut() {
-                    editor.recording = false;
-                }
-                Task::none()
-            }
             Message::KeyEvent(event) => {
-                let Some(editor) = self.editor.as_mut() else {
-                    return Task::none();
-                };
-                if !editor.recording {
+                if self.editor.is_none() {
                     return Task::none();
                 }
                 let keyboard::Event::KeyPressed {
@@ -504,13 +476,14 @@ impl Tab {
                     return Task::none();
                 }
                 if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
-                    editor.recording = false;
+                    self.editor = None;
                     return Task::none();
                 }
-                if let Some(code) = captured_key(&key, physical_key) {
+                let Some(code) = captured_key(&key, physical_key) else {
+                    return Task::none();
+                };
+                if let Some(editor) = self.editor.as_mut() {
                     editor.source = code.to_string();
-                    editor.target.clear();
-                    editor.recording = false;
                     editor.message = None;
                 }
                 Task::none()
@@ -1503,7 +1476,12 @@ impl Tab {
                     && !(self.show_numpad && numpad_contains(&row.source))
             })
             .collect::<Vec<_>>();
-        if !unbound.is_empty() {
+        content = content.push(t_muted("Other bound keys").size(12));
+        if unbound.is_empty() {
+            content = content.push(
+                t_muted("None. Keys that are not drawn above can still be bound here.").size(11),
+            );
+        } else {
             let mut extra = row![].spacing(6);
             for row in unbound {
                 extra = extra.push(
@@ -1512,7 +1490,6 @@ impl Tab {
                         .style(style::secondary_button),
                 );
             }
-            content = content.push(t_muted("Bound keys outside this keyboard").size(11));
             content = content.push(extra);
         }
 
@@ -1660,13 +1637,12 @@ impl Tab {
         } else {
             format!("{} ({})", human_label(&editor.source), editor.source)
         };
-        let capturing = editor.recording;
         let source_controls: Element<'_, Message> = if editor.advanced {
             text_input("e.g. caps", &editor.source)
                 .on_input(Message::EditorSource)
                 .into()
         } else {
-            t_muted("Click \"Press key\" to capture the trigger from your keyboard.").into()
+            t_muted("Type only in the target field; other key presses change the trigger.").into()
         };
 
         let mut suggestions = row![].spacing(6);
@@ -1689,26 +1665,9 @@ impl Tab {
                 column![
                     t_muted("Trigger (physical key)"),
                     text(source).size(14),
-                    if capturing {
-                        t_warn("Listening for a key press… press Escape to cancel.").size(11)
-                    } else {
-                        t_muted("The stored Kanata name stays the same in every legend layout.")
-                            .size(11)
-                    },
-                    row![
-                        button(text(if capturing {
-                            "Press Escape to cancel"
-                        } else {
-                            "Press key"
-                        }))
-                        .on_press(if capturing {
-                            Message::CancelCapture
-                        } else {
-                            Message::StartCapture
-                        })
-                        .style(style::secondary_button),
-                    ]
-                    .spacing(6),
+                    t_warn("Press a key to set the trigger. Escape cancels this binding.").size(11),
+                    t_muted("The stored Kanata name stays the same in every legend layout.")
+                        .size(11),
                     source_controls,
                 ]
                 .spacing(6)
@@ -2421,7 +2380,6 @@ mod tests {
             index: None,
             source: "caps".to_string(),
             target: "ret".to_string(),
-            recording: false,
             advanced: false,
             message: None,
         });
