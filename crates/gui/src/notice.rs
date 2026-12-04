@@ -7,7 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{Column, button, column, container, row, space, text};
+use iced::widget::text::Wrapping;
+use iced::widget::{Column, button, column, container, row, text};
 use iced::{Alignment, Element, Fill, Length};
 
 use crate::settings::SettingsTab;
@@ -206,16 +207,26 @@ where
             text(notice.level.label())
                 .size(11)
                 .style(notice.level.text_style()),
-            text(notice.title.clone()).size(12),
+            text(notice.title.clone())
+                .size(12)
+                .width(Fill)
+                .wrapping(Wrapping::WordOrGlyph),
         ]
         .spacing(6)
-        .align_y(Alignment::Center)
+        .align_y(Alignment::Start),
     ]
-    .spacing(4);
+    .spacing(6)
+    .width(Fill);
 
     if notice.expanded {
         if let Some(detail) = &notice.detail {
-            body = body.push(text(detail.clone()).size(10).style(style::muted_text));
+            body = body.push(
+                text(detail.clone())
+                    .size(10)
+                    .style(style::muted_text)
+                    .width(Fill)
+                    .wrapping(Wrapping::WordOrGlyph),
+            );
         }
     }
 
@@ -248,16 +259,13 @@ where
             .on_press(on_dismiss(notice.id))
             .style(style::secondary_button),
     );
+    body = body.push(controls);
 
-    container(
-        row![body, space::horizontal(), controls]
-            .spacing(10)
-            .align_y(Alignment::Center),
-    )
-    .padding(10)
-    .width(Fill)
-    .style(notice.level.banner_style())
-    .into()
+    container(body)
+        .padding(10)
+        .width(Fill)
+        .style(notice.level.banner_style())
+        .into()
 }
 
 /// Builds the corner overlay for a window's toast notices. Returns `None` when
