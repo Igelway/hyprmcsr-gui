@@ -9,9 +9,6 @@ use crate::ui::{card, t_muted};
 use hyprmcsr_core::config::{ModeConfig, Sensitivity, ViewerConfig};
 use hyprmcsr_core::protocol::Request;
 
-/// Pick-list entry for "no explicit capture" (the game window's monitor).
-const GAME_MONITOR: &str = "(game window's monitor)";
-
 fn sensitivity_text(sensitivity: Option<&Sensitivity>) -> String {
     sensitivity
         .map(Sensitivity::as_hypr_value)
@@ -34,7 +31,6 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
         return Ok(None);
     }
     let monitor = form.viewer_monitor.trim();
-    let capture = form.viewer_capture.trim();
     let zoom = match (form.viewer_zoom_x.trim(), form.viewer_zoom_y.trim()) {
         ("", "") => None,
         (x, y) => match (x.parse::<f64>(), y.parse::<f64>()) {
@@ -52,7 +48,7 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
     let overlay = form.viewer_overlay.trim();
     Ok(Some(ViewerConfig {
         monitor: (!monitor.is_empty()).then(|| monitor.to_string()),
-        capture: (!capture.is_empty()).then(|| capture.to_string()),
+        capture: None,
         zoom,
         overlay: (!overlay.is_empty()).then(|| overlay.to_string()),
         fps,
@@ -88,7 +84,6 @@ pub struct ModeForm {
     pub hotkey: String,
     pub viewer_enabled: bool,
     pub viewer_monitor: String,
-    pub viewer_capture: String,
     pub viewer_zoom_x: String,
     pub viewer_zoom_y: String,
     pub viewer_overlay: String,
@@ -120,7 +115,6 @@ pub enum Message {
     ModeHotkey(String),
     ViewerToggle(bool),
     ViewerMonitor(String),
-    ViewerCapture(String),
     ViewerZoomX(String),
     ViewerZoomY(String),
     ViewerOverlay(String),
@@ -145,7 +139,6 @@ impl Message {
                 | Message::ModeHotkey(_)
                 | Message::ViewerToggle(_)
                 | Message::ViewerMonitor(_)
-                | Message::ViewerCapture(_)
                 | Message::ViewerZoomX(_)
                 | Message::ViewerZoomY(_)
                 | Message::ViewerOverlay(_)
@@ -176,15 +169,6 @@ impl Tab {
     /// which may not be connected right now.
     fn monitor_options(&self, current: &str) -> Vec<String> {
         let mut options = self.monitors.clone();
-        if !current.is_empty() && !options.iter().any(|name| name == current) {
-            options.push(current.to_string());
-        }
-        options
-    }
-
-    fn capture_options(&self, current: &str) -> Vec<String> {
-        let mut options = vec![GAME_MONITOR.to_string()];
-        options.extend(self.monitors.iter().cloned());
         if !current.is_empty() && !options.iter().any(|name| name == current) {
             options.push(current.to_string());
         }
@@ -246,14 +230,6 @@ impl Tab {
                 self.mode_form.viewer_monitor = value;
                 Task::none()
             }
-            Message::ViewerCapture(value) => {
-                self.mode_form.viewer_capture = if value == GAME_MONITOR {
-                    String::new()
-                } else {
-                    value
-                };
-                Task::none()
-            }
             Message::ViewerZoomX(value) => {
                 self.mode_form.viewer_zoom_x = value;
                 Task::none()
@@ -290,9 +266,6 @@ impl Tab {
                     viewer_enabled: viewer.is_some(),
                     viewer_monitor: viewer
                         .and_then(|viewer| viewer.monitor.clone())
-                        .unwrap_or_default(),
-                    viewer_capture: viewer
-                        .and_then(|viewer| viewer.capture.clone())
                         .unwrap_or_default(),
                     viewer_zoom_x: viewer
                         .and_then(|viewer| viewer.zoom)
@@ -348,8 +321,18 @@ impl Tab {
                 mode.size = (!size.is_empty()).then_some(size);
                 mode.sensitivity =
                     (!sensitivity.is_empty()).then(|| parse_sensitivity(&sensitivity));
+                // `capture` is a JSON-only override (the viewer captures the game
+                // window's monitor); keep it when the mode already had one.
+                let previous_capture = mode
+                    .viewer
+                    .as_ref()
+                    .and_then(|viewer| viewer.capture.clone());
                 mode.viewer = match viewer_from_form(&self.mode_form) {
-                    Ok(viewer) => viewer,
+                    Ok(Some(mut viewer)) => {
+                        viewer.capture = previous_capture;
+                        Some(viewer)
+                    }
+                    Ok(None) => None,
                     Err(message) => return shared.fail(message),
                 };
                 if hotkey.is_empty() {
@@ -488,12 +471,6 @@ impl Tab {
         let mut viewer_fields = column![].spacing(8);
         if self.mode_form.viewer_enabled {
             let monitor = self.mode_form.viewer_monitor.clone();
-            let capture = self.mode_form.viewer_capture.clone();
-            let capture_selected = if capture.is_empty() {
-                GAME_MONITOR.to_string()
-            } else {
-                capture.clone()
-            };
             viewer_fields = viewer_fields
                 .push(
                     row![
@@ -506,20 +483,6 @@ impl Tab {
                             ),
                         ]
                         .spacing(4),
-                        column![
-                            t_muted("Capture"),
-                            pick_list(
-                                self.capture_options(&capture),
-                                Some(capture_selected),
-                                Message::ViewerCapture,
-                            ),
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(10),
-                )
-                .push(
-                    row![
                         column![
                             t_muted("Zoom X"),
                             text_input("1", &self.mode_form.viewer_zoom_x)
@@ -558,7 +521,8 @@ impl Tab {
                 .push(
                     t_muted(
                         "The viewer starts once at game launch and stays black on its monitor; \
-                         entering the mode shows the magnified centre of the capture monitor.",
+                         entering the mode shows the magnified centre of the game window's \
+                         monitor (the session monitor from the Monitors tab).",
                     )
                     .size(11),
                 );
