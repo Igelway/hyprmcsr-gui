@@ -49,14 +49,15 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
   file at the shared path and refuses if `onStart` already starts `kanata`.
 - **Stop Kanata now** ends the tracked process immediately without changing
   the profile.
-- **Import** loads an existing `.kbd`. If the file uses only the generated
+- **Import** loads an existing `.kbd`; **Browse…** opens a path picker. If the
+  file uses only the generated
   default/remap structure it opens in the visual editor; anything else (macros,
   extra aliases, `deflocalkeys`) opens in the raw view and is written unchanged
   apart from the managed marker.
 - **Advanced / raw config** edits the config text directly; the visual and raw
   views are alternatives, not merged.
-- **Export a copy** saves the preview to a path you choose and refuses to
-  overwrite an existing file.
+- **Export a copy** saves the preview to a path you choose (or pick a folder
+  with **Browse…**) and refuses to overwrite an existing file.
 
 The generated config enables `process-unmapped-keys yes`, so keys outside the
 remap list keep working. The toggle key must differ from every trigger key.

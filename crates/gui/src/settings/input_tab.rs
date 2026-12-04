@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use iced::keyboard::{self, key};
 use iced::widget::{
     Stack, button, column, container, row, scrollable, space, text, text_editor, text_input,
@@ -45,6 +47,113 @@ impl LegendLayout {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerMode {
+    Import,
+    Export,
+}
+
+#[derive(Debug, Clone)]
+struct PickerEntry {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Picker {
+    mode: PickerMode,
+    dir: PathBuf,
+    entries: Vec<PickerEntry>,
+    filename: String,
+    error: Option<String>,
+}
+
+impl Picker {
+    fn open(mode: PickerMode, current: &str, home: &Path) -> Self {
+        let raw = current.trim();
+        let expanded = if raw == "~" {
+            home.to_path_buf()
+        } else if let Some(rest) = raw.strip_prefix("~/") {
+            home.join(rest)
+        } else if raw.is_empty() {
+            home.to_path_buf()
+        } else {
+            PathBuf::from(raw)
+        };
+        let (dir, filename) = if expanded.is_dir() {
+            (
+                expanded,
+                if mode == PickerMode::Export {
+                    "hyprmcsr-kanata.kbd".to_string()
+                } else {
+                    String::new()
+                },
+            )
+        } else {
+            let dir = expanded
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| home.to_path_buf());
+            let filename = expanded
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "hyprmcsr-kanata.kbd".to_string());
+            (dir, filename)
+        };
+        let mut picker = Self {
+            mode,
+            dir,
+            entries: Vec::new(),
+            filename,
+            error: None,
+        };
+        picker.reload();
+        picker
+    }
+
+    fn reload(&mut self) {
+        match read_entries(&self.dir, self.mode) {
+            Ok(entries) => {
+                self.entries = entries;
+                self.error = None;
+            }
+            Err(err) => {
+                self.entries.clear();
+                self.error = Some(err);
+            }
+        }
+    }
+
+    fn navigate(&mut self, dir: PathBuf) {
+        self.dir = dir;
+        self.reload();
+    }
+}
+
+fn read_entries(dir: &Path, mode: PickerMode) -> Result<Vec<PickerEntry>, String> {
+    let mut entries = Vec::new();
+    for entry in
+        std::fs::read_dir(dir).map_err(|err| format!("Cannot read {}: {err}", dir.display()))?
+    {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let is_dir = path.is_dir();
+        if !is_dir && (mode == PickerMode::Export || !path.is_file()) {
+            continue;
+        }
+        entries.push(PickerEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            path,
+            is_dir,
+        });
+    }
+    entries.sort_by_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
+    Ok(entries)
+}
+
 #[derive(Debug, Clone)]
 pub struct Editor {
     index: Option<usize>,
@@ -64,11 +173,13 @@ pub struct Tab {
     pub message: Option<String>,
     pub confirm_disable: bool,
     pub editor: Option<Editor>,
+    pub picker: Option<Picker>,
     pub legend: LegendLayout,
     pub raw_mode: bool,
     pub raw: text_editor::Content,
     pub import_path: String,
     pub import_status: Option<String>,
+    pub import_error: bool,
     pub custom_executable: String,
     pub show_setup: bool,
     pub show_permissions: bool,
@@ -89,11 +200,13 @@ impl Default for Tab {
             message: None,
             confirm_disable: false,
             editor: None,
+            picker: None,
             legend: LegendLayout::Qwerty,
             raw_mode: false,
             raw: text_editor::Content::new(),
             import_path: String::new(),
             import_status: None,
+            import_error: false,
             custom_executable: String::new(),
             show_setup: false,
             show_permissions: false,
@@ -143,6 +256,15 @@ pub enum Message {
     RawAction(text_editor::Action),
     ImportPath(String),
     Import,
+    OpenImportPicker,
+    OpenExportPicker,
+    PickerDirectory(PathBuf),
+    PickerFile(PathBuf),
+    PickerUp,
+    PickerHome,
+    PickerFilename(String),
+    PickerConfirm,
+    PickerCancel,
     CustomExecutable(String),
     SaveExecutable,
     Recheck,
@@ -307,6 +429,17 @@ impl Tab {
             out.push_str(&format!("message: {message}\n"));
         }
         out
+    }
+
+    fn open_picker(&mut self, mode: PickerMode) {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let current = match mode {
+            PickerMode::Import => self.import_path.clone(),
+            PickerMode::Export => self.export_path.clone(),
+        };
+        self.picker = Some(Picker::open(mode, &current, &home));
     }
 
     fn open_editor(&mut self, index: Option<usize>, source: String) {
@@ -547,18 +680,99 @@ impl Tab {
             Message::ImportPath(value) => {
                 self.import_path = value;
                 self.import_status = None;
+                self.import_error = false;
                 Task::none()
             }
             Message::Import => {
+                let path = self.import_path.trim().to_string();
+                if path.is_empty() {
+                    self.message = None;
+                    self.import_error = true;
+                    self.import_status = Some(
+                        "Enter or choose the path of the Kanata config to import first."
+                            .to_string(),
+                    );
+                    return Task::none();
+                }
                 self.message = None;
                 self.import_status = None;
+                self.import_error = false;
                 shared.busy = true;
-                let path = self.import_path.clone();
                 app::rpc_task(
                     Some(shared.profile.clone()),
                     Request::KanataImport { path },
                     |result| settings_message(Message::Imported(result)),
                 )
+            }
+            Message::OpenImportPicker => {
+                self.open_picker(PickerMode::Import);
+                Task::none()
+            }
+            Message::OpenExportPicker => {
+                self.open_picker(PickerMode::Export);
+                Task::none()
+            }
+            Message::PickerDirectory(path) => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.navigate(path);
+                }
+                Task::none()
+            }
+            Message::PickerFile(path) => {
+                if self.picker.as_ref().map(|picker| picker.mode) == Some(PickerMode::Import) {
+                    self.import_path = path.display().to_string();
+                    self.import_status = Some(format!("Selected {}", path.display()));
+                    self.import_error = false;
+                    self.picker = None;
+                }
+                Task::none()
+            }
+            Message::PickerUp => {
+                if let Some(picker) = self.picker.as_mut() {
+                    if let Some(parent) = picker.dir.parent().map(Path::to_path_buf) {
+                        picker.navigate(parent);
+                    }
+                }
+                Task::none()
+            }
+            Message::PickerHome => {
+                if let Some(picker) = self.picker.as_mut() {
+                    let home = std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| PathBuf::from("/"));
+                    picker.navigate(home);
+                }
+                Task::none()
+            }
+            Message::PickerFilename(value) => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.filename = value;
+                    picker.error = None;
+                }
+                Task::none()
+            }
+            Message::PickerConfirm => {
+                let Some((dir, name)) = self
+                    .picker
+                    .as_ref()
+                    .map(|picker| (picker.dir.clone(), picker.filename.trim().to_string()))
+                else {
+                    return Task::none();
+                };
+                if name.is_empty() {
+                    if let Some(picker) = self.picker.as_mut() {
+                        picker.error = Some("Enter a file name for the export.".to_string());
+                    }
+                    return Task::none();
+                }
+                self.export_path = dir.join(name).display().to_string();
+                self.export_status = Some(format!("Target: {}", self.export_path));
+                self.picker = None;
+                Task::none()
+            }
+            Message::PickerCancel => {
+                self.picker = None;
+                Task::none()
             }
             Message::CustomExecutable(value) => {
                 self.custom_executable = value;
@@ -939,21 +1153,17 @@ impl Tab {
                         }
                         self.dirty = true;
                         self.check = None;
+                        self.import_error = false;
                         self.message = Some(
                             "Imported config loaded. Validate and Apply to write it; nothing has been saved yet."
                                 .to_string(),
                         );
                     }
                     Err(err) => {
-                        self.import_status = None;
-                        self.message = Some(err.summary());
-                        return shared.fail_with(
-                            crate::notice::Origin::Settings,
-                            crate::notice::Place::Toast,
-                            "input.import",
-                            "Could not import the Kanata config.",
-                            Some(err.details()),
-                        );
+                        shared.resolve(crate::notice::Origin::Settings, "input.import");
+                        self.import_error = true;
+                        self.import_status = Some(format!("Could not import: {}", err.summary()));
+                        self.message = None;
                     }
                 }
                 Task::none()
@@ -1019,33 +1229,20 @@ impl Tab {
         );
     }
 
-    /// The binding editor as a modal layer. It sits over the whole Settings
-    /// window so editing is visibly the active task and cannot be missed below
-    /// the fold in the scrolled tab.
+    /// The binding editor or file picker as a modal layer. It sits over the
+    /// whole Settings window so editing is visibly the active task.
     pub fn modal(&self) -> Option<Element<'_, Message>> {
-        let editor = self.editor.as_ref()?;
-        let card = container(self.editor_view(editor))
-            .padding(18)
-            .width(Length::Fixed(560.0))
-            .style(style::card);
-        let scrim: Element<'_, Message> = button(text(""))
-            .width(Fill)
-            .height(Fill)
-            .on_press(Message::CancelEditor)
-            .style(style::scrim)
-            .into();
-        let layer: Element<'_, Message> = container(card)
-            .width(Fill)
-            .height(Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .into();
-        Some(
-            Stack::with_children([scrim, layer])
-                .width(Fill)
-                .height(Fill)
-                .into(),
-        )
+        if let Some(editor) = self.editor.as_ref() {
+            let card = container(self.editor_view(editor))
+                .padding(18)
+                .width(Length::Fixed(560.0))
+                .style(style::card);
+            return Some(modal_layer(card.into(), Message::CancelEditor));
+        }
+        if let Some(picker) = self.picker.as_ref() {
+            return Some(modal_layer(picker_card(picker), Message::PickerCancel));
+        }
+        None
     }
 
     pub fn view(&self, _data: &Data, shared: &Shared) -> Element<'_, Message> {
@@ -1395,6 +1592,9 @@ impl Tab {
                 text_input("~/path/to/kanata.kbd", &self.import_path)
                     .on_input(Message::ImportPath)
                     .width(Fill),
+                button(text("Browse…"))
+                    .on_press(Message::OpenImportPicker)
+                    .style(style::secondary_button),
                 button(text("Import"))
                     .on_press(Message::Import)
                     .style(style::secondary_button),
@@ -1403,7 +1603,22 @@ impl Tab {
         ]
         .spacing(10);
         if let Some(status) = import_status {
-            import_card = import_card.push(t_muted(status).size(11));
+            let label: Element<'_, Message> = if self.import_error {
+                t_danger(status.clone()).size(11).into()
+            } else {
+                t_muted(status.clone()).size(11).into()
+            };
+            import_card = import_card.push(
+                row![
+                    label,
+                    space::horizontal(),
+                    button(text("Copy"))
+                        .on_press(Message::Copy(status))
+                        .style(style::secondary_button),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
         }
         let import_card = card(import_card);
 
@@ -1415,6 +1630,9 @@ impl Tab {
                 text_input("~/hyprmcsr-kanata.kbd", &self.export_path)
                     .on_input(Message::ExportPath)
                     .width(Fill),
+                button(text("Browse…"))
+                    .on_press(Message::OpenExportPicker)
+                    .style(style::secondary_button),
                 button(text("Export a copy"))
                     .on_press(Message::Export)
                     .style(style::secondary_button),
@@ -1510,7 +1728,8 @@ impl Tab {
         content = content.push(t_muted("Other bound keys").size(12));
         if unbound.is_empty() {
             content = content.push(
-                t_muted("None. Keys that are not drawn above can still be bound here.").size(11),
+                t_muted("None. Keys that are not drawn above can be bound with Add remap.")
+                    .size(11),
             );
         } else {
             let mut extra = row![].spacing(6);
@@ -1523,12 +1742,6 @@ impl Tab {
             }
             content = content.push(extra);
         }
-
-        content = content.push(
-            button(text("Add a key not shown here"))
-                .on_press(Message::OpenNewRemap)
-                .style(style::secondary_button),
-        );
         content.into()
     }
 
@@ -2332,6 +2545,117 @@ fn code_to_kanata(code: key::Code) -> Option<&'static str> {
     })
 }
 
+fn modal_layer<'a>(content: Element<'a, Message>, close: Message) -> Element<'a, Message> {
+    let scrim: Element<'a, Message> = button(text(""))
+        .width(Fill)
+        .height(Fill)
+        .on_press(close)
+        .style(style::scrim)
+        .into();
+    let layer: Element<'a, Message> = container(content)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into();
+    Stack::with_children([scrim, layer])
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn picker_card(picker: &Picker) -> Element<'_, Message> {
+    let title = match picker.mode {
+        PickerMode::Import => "Choose a Kanata config",
+        PickerMode::Export => "Choose an export location",
+    };
+    let mut list = column![].spacing(4);
+    for entry in &picker.entries {
+        let label = if entry.is_dir {
+            format!("{}/", entry.name)
+        } else {
+            entry.name.clone()
+        };
+        let message = if entry.is_dir {
+            Message::PickerDirectory(entry.path.clone())
+        } else {
+            Message::PickerFile(entry.path.clone())
+        };
+        let style_fn = if entry.is_dir {
+            style::tab_button
+        } else {
+            style::secondary_button
+        };
+        list = list.push(
+            button(text(label))
+                .width(Fill)
+                .padding(6)
+                .on_press(message)
+                .style(style_fn),
+        );
+    }
+    if picker.entries.is_empty() {
+        list = list.push(t_muted("No entries"));
+    }
+    let listing = scrollable(list).height(Length::Fixed(260.0)).width(Fill);
+
+    let mut body = column![
+        text(title).size(18),
+        row![
+            button(text("Up"))
+                .on_press(Message::PickerUp)
+                .style(style::secondary_button),
+            button(text("Home"))
+                .on_press(Message::PickerHome)
+                .style(style::secondary_button),
+            t_muted(picker.dir.display().to_string()).size(11),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        container(listing)
+            .padding(8)
+            .width(Fill)
+            .style(style::inset),
+    ]
+    .spacing(10);
+
+    if picker.mode == PickerMode::Export {
+        body = body.push(
+            row![
+                t_muted("File name").size(11),
+                text_input("hyprmcsr-kanata.kbd", &picker.filename)
+                    .on_input(Message::PickerFilename)
+                    .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    if let Some(error) = &picker.error {
+        body = body.push(t_danger(error.clone()).size(11));
+    }
+    let mut actions = row![].spacing(8).align_y(Alignment::Center);
+    if picker.mode == PickerMode::Export {
+        actions = actions.push(
+            button(text("Use this path"))
+                .on_press(Message::PickerConfirm)
+                .style(style::primary_button),
+        );
+    }
+    actions = actions.push(
+        button(text("Cancel"))
+            .on_press(Message::PickerCancel)
+            .style(style::secondary_button),
+    );
+    body = body.push(actions);
+
+    container(body)
+        .padding(18)
+        .width(Length::Fixed(620.0))
+        .style(style::card)
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Editor, LegendLayout, Message, Tab};
@@ -2455,6 +2779,31 @@ mod tests {
         assert!(tab.modal().is_none());
         tab.open_editor(None, "a".to_string());
         assert!(tab.modal().is_some());
+    }
+
+    #[test]
+    fn import_without_a_path_shows_an_inline_hint() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::Import, &mut data, &mut shared);
+        assert!(tab.import_error);
+        assert!(
+            tab.import_status
+                .as_deref()
+                .is_some_and(|status| status.contains("Enter or choose the path"))
+        );
+        assert!(shared.error_text().is_empty());
+    }
+
+    #[test]
+    fn file_picker_opens_as_a_modal() {
+        let mut tab = Tab::default();
+        assert!(tab.modal().is_none());
+        tab.open_picker(super::PickerMode::Import);
+        assert!(tab.modal().is_some());
+        tab.picker = None;
+        assert!(tab.modal().is_none());
     }
 
     #[test]

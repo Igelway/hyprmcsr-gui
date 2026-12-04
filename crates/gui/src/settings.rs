@@ -1,5 +1,5 @@
 use iced::widget::{Stack, button, column, container, row, scrollable, space, text, text_editor};
-use iced::{Alignment, Element, Fill, Task};
+use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::client::{CallError, Ignored};
@@ -839,28 +839,40 @@ impl Settings {
             .notices
             .in_window(Origin::Settings)
             .filter(|notice| notice.place == Place::Toast);
-        let base: Element<'_, Message> = match notice::overlay(
+        let toasts = notice::overlay(
             toasts,
             Message::NoticeDismiss,
             Message::NoticeToggle,
             Message::Copy,
-        ) {
-            Some(layer) => Stack::with_children([base, layer])
+        );
+        let modal = if !shared.locked() && self.tab == SettingsTab::Input {
+            self.input_tab
+                .modal()
+                .map(|modal| modal.map(Message::InputTab))
+        } else {
+            None
+        };
+
+        // Keep the base (and therefore the scrollable) at the same tree
+        // position every frame. Replacing the root with/without an overlay
+        // resets Iced's scroll state and jumps the page to the top.
+        let overlay: Element<'_, Message> = match (toasts, modal) {
+            (Some(toasts), Some(modal)) => Stack::with_children([toasts, modal])
                 .width(Fill)
                 .height(Fill)
                 .into(),
-            None => base,
+            (Some(toasts), None) => toasts,
+            (None, Some(modal)) => modal,
+            (None, None) => container(text(""))
+                .width(Length::Fixed(0.0))
+                .height(Length::Fixed(0.0))
+                .into(),
         };
 
-        if !shared.locked() && self.tab == SettingsTab::Input {
-            if let Some(modal) = self.input_tab.modal() {
-                return Stack::with_children([base, modal.map(Message::InputTab)])
-                    .width(Fill)
-                    .height(Fill)
-                    .into();
-            }
-        }
-        base
+        Stack::with_children([base, overlay])
+            .width(Fill)
+            .height(Fill)
+            .into()
     }
 }
 
