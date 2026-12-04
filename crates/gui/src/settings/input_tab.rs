@@ -215,6 +215,7 @@ pub enum Message {
     ExportPath(String),
     Export,
     OpenDocs(String),
+    Copy(String),
     StatusLoaded {
         profile: String,
         result: Box<Result<KanataStatusReport, CallError>>,
@@ -313,6 +314,68 @@ impl Tab {
         self.message = None;
         self.confirm_disable = false;
         self.dirty = true;
+    }
+
+    /// Plain-text snapshot for bug reports. Every field the screen shows as a
+    /// technical/status value is included so users can paste one block.
+    fn diagnostics(&self) -> String {
+        let mut out = String::from("hyprmcsr Kanata diagnostics\n");
+        if let Some(status) = &self.status {
+            out.push_str(&format!("enabled: {}\n", status.enabled));
+            out.push_str(&format!("applied: {}\n", status.applied));
+            out.push_str(&format!("available: {}\n", status.available));
+            out.push_str(&format!("configPath: {}\n", status.config_path));
+            out.push_str(&format!("managed: {}\n", status.managed));
+            out.push_str(&format!(
+                "executable: {}\n",
+                status.executable.as_deref().unwrap_or("not found")
+            ));
+            out.push_str(&format!("executableSource: {}\n", status.executable_source));
+            out.push_str(&format!(
+                "version: {}\n",
+                status.version.as_deref().unwrap_or("unknown")
+            ));
+            out.push_str(&format!(
+                "customExecutable: {}\n",
+                status.custom_executable.as_deref().unwrap_or("")
+            ));
+            out.push_str(&format!(
+                "permissions: inputGroup={} uinputGroup={} uinputDevice={} uinputAccess={}\n",
+                status.permissions.input_group,
+                status.permissions.uinput_group,
+                status.permissions.uinput_device,
+                status.permissions.uinput_access,
+            ));
+            for guidance in &status.permissions.guidance {
+                out.push_str(&format!("permission: {guidance}\n"));
+            }
+            for warning in &status.warnings {
+                out.push_str(&format!("warning: {warning}\n"));
+            }
+        } else {
+            out.push_str("status: not loaded\n");
+        }
+        out.push_str(&format!("toggleKey: {}\n", self.toggle_key));
+        out.push_str("remaps:\n");
+        for row in &self.remaps {
+            out.push_str(&format!("  {} -> {}\n", row.source, row.target));
+        }
+        out.push_str(&format!("rawMode: {}\n", self.raw_mode));
+        if self.raw_mode {
+            out.push_str("rawConfig:\n");
+            out.push_str(&self.raw.text());
+            out.push('\n');
+        }
+        if let Some(check) = &self.check {
+            out.push_str(&format!("checkValid: {}\n", check.valid));
+            out.push_str("checkOutput:\n");
+            out.push_str(&check.output);
+            out.push('\n');
+        }
+        if let Some(message) = &self.message {
+            out.push_str(&format!("message: {message}\n"));
+        }
+        out
     }
 
     fn open_editor(&mut self, index: Option<usize>, source: String, recording: bool) {
@@ -697,6 +760,7 @@ impl Tab {
                 let _ = client::open_url(&url);
                 Task::none()
             }
+            Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
             Message::StatusLoaded { profile, result } => {
                 if profile != shared.profile {
                     return Task::none();
@@ -1132,6 +1196,9 @@ impl Tab {
                 button(text("Re-check"))
                     .on_press(Message::Recheck)
                     .style(style::secondary_button),
+                button(text("Copy diagnostics"))
+                    .on_press(Message::Copy(self.diagnostics()))
+                    .style(style::secondary_button),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -1281,7 +1348,15 @@ impl Tab {
         let setup_card = card(self.setup_view());
 
         let preview = kanata::render(&self.setup());
-        let mut preview_card = column![text("Generated config preview").size(17)].spacing(10);
+        let mut preview_header = row![text("Generated config preview").size(17)];
+        if let Ok(config) = &preview {
+            preview_header = preview_header.push(space::horizontal()).push(
+                button(text("Copy preview"))
+                    .on_press(Message::Copy(config.clone()))
+                    .style(style::secondary_button),
+            );
+        }
+        let mut preview_card = column![preview_header].spacing(10);
         match preview {
             Ok(config) => {
                 preview_card = preview_card.push(
@@ -1306,14 +1381,35 @@ impl Tab {
                     (style::banner_error, check.output.clone())
                 };
             preview_card = preview_card.push(
-                container(text(label).size(11))
-                    .padding(10)
-                    .width(Fill)
-                    .style(style_fn),
+                container(
+                    column![
+                        text(label.clone()).size(11),
+                        row![
+                            button(text("Copy output"))
+                                .on_press(Message::Copy(label))
+                                .style(style::secondary_button)
+                        ]
+                        .spacing(6),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .width(Fill)
+                .style(style_fn),
             );
         }
         if let Some(message) = &self.message {
-            preview_card = preview_card.push(t_danger(message.clone()).size(12));
+            preview_card = preview_card.push(
+                row![
+                    t_danger(message.clone()).size(12),
+                    space::horizontal(),
+                    button(text("Copy error"))
+                        .on_press(Message::Copy(message.clone()))
+                        .style(style::secondary_button),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
         }
         preview_card = preview_card.push(
             row![

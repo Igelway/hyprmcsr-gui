@@ -178,6 +178,7 @@ pub enum Message {
     SetFloatWindow(bool),
     SetStopDaemonOnExit(bool),
     KeyEvent(iced::keyboard::Event),
+    CopyToClipboard(String),
 
     Main(main_screen::Message),
     Settings(settings::Message),
@@ -463,6 +464,7 @@ impl App {
                     &mut self.shared,
                 )
             }
+            Message::CopyToClipboard(text) => iced::clipboard::write(text),
             Message::Main(message) => self.main.update(message, &mut self.shared),
             Message::Settings(message) => self.settings.update(message, &mut self.shared),
         }

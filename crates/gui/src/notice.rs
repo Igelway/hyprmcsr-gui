@@ -186,13 +186,20 @@ impl Notices {
     }
 }
 
-/// Renders one notice as a full-width banner with a dismiss button and an
-/// optional "Details" toggle for the raw technical text.
-pub fn view<'a, M, D, T>(notice: &'a Notice, on_dismiss: D, on_toggle: T) -> Element<'a, M>
+/// Renders one notice as a full-width banner with a dismiss button, an
+/// optional "Details" toggle for the raw technical text and a "Copy" action so
+/// errors can be pasted into a bug report.
+pub fn view<'a, M, D, T, C>(
+    notice: &'a Notice,
+    on_dismiss: D,
+    on_toggle: T,
+    on_copy: C,
+) -> Element<'a, M>
 where
     M: Clone + 'a,
     D: Fn(u64) -> M + 'a,
     T: Fn(u64) -> M + 'a,
+    C: Fn(String) -> M + 'a,
 {
     let mut body = column![
         row![
@@ -225,6 +232,17 @@ where
                 .style(style::tab_button),
         );
     }
+    if notice.detail.is_some() || notice.level == Level::Error {
+        let payload = match &notice.detail {
+            Some(detail) => format!("{}\n{detail}", notice.title),
+            None => notice.title.clone(),
+        };
+        controls = controls.push(
+            button(text("Copy"))
+                .on_press(on_copy(payload))
+                .style(style::secondary_button),
+        );
+    }
     controls = controls.push(
         button(text("Dismiss"))
             .on_press(on_dismiss(notice.id))
@@ -244,21 +262,28 @@ where
 
 /// Builds the corner overlay for a window's toast notices. Returns `None` when
 /// there is nothing to show so callers can skip the [`iced::widget::Stack`].
-pub fn overlay<'a, M, D, T>(
+pub fn overlay<'a, M, D, T, C>(
     notices: impl IntoIterator<Item = &'a Notice>,
     on_dismiss: D,
     on_toggle: T,
+    on_copy: C,
 ) -> Option<Element<'a, M>>
 where
     M: Clone + 'a,
     D: Fn(u64) -> M + Clone + 'a,
     T: Fn(u64) -> M + Clone + 'a,
+    C: Fn(String) -> M + Clone + 'a,
 {
     let mut stack: Column<'a, M> = column![].spacing(8).width(Length::Fixed(360.0));
     let mut any = false;
     for notice in notices {
         any = true;
-        stack = stack.push(view(notice, on_dismiss.clone(), on_toggle.clone()));
+        stack = stack.push(view(
+            notice,
+            on_dismiss.clone(),
+            on_toggle.clone(),
+            on_copy.clone(),
+        ));
     }
     any.then(|| {
         container(stack)

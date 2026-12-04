@@ -268,6 +268,7 @@ pub enum Message {
     },
     NoticeDismiss(u64),
     NoticeToggle(u64),
+    Copy(String),
     ConfirmCancel,
 
     ProfileTab(profile_tab::Message),
@@ -719,6 +720,7 @@ impl Settings {
                 shared.toggle_detail(id);
                 Task::none()
             }
+            Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
             Message::ProfileTab(message) => {
                 self.profile_tab.update(message, &mut self.data, shared)
             }
@@ -819,6 +821,7 @@ impl Settings {
                 notice,
                 Message::NoticeDismiss,
                 Message::NoticeToggle,
+                Message::Copy,
             ));
         }
         let body: Element<'_, Message> = if self.editor_expanded() {
@@ -839,7 +842,12 @@ impl Settings {
             .notices
             .in_window(Origin::Settings)
             .filter(|notice| notice.place == Place::Toast);
-        match notice::overlay(toasts, Message::NoticeDismiss, Message::NoticeToggle) {
+        match notice::overlay(
+            toasts,
+            Message::NoticeDismiss,
+            Message::NoticeToggle,
+            Message::Copy,
+        ) {
             Some(layer) => Stack::with_children([base, layer])
                 .width(Fill)
                 .height(Fill)
