@@ -212,6 +212,12 @@ where
                 .size(12)
                 .width(Fill)
                 .wrapping(Wrapping::WordOrGlyph),
+            icon_button(
+                "×",
+                "Dismiss notice",
+                on_dismiss(notice.id),
+                style::secondary_button,
+            ),
         ]
         .spacing(6)
         .align_y(Alignment::Start),
@@ -231,38 +237,35 @@ where
         }
     }
 
-    let mut controls = row![].spacing(6).align_y(Alignment::Center);
-    if notice.detail.is_some() {
-        let (glyph, label) = if notice.expanded {
-            ("▾", "Hide details")
-        } else {
-            ("▸", "Show details")
-        };
-        controls = controls.push(icon_button(
-            glyph,
-            label,
-            on_toggle(notice.id),
-            style::tab_button,
-        ));
+    let has_controls = notice.detail.is_some() || notice.level == Level::Error;
+    if has_controls {
+        let mut controls = row![].spacing(6).align_y(Alignment::Center);
+        if notice.detail.is_some() {
+            let (glyph, label) = if notice.expanded {
+                ("▾", "Hide details")
+            } else {
+                ("▸", "Show details")
+            };
+            controls = controls.push(icon_button(
+                glyph,
+                label,
+                on_toggle(notice.id),
+                style::tab_button,
+            ));
+        }
+        if notice.detail.is_some() || notice.level == Level::Error {
+            let payload = match &notice.detail {
+                Some(detail) => format!("{}\n{detail}", notice.title),
+                None => notice.title.clone(),
+            };
+            controls = controls.push(
+                button(text("Copy"))
+                    .on_press(on_copy(payload))
+                    .style(style::secondary_button),
+            );
+        }
+        body = body.push(controls);
     }
-    if notice.detail.is_some() || notice.level == Level::Error {
-        let payload = match &notice.detail {
-            Some(detail) => format!("{}\n{detail}", notice.title),
-            None => notice.title.clone(),
-        };
-        controls = controls.push(
-            button(text("Copy"))
-                .on_press(on_copy(payload))
-                .style(style::secondary_button),
-        );
-    }
-    controls = controls.push(icon_button(
-        "×",
-        "Dismiss notice",
-        on_dismiss(notice.id),
-        style::secondary_button,
-    ));
-    body = body.push(controls);
 
     container(body)
         .padding(10)

@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use iced::widget::{Column, Stack, button, column, container, pick_list, row, space, text};
 use iced::{Alignment, Element, Fill, Length, Task};
 
@@ -7,7 +9,13 @@ use crate::docs;
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
 use crate::ui::{card, doc_link, status_dot, t_muted, t_warn};
-use hyprmcsr_core::protocol::{JarsRunReport, Request, SessionStartReport, SessionStopReport};
+use hyprmcsr_core::protocol::{
+    JarsRunReport, MinecraftLaunchReport, Request, SessionStartReport, SessionStopReport,
+};
+
+/// How long the launch action stays hidden while waiting for the Minecraft
+/// window after a launch request (session auto-launch or explicit restart).
+const LAUNCH_GRACE: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Default)]
 pub struct Main;
@@ -18,9 +26,13 @@ pub enum Message {
     SelectProfile(String),
     StartSession,
     StopSession,
+    StartMinecraft,
     SessionDone {
         start: bool,
-        result: Result<(), CallError>,
+        result: Result<Option<String>, CallError>,
+    },
+    MinecraftDone {
+        result: Result<MinecraftLaunchReport, CallError>,
     },
     RunJar(String),
     RunJarDone {
@@ -62,7 +74,7 @@ impl Main {
                     |result| {
                         app::Message::Main(Message::SessionDone {
                             start: true,
-                            result: result.map(|_| ()),
+                            result: result.map(|report| report.autolaunch),
                         })
                     },
                 )
@@ -75,10 +87,66 @@ impl Main {
                     |result| {
                         app::Message::Main(Message::SessionDone {
                             start: false,
-                            result: result.map(|_| ()),
+                            result: result.map(|_| None),
                         })
                     },
                 )
+            }
+            Message::StartMinecraft => {
+                if shared.busy || shared.minecraft_starting.is_some() {
+                    return Task::none();
+                }
+                shared.busy = true;
+                shared.minecraft_starting = Some(Instant::now() + LAUNCH_GRACE);
+                app::rpc_task::<MinecraftLaunchReport, _>(
+                    Some(shared.profile.clone()),
+                    Request::MinecraftLaunch {},
+                    |result| app::Message::Main(Message::MinecraftDone { result }),
+                )
+            }
+            Message::MinecraftDone { result } => {
+                shared.busy = false;
+                let action = "minecraft.launch";
+                match result {
+                    Ok(report) => {
+                        shared.resolve(Origin::Main, action);
+                        shared.minecraft_starting = Some(Instant::now() + LAUNCH_GRACE);
+                        let warnings = report.warnings;
+                        if warnings.is_empty() {
+                            shared.notify(
+                                Level::Success,
+                                Origin::Main,
+                                Place::Toast,
+                                action,
+                                format!("Starting Minecraft ({}).", report.instance_id),
+                                None,
+                            );
+                        } else {
+                            shared.notify(
+                                Level::Warning,
+                                Origin::Main,
+                                Place::Toast,
+                                action,
+                                format!(
+                                    "Starting Minecraft ({}) with warnings: {}",
+                                    report.instance_id,
+                                    warnings.join(" ")
+                                ),
+                                None,
+                            );
+                        }
+                        app::core_tasks(&shared.profile)
+                    }
+                    Err(err) => {
+                        shared.minecraft_starting = None;
+                        shared.fail_main(
+                            Place::Toast,
+                            action,
+                            format!("Could not start Minecraft: {}", err.summary()),
+                            Some(err.details()),
+                        )
+                    }
+                }
             }
             Message::SessionDone { start, result } => {
                 shared.busy = false;
@@ -88,8 +156,13 @@ impl Main {
                     "session.stop"
                 };
                 match result {
-                    Ok(_) => {
+                    Ok(autolaunch) => {
                         shared.resolve(Origin::Main, action);
+                        if start && autolaunch.is_some() {
+                            shared.minecraft_starting = Some(Instant::now() + LAUNCH_GRACE);
+                        } else if !start {
+                            shared.minecraft_starting = None;
+                        }
                         shared.notify(
                             Level::Success,
                             Origin::Main,
@@ -268,6 +341,28 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         stop.style(style::secondary_button)
     };
 
+    let minecraft_running = shared
+        .status
+        .as_ref()
+        .and_then(|status| status.window.exists)
+        .unwrap_or(false);
+    let minecraft_launchable = shared
+        .status
+        .as_ref()
+        .map(|status| status.minecraft_launchable)
+        .unwrap_or(false);
+    let launch_blocked = !running
+        || minecraft_running
+        || !minecraft_launchable
+        || shared.busy
+        || shared.minecraft_starting.is_some();
+    let start_minecraft = if launch_blocked {
+        button(text("Start Minecraft"))
+    } else {
+        button(text("Start Minecraft")).on_press(Message::StartMinecraft)
+    };
+    let start_minecraft = start_minecraft.style(style::secondary_button);
+
     let mut hero_content = column![
         row![
             status_dot(dot_color),
@@ -367,6 +462,10 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     );
 
     let mut stack = column![header, profile_row, hero, quick_card].spacing(14);
+
+    if shared.minecraft_starting.is_none() {
+        stack = stack.push(start_minecraft);
+    }
 
     stack = stack.push(
         t_muted("Modes switch with Hyprland hotkeys; configure everything in Settings.").size(11),

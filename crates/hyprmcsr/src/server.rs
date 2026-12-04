@@ -18,9 +18,10 @@ use hyprmcsr_core::observer::{Engine, ObserverHandle, spawn_observer};
 use hyprmcsr_core::paths::{self, Paths};
 use hyprmcsr_core::protocol::{
     AudioStatusReport, BindsCustomReport, BindsToggleReport, ConfigValue, DaemonStatus,
-    DependencyCheckReport, LeaseReport, ModeApplyReport, ModeGetReport, ModeSetReport,
-    ObserverReport, ProgramsPreviewReport, Request, SessionInfo, SessionStartReport, SessionStatus,
-    SessionStatusReport, SessionStopReport, SubscribedReport, VersionReport, WorldsDeleteReport,
+    DependencyCheckReport, LeaseReport, MinecraftLaunchReport, ModeApplyReport, ModeGetReport,
+    ModeSetReport, ObserverReport, ProgramsPreviewReport, Request, SessionInfo, SessionStartReport,
+    SessionStatus, SessionStatusReport, SessionStopReport, SubscribedReport, VersionReport,
+    WorldsDeleteReport,
 };
 use hyprmcsr_core::state::StateStore;
 use hyprmcsr_core::{
@@ -709,6 +710,15 @@ fn dispatch(
         Request::SessionStatus {} => {
             let report = SessionStatusReport {
                 session: lock(&shared.session).clone(),
+            };
+            Ok(serde_json::to_value(report)?)
+        }
+        Request::MinecraftLaunch {} => {
+            let mut engine = lock(&shared.engine);
+            let launched = session::launch_minecraft_session(&mut engine, session_running)?;
+            let report = MinecraftLaunchReport {
+                instance_id: launched.instance_id,
+                warnings: launched.warnings,
             };
             Ok(serde_json::to_value(report)?)
         }

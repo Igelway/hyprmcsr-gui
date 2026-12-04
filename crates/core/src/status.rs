@@ -9,6 +9,12 @@ use crate::state_machine::wall_lock_from_env;
 
 pub fn collect(engine: &Engine, session: SessionInfo) -> Result<Status> {
     let status = engine.status(SystemTime::now())?;
+    let address = status.snapshot.window_address;
+    let exists = address
+        .as_deref()
+        .filter(|address| !address.is_empty())
+        .map(|address| engine.hypr.window_exists(address).unwrap_or(false))
+        .unwrap_or(false);
     Ok(Status {
         profile: engine.paths.profile.clone(),
         session,
@@ -17,11 +23,12 @@ pub fn collect(engine: &Engine, session: SessionInfo) -> Result<Status> {
         available_modes: modes::available_modes(engine.profile()),
         binds_enabled: status.binds_enabled,
         window: WindowInfo {
-            address: status.snapshot.window_address,
-            exists: None,
+            address,
+            exists: Some(exists),
         },
         minecraft_root: status.snapshot.minecraft_root,
         instance_id: status.snapshot.prism_instance_id,
+        minecraft_launchable: crate::session::minecraft_launch_configured(engine.profile()),
         observer: ObserverInfo {
             observing: status.observing,
             source: status.source_path,
@@ -54,5 +61,69 @@ fn live_state(live: &crate::observer::LiveStatus) -> LiveState {
         modified_ms: live
             .modified_ms
             .map(|value| value.min(u64::MAX as u128) as u64),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Profile;
+    use crate::hyprland::{HyprctlRunner, Hyprland, IpcMode};
+    use crate::paths::{Env, Paths};
+    use std::sync::Mutex;
+
+    struct FakeHypr {
+        clients: std::sync::Arc<Mutex<String>>,
+    }
+
+    impl HyprctlRunner for FakeHypr {
+        fn run(&self, args: &[String]) -> Result<String> {
+            match args.first().map(String::as_str) {
+                Some("clients") => Ok(self.clients.lock().unwrap().clone()),
+                _ => Ok("[]".to_string()),
+            }
+        }
+    }
+
+    fn engine(dir: &std::path::Path) -> (Engine, std::sync::Arc<Mutex<String>>) {
+        let env = Env {
+            config_home: Some(dir.join("cfg")),
+            home: Some(dir.join("home")),
+            runtime_dir: Some(dir.join("run")),
+            cache_home: Some(dir.join("cache")),
+            data_home: Some(dir.join("data")),
+            uid: 1000,
+            profile: Some("default".into()),
+        };
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let paths = Paths::discover(None, env).unwrap();
+        let clients = std::sync::Arc::new(Mutex::new("[]".to_string()));
+        let hypr = Hyprland::with_runner(
+            IpcMode::Legacy,
+            Box::new(FakeHypr {
+                clients: std::sync::Arc::clone(&clients),
+            }),
+        );
+        (Engine::new(paths, Profile::template(), hypr), clients)
+    }
+
+    #[test]
+    fn window_exists_follows_the_stored_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, clients) = engine(dir.path());
+
+        let status = collect(&engine, SessionInfo::default()).unwrap();
+        assert_eq!(status.window.address, None);
+        assert_eq!(status.window.exists, Some(false));
+
+        engine.store.set_window_address("0xabc").unwrap();
+        *clients.lock().unwrap() = r#"[{"address":"0xabc","class":"Minecraft"}]"#.to_string();
+        let status = collect(&engine, SessionInfo::default()).unwrap();
+        assert_eq!(status.window.address.as_deref(), Some("0xabc"));
+        assert_eq!(status.window.exists, Some(true));
+
+        *clients.lock().unwrap() = "[]".to_string();
+        let status = collect(&engine, SessionInfo::default()).unwrap();
+        assert_eq!(status.window.exists, Some(false), "stale window is gone");
     }
 }
