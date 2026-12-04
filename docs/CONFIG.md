@@ -175,7 +175,8 @@ Any mode (or `modeSwitch.default`) may declare a `viewer`. The viewer process is
 started once, when the game window is found at launch. Its window covers its
 output as a normal floating window at the bottom of the stack (leaving fullscreen
 right after mapping), so other windows — Ninjabrain, notes — stay visible on top
-of it. While no mode with a `viewer` is active it draws black; entering such a
+of it; `size`/`position` can also shrink or move it. While no mode with a
+`viewer` is active it draws black; entering such a
 mode makes it draw the captured image, leaving it makes it black again (a
 one-byte state file, `$STATE_DIR/viewer.visible`). The window is never re-mapped
 or moved: Hyprland would focus the monitor of a newly mapped window and warp the
@@ -183,17 +184,20 @@ cursor, which must not happen in the middle of a run. The process is stopped
 when the session is destroyed. Nothing is tied to a mode name: Boat Eye is just
 a mode with `zoom: [32, 2]`.
 
-Because the viewer occupies its monitor for the whole session, `monitor` should
-point at a display you only use for the viewer. Preloading only happens when
+Because the viewer keeps its monitor occupied for the whole session, `monitor`
+should point at a display you only use for the viewer — or `size`/`position`
+should keep the window small enough to leave room. Preloading only happens when
 every `viewer` block in the profile (including `modeSwitch.default`) is
 identical. A mode with different arguments starts its own viewer on the switch,
 as before.
 
 ```jsonc
 "viewer": {
-  "monitor": "DP-2",                   // output name/index, or "secondary" = the monitor the game is not on
+  "monitor": "DP-2",                   // output name/index, "secondary" = not the game's monitor, "primary" = the game's
   "capture": "DP-9",                   // output to capture; default = the game window's monitor
   "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
+  "size": "960x540",                   // optional; "50%x50%" or "50%" of the monitor; default = whole monitor
+  "position": [100, 200],              // optional pixel offset from the monitor's top-left corner, default [0, 0]
   "overlay": "~/mcsr/measuring_overlay.png", // optional; unset = generated ruler, "none" = off
   "fps": 144                           // optional frame cap; default is uncapped, damage-driven
 }
@@ -201,7 +205,19 @@ as before.
 
 `monitor: "secondary"` resolves at start time: the Monitors tab's secondary
 output when it is connected, otherwise the first enabled output that is not the
-capture monitor.
+capture monitor. `monitor: "primary"` resolves the same way to the Monitors
+tab's primary output (where the game usually runs), falling back to the capture
+monitor and then to the first enabled output.
+
+`size` and `position` are optional and only affect the window, not the capture:
+without them the viewer fills its monitor from its top-left corner. A smaller
+window shows a correspondingly smaller crop (`window / zoom`) at the same
+magnification. Both are clamped, so the window always stays on the monitor.
+
+`primary` is what a one-monitor Boat Eye setup uses: the game (the narrow
+tall-res window) and the viewer share the output, the viewer is placed beside
+the game window with `size`/`position`. Because the viewer sits at the bottom of
+the stack, anything that covers the whole monitor — a fullscreen game — hides it.
 
 The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) captures the centre
 of the game window's monitor with `wlr-screencopy` (no portal, no picker) and

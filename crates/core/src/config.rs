@@ -423,7 +423,8 @@ pub struct ModeConfig {
 pub struct ViewerConfig {
     /// Output name (e.g. `DP-2`) or index of the monitor to show the viewer on.
     /// `secondary` picks the monitor the game is not on (the Monitors tab's
-    /// secondary output when it is connected). Without it the viewer opens as a
+    /// secondary output when it is connected), `primary` the Monitors tab's
+    /// primary output (where the game runs). Without it the viewer opens as a
     /// normal window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
@@ -434,6 +435,15 @@ pub struct ViewerConfig {
     /// Horizontal and vertical magnification, default `[1, 1]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<[f64; 2]>,
+    /// Window size on the monitor: `WxH` in pixels (e.g. `"960x540"`),
+    /// `P%xP%` of the monitor (e.g. `"50%x50%"`), or a single percentage for
+    /// both axes. Unset: the whole monitor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    /// Offset of the window's top-left corner from the monitor's top-left
+    /// corner, in pixels. Default `[0, 0]`. Clamped to the monitor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[i32; 2]>,
     /// Overlay drawn over the whole viewer. Unset: the generated measuring
     /// ruler; `none`: no overlay; otherwise a PNG path (`~` is expanded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1203,6 +1213,14 @@ fn validate_viewer(mode: &str, viewer: &ViewerConfig) -> Result<()> {
         return Err(Error::Config(format!(
             "modeSwitch.modes.{mode}.viewer.fps must be positive"
         )));
+    }
+    if let Some(size) = viewer.size.as_deref().map(str::trim) {
+        if !size.is_empty() && crate::viewer::parse_window_size(size).is_none() {
+            return Err(Error::Config(format!(
+                "modeSwitch.modes.{mode}.viewer.size must be \"WxH\" (e.g. \"960x540\"), \
+                 \"P%xP%\" or a percentage, got {size:?}"
+            )));
+        }
     }
     if viewer
         .monitor
