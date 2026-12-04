@@ -2,10 +2,12 @@ use iced::widget::{button, column, row, space, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::{self, Shared};
+use crate::client;
 use crate::data::Binds;
+use crate::docs;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, t_muted};
+use crate::ui::{card, doc_link, t_muted};
 use hyprmcsr_core::config::{ModeConfig, Sensitivity};
 use hyprmcsr_core::protocol::Request;
 
@@ -62,6 +64,7 @@ pub enum Message {
     ToggleKey(String),
     ToggleBindSave,
     ToggleBindRemove,
+    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -309,6 +312,10 @@ impl Tab {
                     },
                 )
             }
+            Message::OpenDocs(url) => {
+                let _ = client::open_url(url);
+                Task::none()
+            }
         }
     }
 
@@ -367,6 +374,7 @@ impl Tab {
                     "Hotkeys are installed as Hyprland binds; switching happens only via them."
                 )
                 .size(12),
+                doc_link("Keybinds & modes guide", Message::OpenDocs(docs::KEYBINDS),),
                 list,
             ]
             .spacing(12),

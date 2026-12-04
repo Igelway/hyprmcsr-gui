@@ -9,11 +9,13 @@ use iced::{Alignment, Element, Fill, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
+use crate::client;
 use crate::data::{self, MonitorData};
+use crate::docs;
 use crate::monitor_editor::{LayoutEditor, MonitorBox};
 use crate::settings::{self, Data, Reload, SettingsTab, json_editor};
 use crate::style;
-use crate::ui::{card, monitor_field, status_dot, t_accent, t_muted, t_warn};
+use crate::ui::{card, doc_link, monitor_field, status_dot, t_accent, t_muted, t_warn};
 use hyprmcsr_core::config::{MonitorLayout, MonitorOutput, Monitors};
 use hyprmcsr_core::protocol::Request;
 
@@ -122,6 +124,7 @@ pub enum Message {
     MonitorJsonAction(text_editor::Action),
     MonitorJsonApply,
     MonitorsSave,
+    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -782,6 +785,10 @@ impl Tab {
             Message::MonitorsSave => {
                 self.save_monitors_task("Monitor configuration saved.", shared)
             }
+            Message::OpenDocs(url) => {
+                let _ = client::open_url(url);
+                Task::none()
+            }
         }
     }
 
@@ -839,6 +846,10 @@ impl Tab {
             )
             .size(12)
             .wrapping(Wrapping::Word),
+            doc_link(
+                "Monitor layout reference",
+                Message::OpenDocs(docs::CONFIG_REFERENCE),
+            ),
         ]
         .spacing(3)
         .width(Fill);
@@ -1024,6 +1035,7 @@ impl Tab {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
+                doc_link("Boat Eye guide", Message::OpenDocs(docs::BOAT_EYE)),
             ]
             .spacing(10);
 

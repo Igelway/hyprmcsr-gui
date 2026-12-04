@@ -4,12 +4,13 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
-use crate::client::CallError;
+use crate::client::{self, CallError};
 use crate::data::{InstanceEntry, Instances};
+use crate::docs;
 use crate::notice::{Level, Origin, Place};
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{badge, card, t_muted, t_ok, t_warn};
+use crate::ui::{badge, card, doc_link, t_muted, t_ok, t_warn};
 use hyprmcsr_core::config::{
     AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
 };
@@ -85,6 +86,7 @@ pub enum Message {
     SaveProfile,
     SaveAndRefresh,
     ReloadConfig,
+    OpenDocs(&'static str),
 }
 
 impl Message {
@@ -414,6 +416,10 @@ impl Tab {
                 Reload::Settings,
             ),
             Message::ReloadConfig => settings::config_task(&shared.profile),
+            Message::OpenDocs(url) => {
+                let _ = client::open_url(url);
+                Task::none()
+            }
         }
     }
 
@@ -626,6 +632,11 @@ impl Tab {
                             .spacing(8),
                         );
                 }
+
+                fields = fields.push(doc_link(
+                    "Launcher setup guide",
+                    Message::OpenDocs(docs::PRISMLAUNCHER),
+                ));
 
                 card(fields)
             }
