@@ -28,9 +28,9 @@ hyprmcsr deps --json
 - `deps --json` prints the same report for scripts and the GUI.
 - **Required:** `hyprctl`.
 - **Optional, depending on the profile:** `prismlauncher` or `flatpak` (Prism
-  backend), `java` (run-jar, `.jar`-based MCSR Launcher), `pactl` (audio
-  splitter), `git` (self-update). The MCSR Launcher backend does not need
-  PrismLauncher.
+  backend), `java` (run-jar, `.jar`/Java-command-based MCSR Launcher), `pactl`
+  (audio splitter), `git` (self-update). The MCSR Launcher backend does not
+  need PrismLauncher and is beta.
 
 > **Historical / needs updating:** the archived guide lists `jq`, `hyprctl`,
 > `curl`, `realpath`, `setsid`, `inotifywait` and `prismlauncher` as required,
@@ -50,16 +50,23 @@ hyprmcsr setup --force
 ```
 
 - Creates `repositories.json` if it does not exist.
-- Creates `<profile>.profile.json` from the built-in profile template and
-  prompts for the basic PrismLauncher settings, state observation, auto-launch
-  and wrapper command.
+- Creates `<profile>.profile.json` from the built-in profile template and asks
+  for the backend first (PrismLauncher or MCSR Launcher). The default is
+  preselected from launcher detection.
+- PrismLauncher prompts: Flatpak, instance, state observation, auto-launch and
+  wrapper command.
+- MCSR Launcher prompts: base folder (contains `launcher/`), launcher
+  `.jar`/start script/full command, instance, state observation, auto-launch
+  and wrapper management. The base folder and launcher are detected from the
+  current directory and common install paths and offered as defaults.
 - The profile name comes from `-h <profile>` or prompts you otherwise.
 - `--base-profile <name>` copies an existing profile as the starting point.
 - `--force` skips the overwrite confirmation.
 
 Configuration lives in `${XDG_CONFIG_HOME:-$HOME/.config}/hyprmcsr`. Use the GUI
 **Profile** tab to create, duplicate, select or delete profiles, or to configure
-the MCSR Launcher backend. See [Configuration](./004-configuration.md).
+the MCSR Launcher backend; its **Detect** action finds the MCSR base folder and
+entry point. See [Configuration](./004-configuration.md).
 
 > **Historical / needs updating:** the archived guide says configuration files
 > are created automatically on the first `hyprmcsr run`. In the Rust build,
@@ -110,6 +117,21 @@ The Rust build writes its own wrapper command,
 `hyprmcsr -h <profile> instance-wrapper [inner]`, into the PrismLauncher or
 MCSR Launcher instance configuration. If the launcher is running, the wrapper
 update is skipped with a warning; close it and retry, or use `--close-prism`.
+
+For MCSR Launcher the wrapper stays in `instance.json` permanently (the same
+model as PrismLauncher). The previous values are saved in
+`<instance>/.hyprmcsr-wrapper.json`; to put them back, stop the launcher and
+run:
+
+```bash
+hyprmcsr -h <profile> wrapper restore
+```
+
+MCSR wrapper management also sets `options.useLauncherWorkarounds=false`, which
+makes that instance use its own pre/post-launch, GPU, MangoHud, Zink and
+environment workarounds instead of `launcher/options.json`. hyprmcsr warns when
+global workarounds would be shadowed; copy them into the instance if needed.
+The MCSR Launcher backend is beta (audited against 0.9.0-beta).
 
 While a session is running, profile switching and profile editing are locked in
 both the GUI and the daemon. Stop the session to edit.
@@ -189,9 +211,41 @@ hyprmcsr run-jar <jar-name> [args...]
   it when a newer version is available.
 - Supports unique prefix matching: `hyprmcsr run-jar ninja` matches
   `Ninjabrain-Bot` when it is the only match. An ambiguous prefix is an error.
+- `--float` floats the helper window once it maps, without tiling it next to
+  Minecraft. It is best effort and Hyprland-only: a missing window or absent
+  IPC leaves the window as it is.
 - Example: `hyprmcsr run-jar modcheck`.
+- Example: `hyprmcsr run-jar --float Ninjabrain-Bot`.
 
 The GUI **Programs** tab lists run-jar programs and toggles them in `onStart`.
+The per-program **Float** switch writes `--float` into the generated `onStart`
+command.
+
+### Helper windows during a session
+
+Overlay-style helpers (Ninjabrain Bot, NinjaLink) work best when they are
+started by `onStart` and stopped by `onDestroy`, so nothing spawns in the middle
+of a run:
+
+```json
+{
+  "onStart": [
+    "$HYPRMCSR run-jar --float Ninjabrain-Bot",
+    "$HYPRMCSR run-jar --float NinjaLink"
+  ],
+  "onDestroy": [
+    "pkill -f 'Ninjabrain-Bot'",
+    "pkill -f 'NinjaLink'"
+  ]
+}
+```
+
+`--float` only changes the floating state. Picking a specific monitor through a
+per-spawn Hyprland exec rule is intentionally not done: on Hyprland 0.57 an
+`exec` rule with `monitor = ...` and `no_initial_focus = true` moves monitor
+focus and warps the cursor (upstream issue #9365). Start helpers before the run
+instead. The `hyprmcsr-viewer` overlay is separate and already floats on its own
+monitor without stealing focus.
 
 ## Set up audio splitting
 
@@ -213,20 +267,29 @@ The daemon exposes the same operation as `audio.status`/`audio.enable`/
 
 ## Update hyprmcsr
 
-Update the way you installed it:
+Check for a newer release, then update the way you installed it:
 
-- **Packaged install:** install the newer `.deb` or AppImage.
-- **Source checkout:** fetch the new tag and rebuild with `cargo build
-  --release`.
+```bash
+hyprmcsr update --check
+hyprmcsr update
+```
 
-`hyprmcsr update` is a packaging hook for a git checkout: it fetches tags and
-checks out the newest tag. Its tarball fallback requires
-`HYPRMCSR_UPDATE_REPO=owner/repo`; otherwise it refuses to run.
+`hyprmcsr update` detects a git checkout, AppImage, `.deb`, package-manager
+install or unknown layout. It updates a clean checkout, atomically replaces a
+verified AppImage, and only prepares a verified `.deb` unless you also pass
+`--install` (explicit `pkexec`). Package-manager installs are only instructed,
+never overwritten. Every download needs a matching SHA-256 in the release's
+`SHA256SUMS`, and apply refuses while a daemon is running.
+
+Use `--prerelease` to opt into prereleases, `--pin <version>` or
+`--skip <version>` to control which release is selected, and `--refresh` to
+bypass the ten-minute check cache. See
+[Updating hyprmcsr](./017-updates.md) for the JSON output, rollback and the
+release trust contract.
 
 > **Historical / needs updating:** the archived guide says the update helper
 > requires `curl`, `tar` and `jq` and always falls back to a release tarball.
-> The Rust command uses native HTTP code, and the tarball path is opt-in via
-> `HYPRMCSR_UPDATE_REPO`.
+> The Rust command uses native HTTP code and verified downloads.
 
 ## More
 

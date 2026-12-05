@@ -10,6 +10,7 @@ use crate::paths::Env;
 use crate::state::StateStore;
 use crate::state_machine::{binds_allowed_reason, read_live, wall_lock_from_env};
 use crate::viewer;
+use crate::virtual_output;
 
 /// GL max texture size. Minecraft renders into a framebuffer of the window
 /// size in physical pixels, so a mode that needs more than this crashes.
@@ -133,6 +134,67 @@ fn switch_impl(
     validate_size(size)?;
 
     let client = hypr.window(&window_address)?.ok_or(Error::WindowNotFound)?;
+    let origin_monitor = client.monitor.clone();
+
+    // A virtual viewer puts the game on a headless output the size of the mode.
+    // Move first, then measure: the resize and its scale must use the monitor
+    // the window ends up on, not the one it came from.
+    let previous_virtual = !previous.is_empty()
+        && viewer::resolved(profile, &previous).is_some_and(|c| c.source.is_virtual());
+    let target_virtual = size != "fullscreen"
+        && viewer::resolved(profile, &next).is_some_and(|c| c.source.is_virtual());
+    let virtual_size = if target_virtual {
+        let (w, h) = parse_dimensions(size)?;
+        Some((w, h))
+    } else {
+        None
+    };
+
+    let mut virtual_capture = None;
+    if let Some((w, h)) = virtual_size {
+        let viewer_monitor = viewer::resolved(profile, &next)
+            .and_then(|config| config.monitor.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && *name != "primary" && *name != "secondary")
+            .map(str::to_string);
+        let origin_name = origin_monitor
+            .as_deref()
+            .and_then(|id| hypr.monitor_by_id_or_name(id).ok().flatten())
+            .map(|monitor| monitor.name);
+        let explicit = viewer::resolved(profile, &next).and_then(|config| config.virtual_refresh);
+        let refresh = virtual_output::refresh_for(
+            hypr,
+            viewer_monitor.as_deref(),
+            origin_name.as_deref(),
+            explicit,
+        );
+        let output = virtual_output::ensure(hypr, store, w, h, refresh)?;
+        // Remember the physical monitor on the switch *into* the virtual mode:
+        // once the window is there, its monitor is the headless output.
+        if let Some(id) = origin_monitor.as_deref() {
+            let previous_monitor = store.read(crate::state::LAST_MONITOR)?;
+            if previous_monitor.as_deref() != Some(id) {
+                store.set_last_monitor(id)?;
+            }
+        }
+        hypr.move_window_to_monitor(&window_address, &output)?;
+        info!(output = %output, "game window moved to the virtual output");
+        virtual_capture = Some(output);
+    } else if previous_virtual {
+        // Leave the headless output through a real monitor move (coordinates
+        // alone would keep the window on the output's workspace).
+        match virtual_output::last_monitor_name(hypr, store) {
+            Ok(Some(target)) => {
+                if let Err(err) = hypr.move_window_to_monitor(&window_address, &target) {
+                    warn!(%err, "could not move the game window off the virtual output");
+                }
+            }
+            Ok(None) => warn!("no physical monitor recorded to leave the virtual output"),
+            Err(err) => warn!(%err, "could not resolve the physical monitor"),
+        }
+    }
+
+    let client = hypr.window(&window_address)?.ok_or(Error::WindowNotFound)?;
     let monitor_id = client.monitor.as_deref().ok_or_else(|| {
         Error::Mode("cannot determine the monitor of the Minecraft window".to_string())
     })?;
@@ -152,17 +214,18 @@ fn switch_impl(
             y: monitor.y.round() as i32,
         };
         (w.round() as u32, h.round() as u32)
+    } else if let Some((w, h)) = virtual_size {
+        // The virtual output is exactly the mode size at scale 1, so the
+        // logical size is the game pixel size; anchor it at the output's
+        // corner to stay 1:1 even if a bar reserves space on it.
+        placement = WindowPlacement::Corner {
+            x: monitor.x.round() as i32,
+            y: monitor.y.round() as i32,
+        };
+        (w, h)
     } else {
-        let (w, h) = size
-            .split_once('x')
-            .ok_or_else(|| Error::Mode(format!("invalid size {size:?}")))?;
-        let width = w
-            .parse::<u32>()
-            .map_err(|_| Error::Mode(format!("invalid width in {size:?}")))?;
-        let height = h
-            .parse::<u32>()
-            .map_err(|_| Error::Mode(format!("invalid height in {size:?}")))?;
-        scaled_logical_size(size, width, height, &monitor.name, monitor.scale)?
+        let (w, h) = parse_dimensions(size)?;
+        scaled_logical_size(size, w, h, &monitor.name, monitor.scale)?
     };
 
     let sensitivity = target
@@ -197,16 +260,29 @@ fn switch_impl(
     store.set_current_mode(&next)?;
 
     hypr.focus_window(&window_address)?;
-    hypr.resize_and_place(&window_address, width, height, placement)?;
+    if let Err(err) = hypr.resize_and_place(&window_address, width, height, placement) {
+        // The window is already on the virtual output; do not leave it there
+        // where the user cannot see it.
+        if virtual_capture.is_some() {
+            if let Ok(Some(target)) = virtual_output::last_monitor_name(hypr, store) {
+                let _ = hypr.move_window_to_monitor(&window_address, &target);
+            }
+        }
+        return Err(err);
+    }
     if let Some(value) = &sensitivity {
         hypr.set_sensitivity(value)?;
     }
     hypr.focus_window(&window_address)?;
 
-    if let Some(monitor_id) = client.monitor.as_deref() {
-        let previous_monitor = store.read(crate::state::LAST_MONITOR)?;
-        if previous_monitor.as_deref() != Some(monitor_id) {
-            store.set_last_monitor(monitor_id)?;
+    // On the virtual output the window's monitor is the headless output; the
+    // last physical monitor was recorded when the mode was entered.
+    if !target_virtual {
+        if let Some(monitor_id) = client.monitor.as_deref() {
+            let previous_monitor = store.read(crate::state::LAST_MONITOR)?;
+            if previous_monitor.as_deref() != Some(monitor_id) {
+                store.set_last_monitor(monitor_id)?;
+            }
         }
     }
 
@@ -215,15 +291,19 @@ fn switch_impl(
     let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
     log_failures("onEnter", &results);
     if let Some(config) = viewer::resolved(profile, &next) {
-        // The capture source is the monitor the game window is centred on;
-        // `viewer.capture` overrides it.
-        let capture_monitor = match client.monitor.as_deref() {
-            Some(monitor_id) => hypr
-                .monitor_by_id_or_name(monitor_id)
-                .ok()
-                .flatten()
-                .map(|m| m.name),
-            None => None,
+        // The capture source is the virtual output for `source: "virtual"`,
+        // otherwise the monitor the game window is centred on;
+        // `viewer.capture` still overrides both.
+        let capture_monitor = match &virtual_capture {
+            Some(output) => Some(output.clone()),
+            None => match client.monitor.as_deref() {
+                Some(monitor_id) => hypr
+                    .monitor_by_id_or_name(monitor_id)
+                    .ok()
+                    .flatten()
+                    .map(|m| m.name),
+                None => None,
+            },
         };
         let config = viewer::resolve_config(config, profile, hypr, capture_monitor.as_deref());
         let wanted = viewer::launch_args(
@@ -252,7 +332,10 @@ fn switch_impl(
             }
             // Hyprland focuses a new toplevel when it maps, so a freshly started
             // viewer takes the keyboard from the game until we hand it back.
-            refocus_after_viewer(window_address.clone(), config.clone());
+            // Only a viewer that actually started can steal focus.
+            if viewer::running(store) {
+                refocus_after_viewer(window_address.clone(), config.clone());
+            }
         }
     }
 
@@ -273,6 +356,21 @@ fn switch_impl(
         next,
         blocked: None,
     })
+}
+
+/// Parses a `WxH` mode size into its two pixel dimensions.
+fn parse_dimensions(size: &str) -> Result<(u32, u32)> {
+    let (width, height) = size
+        .split_once('x')
+        .ok_or_else(|| Error::Mode(format!("invalid size {size:?}")))?;
+    Ok((
+        width
+            .parse::<u32>()
+            .map_err(|_| Error::Mode(format!("invalid width in {size:?}")))?,
+        height
+            .parse::<u32>()
+            .map_err(|_| Error::Mode(format!("invalid height in {size:?}")))?,
+    ))
 }
 
 /// Converts a configured game pixel size into the logical window size

@@ -6,7 +6,7 @@ use crate::app::{self, Shared};
 use crate::client;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, t_muted, tip};
+use crate::ui::{card, delete_button, edit_button, t_muted, tip};
 use hyprmcsr_core::protocol::Request;
 
 #[derive(Debug, Clone, Default)]
@@ -202,17 +202,13 @@ impl Tab {
                             .style(style::secondary_button),
                         "Open this repository on GitHub.",
                     ),
-                    tip(
-                        button(text("Edit"))
-                            .on_press(Message::RepoEdit(name.clone()))
-                            .style(style::secondary_button),
+                    edit_button(
                         "Load this repository into the form for editing.",
+                        Message::RepoEdit(name.clone()),
                     ),
-                    tip(
-                        button(text("Delete"))
-                            .on_press(Message::RequestDeleteRepo(name.clone()))
-                            .style(style::danger_button),
+                    delete_button(
                         "Remove this repository after confirmation.",
+                        Message::RequestDeleteRepo(name.clone()),
                     ),
                 ]
                 .spacing(8)

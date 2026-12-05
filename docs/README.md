@@ -2,6 +2,19 @@
 
 User-facing documentation for hyprmcsr.
 
+## Domain layer (read first for run semantics)
+
+- [GLOSSARY.md](GLOSSARY.md) — run/tool/window terms (RSG, wall, boat-eye, tall,
+  E-counter, pie/legend, Hermes, Ninjabrain, …).
+- [DOMAIN.md](DOMAIN.md) — run phases, split vocabulary, state-machine mapping,
+  SRC RSG vs MCSR Ranked.
+- [TOOLS.md](TOOLS.md) — tool landscape + the exact Toolscreen tall-mode
+  mechanics and the Linux/#64 mapping.
+- [COMPLIANCE.md](COMPLIANCE.md) — Rules v8 → hyprmcsr/viewer consequences and
+  open questions.
+
+## Engineering / parity
+
 - [manual/README.md](manual/README.md) — ported user guide (Hyprland setup,
   installation, CLI, usage, configuration), adapted from the archived
   Relacibo/hyprmcsr docs.

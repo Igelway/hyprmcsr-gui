@@ -41,6 +41,9 @@ pub enum Message {
     NoticeDismiss(u64),
     NoticeToggle(u64),
     Copy(String),
+    CheckUpdates,
+    UpdateChecked(Result<hyprmcsr_core::update::CheckReport, String>),
+    DismissUpdate,
 }
 
 impl Main {
@@ -238,6 +241,70 @@ impl Main {
                 Task::none()
             }
             Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
+            Message::CheckUpdates => {
+                if shared.update_checking {
+                    return Task::none();
+                }
+                shared.update_checking = true;
+                shared.update_dismissed = false;
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let mut options = hyprmcsr_core::update::CheckOptions::from_env();
+                            options.refresh = true;
+                            hyprmcsr_core::update::check(&options).map_err(|err| err.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|err| Err(format!("update check worker failed: {err}")))
+                    },
+                    |result| app::Message::Main(Message::UpdateChecked(result)),
+                )
+            }
+            Message::UpdateChecked(result) => {
+                shared.update_checking = false;
+                match result {
+                    Ok(report) => {
+                        let available = report.available;
+                        let latest = report.latest.clone();
+                        shared.update_report = Some(report);
+                        if available {
+                            shared.notify(
+                                Level::Info,
+                                Origin::Main,
+                                Place::Toast,
+                                "update.check",
+                                format!("hyprmcsr {latest} is available."),
+                                None,
+                            );
+                        } else {
+                            shared.notify(
+                                Level::Success,
+                                Origin::Main,
+                                Place::Toast,
+                                "update.check",
+                                format!("hyprmcsr is up to date ({latest})."),
+                                None,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        shared.update_report = None;
+                        shared.notify(
+                            Level::Warning,
+                            Origin::Main,
+                            Place::Toast,
+                            "update.check",
+                            "Could not check for updates.",
+                            Some(error),
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::DismissUpdate => {
+                shared.update_dismissed = true;
+                Task::none()
+            }
         }
     }
 }
@@ -255,9 +322,15 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     ]
     .spacing(2);
 
+    let check_updates = if shared.update_checking {
+        button(text("Checking…"))
+    } else {
+        button(text("Check for updates")).on_press(Message::CheckUpdates)
+    };
     let header = row![
         brand,
         space::horizontal(),
+        check_updates.style(style::secondary_button),
         button(text("Settings"))
             .on_press(Message::OpenSettings)
             .style(style::secondary_button),
@@ -462,11 +535,40 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         .spacing(10),
     );
 
-    let mut stack = column![header, profile_row, hero, quick_card].spacing(14);
+    let mut stack = column![header, profile_row].spacing(14);
 
-    if shared.minecraft_starting.is_none() {
-        stack = stack.push(start_minecraft);
+    if !shared.update_dismissed {
+        if let Some(report) = &shared.update_report {
+            if report.available {
+                stack = stack.push(
+                    container(
+                        column![
+                            row![
+                                text("Update available").size(16),
+                                space::horizontal(),
+                                button(text("×"))
+                                    .on_press(Message::DismissUpdate)
+                                    .style(style::secondary_button),
+                            ]
+                            .align_y(Alignment::Center),
+                            text(format!(
+                                "hyprmcsr {} is available (current {}).",
+                                report.latest, report.current
+                            ))
+                            .size(13),
+                            t_muted(report.recommendation.clone()).size(12),
+                        ]
+                        .spacing(6),
+                    )
+                    .padding(12)
+                    .width(Fill)
+                    .style(style::banner_notice),
+                );
+            }
+        }
     }
+
+    stack = stack.push(hero).push(quick_card).push(start_minecraft);
 
     stack = stack.push(
         t_muted("Modes switch with Hyprland hotkeys; configure everything in Settings.").size(11),

@@ -84,6 +84,21 @@ pub fn inset(_theme: &Theme) -> container::Style {
     }
 }
 
+/// The profile that is currently running: a full-row highlight instead of a
+/// small inline "Current" label, so the selected row reads at a glance.
+pub fn profile_row_active(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(panel_alt())),
+        border: Border {
+            color: accent(),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: Some(text_color()),
+        ..container::Style::default()
+    }
+}
+
 pub fn banner_error(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgb8(0x3a, 0x1d, 0x1d))),

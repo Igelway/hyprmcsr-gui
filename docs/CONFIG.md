@@ -263,8 +263,9 @@ resize:
   texture size. Such a framebuffer cannot be created and crashes Minecraft.
 
 Modes that need an exact pixel size (Boat Eye) therefore need a monitor with
-scale 1.0, or the monitor scale set to 1 for the session. `fullscreen` is
-unaffected: it fills the monitor and scales with it.
+scale 1.0, the monitor scale set to 1 for the session, or
+`viewer.source: "virtual"` (below), which moves the game to a scale-1 headless
+output. `fullscreen` is unaffected: it fills the monitor and scales with it.
 
 ### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
 
@@ -291,7 +292,9 @@ as before.
 ```jsonc
 "viewer": {
   "monitor": "DP-2",                   // output name/index, "secondary" = not the game's monitor, "primary" = the game's
-  "capture": "DP-9",                   // output to capture; default = the game window's monitor
+  "capture": "DP-9",                   // output to capture; default = the game window's monitor ("virtual": ignored)
+  "source": "monitor",                 // "monitor" (default) or "virtual", see below
+  "virtualRefresh": 144,               // optional refresh rate of the virtual output; default = the viewer monitor's
   "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
   "crop": [60, 540],                   // captured pixels (visible area); overrides zoom
   "size": "960x540",                   // optional; "50%x50%" or "50%" of the monitor; default = whole monitor
@@ -333,6 +336,31 @@ Because the viewer does not touch the obs-vkcapture socket, OBS can record via
 vkcapture at the same time. Startup failures are logged to `$STATE_DIR/viewer.log`
 and never fail the mode switch.
 
+#### Virtual output (`source: "virtual"`)
+
+A Boat Eye window is 384x16384, but a monitor only ever shows a 1080-row band of
+it. A monitor capture therefore cannot see the F3 HUD above or below that band
+(e.g. the E counter at the top or the profiler pie at the bottom), and capturing
+the window itself stops at the monitor height. `source: "virtual"` avoids both:
+the core creates a headless output exactly the size of the mode (`size` must be
+real pixels, not `fullscreen`), moves the game window onto it and captures that
+output instead of a monitor. The capture then contains the whole window, and
+`wlr-screencopy` reads any region of it at full rate.
+
+- One output is reused for all virtual modes; a mode with a different size
+  reconfigures it. It is placed to the right of every enabled output, with a gap
+  so the pointer cannot walk onto it. Scale is always 1, so a mode size is
+  reached exactly, including on scaled monitors (Boat Eye no longer needs a
+  scale-1.0 monitor).
+- The game window is moved to the output when the mode is entered and back to
+  the last physical monitor when it is left. The output is removed when the
+  session ends and stale ones are cleaned up when the daemon starts.
+- `capture` is ignored (the virtual output is the source); `virtualRefresh`
+  overrides the refresh rate, which otherwise comes from the viewer's monitor.
+- A top bar on the new output (waybar) is drawn above the game window's top
+  edge, where the E counter sits. Configure bars with `layer: bottom` or exclude
+  the headless output.
+
 The generated ruler assumes the Boat Eye crop: its band is 3/10 of the window
 width and its 18 blocks are labelled `9..1 | 1..9`, which is exactly 18 of the
 60 captured pixels. With a different `crop`/`zoom` the block labels no longer
@@ -354,29 +382,52 @@ match pixels; use a PNG overlay for such setups.
 
 ### MCSR Launcher backend (`launcher`, `mcsrLauncher`)
 
+> **Beta:** MCSR Launcher is supported as a beta backend, audited against
+> **0.9.0-beta**. The launcher's on-disk schema and launch flags can change
+> between releases; re-check the fields after updating MCSR Launcher.
+
 `minecraft.launcher` selects the backend. It defaults to `"prism"`, so profiles
 without the key are unchanged. An unknown value falls back to PrismLauncher and
 produces a validation warning.
 
 When `launcher` is `"mcsr"`, `baseDir` and `launcher` are required and
-`instanceId` is required when `autoLaunch` is `true`. `baseDir` is the folder
-that contains `launcher/`; because the MCSR Launcher resolves its base directory
-from the process working directory, sessions are started with `baseDir` as cwd.
+`instanceId` is required when `autoLaunch` or `manageWrapper` is `true`.
+`baseDir` is the folder that contains `launcher/`; because the MCSR Launcher
+resolves its base directory from the process working directory, sessions are
+started with `baseDir` as cwd.
 
+- `hyprmcsr setup` asks for the backend and offers detection defaults. The
+  detector checks the current directory, its parent and common install folders
+  (`~/MCSRLauncher`, `~/Programme/MCSRLauncher`, `~/Programs/MCSRLauncher`,
+  `~/Applications/MCSRLauncher`, `~/.local/share/MCSRLauncher`, `~/mcsr`). It
+  only reports a candidate; the value is still confirmed. The GUI Profile tab
+  has the same **Detect** action.
 - Instances are read from `<baseDir>/launcher/instances/<id>/instance.json`
   (`id`/`displayName`); broken JSON is skipped.
-- `launcher` is either a `.jar` path (run as `java -jar …`) or a command such
-  as `java -jar MCSRLauncher.jar`; `--launch <instanceId>` is appended.
+- `launcher` is a `.jar` path (run as `java -jar …`), a start script such as
+  `start-mcsrlauncher.sh`, or a full command such as
+  `java -Dprism.order=sw --module-path /usr/lib/jvm/openjfx -jar …`;
+  `--launch <instanceId>` is appended. A start script must forward its
+  arguments (`"$@"`), otherwise it ignores `--launch`; hyprmcsr detects a
+  script only as the preferred entry point when it forwards arguments.
 - `manageWrapper` writes the same `hyprmcsr … instance-wrapper` string used for
   Prism into the instance's `options.wrapperCommand` and sets
   `options.useLauncherWorkarounds=false` (MCSR would otherwise read the global
-  launcher option). Note that this single switch also makes the instance use
-  its own pre/post-launch, GPU and environment workarounds instead of the
-  global ones. Unknown fields are preserved, writes are atomic and idempotent,
-  and the previous values are kept in
-  `<instance>/.hyprmcsr-wrapper.json` for `restore_wrapper`.
-- The wrapper will not be rewritten while a matching launcher process is
-  running; the session reports a warning instead.
+  launcher option). **This is not wrapper-only:** MCSR Launcher then uses the
+  instance's own `preLaunchCommand`, `postExitCommand`, `customGLFWPath`,
+  `useSystemGLFW`, Feral GameMode, MangoHud, discrete GPU, Zink,
+  `disableGlThreadedOpt` and environment variables instead of
+  `launcher/options.json`. hyprmcsr reports a warning when global workarounds
+  would be shadowed. Unknown fields are preserved, writes are atomic and
+  idempotent.
+- The wrapper stays in `instance.json` permanently, like the PrismLauncher
+  wrapper. The previous values are kept in
+  `<instance>/.hyprmcsr-wrapper.json`; `hyprmcsr wrapper restore` writes them
+  back. Restore is refused while the launcher is running.
+- Running detection reads the launcher's authoritative markers
+  `launcher/_app.lock` (a POSIX record lock) and `launcher/_app.port`; `pgrep`
+  is only a fallback. The wrapper is not rewritten while the launcher is
+  actually running; the session reports a warning instead.
 - The wrapper receives the MCSR environment (`INST_ID`, `INST_MC_DIR`), so the
   observer follows the launched instance. Without the wrapper, the selected
   instance's Minecraft root is written to state before launch.

@@ -527,6 +527,31 @@ pub struct ModeConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Where the viewer takes its pixels from.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewerSource {
+    /// Capture the monitor the game window is on (the visible band of a tall
+    /// window).
+    #[default]
+    Monitor,
+    /// Move the game onto a headless output exactly the size of the mode and
+    /// capture that. The capture then contains the whole window, including the
+    /// F3 HUD thousands of pixels outside the monitor's visible band.
+    Virtual,
+}
+
+impl ViewerSource {
+    /// Whether this is the default, used to keep it out of serialized profiles.
+    pub fn is_monitor(&self) -> bool {
+        *self == ViewerSource::Monitor
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        *self == ViewerSource::Virtual
+    }
+}
+
 /// A low-latency view of the game (monitor capture via wlr-screencopy),
 /// started when a mode is entered and stopped when it is left. It centres a
 /// crop of the capture monitor, magnifies it with nearest-neighbour scaling
@@ -534,6 +559,15 @@ pub struct ModeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewerConfig {
+    /// Where to capture from. `monitor` (default) captures the monitor the game
+    /// window is on; `virtual` puts the game on a headless output exactly the
+    /// size of the mode and captures that, so the whole window is available.
+    #[serde(default, skip_serializing_if = "ViewerSource::is_monitor")]
+    pub source: ViewerSource,
+    /// Refresh rate of the virtual output, e.g. `144`. Default: the refresh
+    /// rate of the monitor the viewer is shown on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_refresh: Option<f64>,
     /// Output name (e.g. `DP-2`) or index of the monitor to show the viewer on.
     /// `secondary` picks the monitor the game is not on (the Monitors tab's
     /// secondary output when it is connected), `primary` the Monitors tab's
@@ -1195,9 +1229,10 @@ fn validate_mcsr_launcher(launcher: Option<&McsrLauncher>) -> Result<()> {
             "minecraft.mcsrLauncher.launcher is required when using the MCSR Launcher".to_string(),
         ));
     }
-    if launcher.auto_launch() && launcher.instance_id().is_none() {
+    if (launcher.auto_launch() || launcher.manage_wrapper()) && launcher.instance_id().is_none() {
         return Err(Error::Config(
-            "minecraft.mcsrLauncher.instanceId is required when autoLaunch is enabled".to_string(),
+            "minecraft.mcsrLauncher.instanceId is required when autoLaunch or manageWrapper is enabled"
+                .to_string(),
         ));
     }
     Ok(())
@@ -1489,6 +1524,50 @@ mod tests {
     }
 
     #[test]
+    fn virtual_viewer_source_roundtrips_and_defaults_to_monitor() {
+        let raw = r#"{
+          "modeSwitch": {
+            "default": {
+              "viewer": {
+                "monitor": "DP-2",
+                "source": "virtual",
+                "virtualRefresh": 144,
+                "zoom": [2, 2]
+              }
+            }
+          }
+        }"#;
+        let value = roundtrip(raw);
+        let viewer = &value["modeSwitch"]["default"]["viewer"];
+        assert_eq!(viewer["source"], "virtual");
+        assert_eq!(viewer["virtualRefresh"].as_f64(), Some(144.0));
+
+        let parsed: Profile = serde_json::from_str(raw).unwrap();
+        let config = parsed.mode_switch.default.viewer.clone().unwrap();
+        assert!(config.source.is_virtual());
+        assert_eq!(config.virtual_refresh, Some(144.0));
+
+        // The default source is not written, so old profiles stay unchanged.
+        let value = roundtrip(r#"{"modeSwitch": {"default": {"viewer": {"zoom": [2, 2]}}}}"#);
+        assert!(
+            value["modeSwitch"]["default"]["viewer"]
+                .get("source")
+                .is_none()
+        );
+        let parsed: Profile =
+            serde_json::from_str(r#"{"modeSwitch": {"default": {"viewer": {}}}}"#).unwrap();
+        assert!(
+            parsed
+                .mode_switch
+                .default
+                .viewer
+                .unwrap()
+                .source
+                .is_monitor()
+        );
+    }
+
+    #[test]
     fn deprecated_fields_roundtrip() {
         let raw = r#"{
           "minecraft": {
@@ -1689,6 +1768,10 @@ mod tests {
 
         let missing_instance = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","autoLaunch":true}}}"#;
         let profile: Profile = serde_json::from_str(missing_instance).unwrap();
+        assert!(validate_profile(&profile).is_err());
+
+        let missing_wrapper_instance = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","manageWrapper":true}}}"#;
+        let profile: Profile = serde_json::from_str(missing_wrapper_instance).unwrap();
         assert!(validate_profile(&profile).is_err());
 
         let valid = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","autoLaunch":true,"instanceId":"rsg"}}}"#;

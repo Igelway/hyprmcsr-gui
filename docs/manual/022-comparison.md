@@ -17,8 +17,8 @@ hyprmcsr is not a reset macro. It automates the Hyprland session: launcher,
 window modes, binds, audio, helper tools and state observation. Jingle and
 Resetti focus on resetting and instance handling; Waywall is a compositor.
 
-MCSR Launcher is a supported backend and does not need PrismLauncher or Flatpak.
-The Rust build ships a native Iced GUI next to the CLI.
+MCSR Launcher is a supported beta backend and does not need PrismLauncher or
+Flatpak. The Rust build ships a native Iced GUI next to the CLI.
 
 Links: [Jingle](https://github.com/DuncanRuns/Jingle) ·
 [Resetti](https://github.com/tesselslate/resetti) ·

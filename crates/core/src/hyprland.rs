@@ -279,6 +279,14 @@ impl Hyprland {
         self.run_mode_call(|ipc| Ok(no_focus_rule_call(ipc, name, class)))
     }
 
+    /// Enables or disables a named `float` window rule for a class at runtime.
+    /// Hyprland 0.57+ applies it before the next window maps, so GUI windows do
+    /// not flash into the tiling layout first. Older IPC has no safe runtime
+    /// removal, so it keeps the existing post-map `set_floating` fallback.
+    pub fn set_float_rule(&self, name: &str, class: &str, enabled: bool) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(float_rule_call(ipc, name, class, enabled)))
+    }
+
     /// Leaves fullscreen/maximized state (both internal and client).
     pub fn unset_fullscreen(&self, address: &str) -> Result<()> {
         self.run_mode_call(|ipc| Ok(unset_fullscreen_call(ipc, address)))
@@ -302,6 +310,40 @@ impl Hyprland {
         scale: f64,
     ) -> Result<()> {
         self.run_mode_call(|ipc| Ok(monitor_call(ipc, output, mode, position, scale)))
+    }
+
+    /// Creates a headless output and returns the name Hyprland assigned. The
+    /// compositor adds it asynchronously, so this waits for it to appear.
+    pub fn create_headless_output(&self) -> Result<String> {
+        let before: Vec<String> = self.monitors()?.into_iter().map(|m| m.name).collect();
+        self.runner
+            .run(&["output".into(), "create".into(), "headless".into()])?;
+        for _ in 0..30 {
+            if let Some(monitor) = self
+                .monitors()?
+                .into_iter()
+                .find(|monitor| !before.contains(&monitor.name))
+            {
+                return Ok(monitor.name);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Err(Error::Hyprctl(
+            "headless output did not appear after 'output create headless'".to_string(),
+        ))
+    }
+
+    pub fn remove_output(&self, name: &str) -> Result<()> {
+        self.runner
+            .run(&["output".into(), "remove".into(), name.into()])?;
+        Ok(())
+    }
+
+    /// Moves a window to a monitor's active workspace. Coordinates alone keep
+    /// the window on its old workspace, so removing the old output would
+    /// re-home it somewhere unexpected.
+    pub fn move_window_to_monitor(&self, address: &str, monitor: &str) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(move_window_to_monitor_call(ipc, address, monitor)))
     }
 
     pub fn get_sensitivity(&self) -> Result<Option<String>> {
@@ -535,6 +577,25 @@ pub enum WindowPlacement {
     Centered,
 }
 
+pub fn move_window_to_monitor_call(mode: IpcMode, address: &str, monitor: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "movewindow".into(),
+            format!("mon:{monitor},address:{address}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.move({{ monitor = {}, window = \"address:{address}\" }}))",
+                lua_string(monitor)
+            ),
+        ],
+    }
+}
+
 pub fn move_window_call(mode: IpcMode, address: &str, x: i32, y: i32) -> Vec<String> {
     match mode {
         IpcMode::Legacy => vec![
@@ -684,6 +745,31 @@ pub fn no_focus_rule_call(mode: IpcMode, name: &str, class: &str) -> Vec<String>
                 lua_string(&format!("^{class}$"))
             ),
         ],
+    }
+}
+
+/// Enables or disables a named `float` rule for a window class. On the Lua IPC
+/// the named rule can be toggled again without touching the user's config. The
+/// legacy IPC has no reliable runtime removal, so it returns no call and leaves
+/// the post-map fallback in charge.
+pub fn float_rule_call(mode: IpcMode, name: &str, class: &str, enabled: bool) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => Vec::new(),
+        IpcMode::Lua => {
+            let body = if enabled {
+                format!(
+                    "hl.window_rule({{ name = {}, match = {{ class = {} }}, float = true, enabled = true }})",
+                    lua_string(name),
+                    lua_string(&format!("^{class}$"))
+                )
+            } else {
+                format!(
+                    "hl.window_rule({{ name = {}, enabled = false }})",
+                    lua_string(name)
+                )
+            };
+            vec!["-q".into(), "eval".into(), body]
+        }
     }
 }
 
@@ -1003,6 +1089,29 @@ mod tests {
             vec!["-q", "eval", "hl.unbind([==[HOME]==])"]
         );
         assert!(bind_call(IpcMode::Lua, ",H", "cmd", "weird").is_err());
+    }
+
+    #[test]
+    fn float_rule_goldens() {
+        assert_eq!(
+            float_rule_call(IpcMode::Lua, "hyprmcsr-gui-float", "hyprmcsr", true),
+            vec![
+                "-q",
+                "eval",
+                "hl.window_rule({ name = [==[hyprmcsr-gui-float]==], match = { class = [==[^hyprmcsr$]==] }, float = true, enabled = true })"
+            ]
+        );
+        assert_eq!(
+            float_rule_call(IpcMode::Lua, "hyprmcsr-gui-float", "hyprmcsr", false),
+            vec![
+                "-q",
+                "eval",
+                "hl.window_rule({ name = [==[hyprmcsr-gui-float]==], enabled = false })"
+            ]
+        );
+        assert!(
+            float_rule_call(IpcMode::Legacy, "hyprmcsr-gui-float", "hyprmcsr", true).is_empty()
+        );
     }
 
     #[test]

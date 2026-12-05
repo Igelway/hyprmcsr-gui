@@ -27,6 +27,9 @@ pub struct Shared {
     /// cleared by the next status that reports the window (or by a timeout).
     pub minecraft_starting: Option<Instant>,
     pub notices: Notices,
+    pub update_checking: bool,
+    pub update_report: Option<hyprmcsr_core::update::CheckReport>,
+    pub update_dismissed: bool,
 }
 
 impl Shared {
@@ -247,6 +250,8 @@ impl App {
     pub fn new() -> (Self, Task<Message>) {
         let gui = GuiSettings::load();
         let profile = gui.profile.clone();
+        // Install (or clear) the rule before the first window maps.
+        client::set_float_rule(gui.float_window);
         let (main_id, open) = window::open(main_window_settings());
         let app = Self {
             main_id: Some(main_id),
@@ -342,6 +347,8 @@ impl App {
                     if self.shared.gui.stop_daemon_on_exit {
                         client::stop_daemon(Some(&self.shared.profile));
                     }
+                    // Runtime rules would otherwise survive this process.
+                    client::set_float_rule(false);
                     return iced::exit();
                 }
                 if Some(id) == self.settings_id {
@@ -361,6 +368,10 @@ impl App {
                 }
                 let settings = settings_window_settings();
                 self.shared.settings_width = settings.size.width;
+                if self.shared.gui.float_window {
+                    // Ensure the rule exists even if startup IPC failed.
+                    client::set_float_rule(true);
+                }
                 let (id, open) = window::open(settings);
                 self.settings_id = Some(id);
                 let open = open.map(Message::WindowOpened);
@@ -452,6 +463,7 @@ impl App {
             Message::SetFloatWindow(value) => {
                 self.shared.gui.float_window = value;
                 self.shared.gui.save();
+                client::set_float_rule(value);
                 let expected = self.open_window_count();
                 std::thread::spawn(move || client::float_current(value, expected));
                 self.shared.notify(

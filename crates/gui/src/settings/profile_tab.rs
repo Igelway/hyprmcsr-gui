@@ -9,10 +9,12 @@ use crate::data::{InstanceEntry, Instances};
 use crate::notice::{Level, Origin, Place};
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{badge, card, t_muted, t_ok, t_warn, tip};
+use crate::ui::{badge, card, delete_button, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
 };
+use hyprmcsr_core::mcsrlauncher;
+use hyprmcsr_core::paths::Env;
 use hyprmcsr_core::protocol::{ProfilePath, Request};
 
 /// Raw text values for the MCSR inputs. The core accessors trim and drop empty
@@ -77,6 +79,7 @@ pub enum Message {
     McsrLauncherPath(String),
     McsrAutoLaunch(bool),
     McsrManageWrapper(bool),
+    McsrDetect,
     PrismFlatpak(bool),
     PrismAutoLaunch(bool),
     PrismAutoWrapper(bool),
@@ -102,6 +105,7 @@ impl Message {
                 | Message::McsrLauncherPath(_)
                 | Message::McsrAutoLaunch(_)
                 | Message::McsrManageWrapper(_)
+                | Message::McsrDetect
                 | Message::PrismFlatpak(_)
                 | Message::PrismAutoLaunch(_)
                 | Message::PrismAutoWrapper(_)
@@ -351,6 +355,42 @@ impl Tab {
                 }
                 Task::none()
             }
+            Message::McsrDetect => {
+                let env = Env::from_process();
+                let base = mcsrlauncher::detect_base_dir(&env);
+                let launcher = base.as_deref().and_then(mcsrlauncher::detect_launcher);
+                match base {
+                    Some(base) => {
+                        if let Some(profile) = data.config.as_mut() {
+                            let mcsr = mcsr_mut(profile);
+                            mcsr.base_dir = Some(base.display().to_string());
+                            if let Some(launcher) = launcher {
+                                mcsr.launcher = Some(launcher);
+                            }
+                            data.sync_advanced();
+                        }
+                        shared.notify(
+                            Level::Success,
+                            Origin::Settings,
+                            Place::Toast,
+                            "mcsr.detect",
+                            format!("Detected MCSR Launcher at {}.", base.display()),
+                            None,
+                        );
+                    }
+                    None => {
+                        shared.notify(
+                            Level::Info,
+                            Origin::Settings,
+                            Place::Toast,
+                            "mcsr.detect",
+                            "No MCSR Launcher base folder found in the usual places.",
+                            None,
+                        );
+                    }
+                }
+                Task::none()
+            }
             Message::PrismFlatpak(value) => {
                 if let Some(profile) = data.config.as_mut() {
                     prism_mut(profile).flatpak = Some(value);
@@ -418,8 +458,9 @@ impl Tab {
     }
 
     pub fn view(&self, data: &Data, shared: &Shared) -> Element<'_, Message> {
-        let mut list = column![].spacing(8);
+        let mut list = column![].spacing(6);
         for entry in &shared.profiles {
+            let active = entry.name == shared.profile;
             let mut labels = row![text(entry.name.clone()).size(15)]
                 .spacing(8)
                 .align_y(Alignment::Center);
@@ -429,19 +470,25 @@ impl Tab {
             if !entry.valid {
                 labels = labels.push(badge("invalid", false));
             }
-            let action: Element<Message> = if entry.name == shared.profile {
-                t_ok("Current").size(12).into()
+            // Keep the action the same size on every row, including the active
+            // one, so highlighting never shifts the row height.
+            let action: Element<Message> = if active {
+                button(text("Select")).style(style::tab_active).into()
             } else {
                 button(text("Select"))
                     .on_press(Message::SelectProfile(entry.name.clone()))
                     .style(style::secondary_button)
                     .into()
             };
-            list = list.push(
-                row![labels, space::horizontal(), action]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-            );
+            let row = row![labels, space::horizontal(), action]
+                .spacing(8)
+                .align_y(Alignment::Center);
+            let row = container(row).padding([6, 10]).width(Fill);
+            list = list.push(if active {
+                row.style(style::profile_row_active)
+            } else {
+                row
+            });
         }
         if shared.profiles.is_empty() {
             list = list.push(t_muted("No profiles yet. Create your first profile below."));
@@ -482,11 +529,9 @@ impl Tab {
                             .style(style::secondary_button),
                         "Use this profile when the GUI starts.",
                     ),
-                    tip(
-                        button(text("Delete current"))
-                            .on_press(Message::RequestDeleteProfile)
-                            .style(style::danger_button),
+                    delete_button(
                         "Delete the current profile after confirmation.",
+                        Message::RequestDeleteProfile,
                     ),
                 ]
                 .spacing(8),
@@ -549,10 +594,29 @@ impl Tab {
                         )
                         .push(
                             row![
-                                t_muted("Launcher JAR / command"),
-                                text_input("MCSRLauncher.jar or java -jar …", launcher_text)
-                                    .on_input(Message::McsrLauncherPath)
-                                    .width(Length::Fixed(420.0)),
+                                t_muted("Launcher .jar / script / command"),
+                                text_input(
+                                    "MCSRLauncher.jar, start-mcsrlauncher.sh or java -jar …",
+                                    launcher_text
+                                )
+                                .on_input(Message::McsrLauncherPath)
+                                .width(Length::Fixed(420.0)),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                        )
+                        .push(
+                            row![
+                                tip(
+                                    button(text("Detect"))
+                                        .on_press(Message::McsrDetect)
+                                        .style(style::secondary_button),
+                                    "Find the folder that contains launcher/ and its jar or start script.",
+                                ),
+                                t_muted(
+                                    "MCSR Launcher is beta (0.9.0-beta). On Linux start it with the JavaFX start script or a java command.",
+                                )
+                                .size(12),
                             ]
                             .spacing(10)
                             .align_y(Alignment::Center),

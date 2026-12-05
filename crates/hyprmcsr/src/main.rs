@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use hyprmcsr_core::client;
 use hyprmcsr_core::config::{self, Profile};
 use hyprmcsr_core::hyprland::Hyprland;
+use hyprmcsr_core::mcsrlauncher;
 use hyprmcsr_core::observer::{Engine, spawn_observer};
 use hyprmcsr_core::paths::{self, Env, Paths};
 use hyprmcsr_core::prism::{self, PrismContext};
@@ -22,7 +23,7 @@ use hyprmcsr_core::protocol::{
     SessionStatusReport, SessionStopReport, StateGetReport, Status, ValidateReport, WrapperReport,
 };
 use hyprmcsr_core::state::StateStore;
-use hyprmcsr_core::{Error, Result, audio, deps, jars, session, version, worlds};
+use hyprmcsr_core::{Error, Result, audio, deps, jars, programs, session, version, worlds};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -62,6 +63,9 @@ enum Cmd {
     /// Download and run a JAR from repositories.json
     RunJar {
         name: String,
+        /// Float the helper window once it maps (best effort, Hyprland only).
+        #[arg(long)]
+        float: bool,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -74,8 +78,30 @@ enum Cmd {
         #[arg(long)]
         no_restart: bool,
     },
-    /// Update hyprmcsr (packaging hook)
-    Update,
+    /// Check for or apply a hyprmcsr update
+    Update {
+        /// Only report whether a newer release exists; do not install.
+        #[arg(long)]
+        check: bool,
+        /// Machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Include prerelease versions.
+        #[arg(long)]
+        prerelease: bool,
+        /// Do not offer versions newer than this one.
+        #[arg(long)]
+        pin: Option<String>,
+        /// Ignore this exact version.
+        #[arg(long)]
+        skip: Option<String>,
+        /// Ignore the short-lived update-check cache.
+        #[arg(long)]
+        refresh: bool,
+        /// Install a downloaded .deb with pkexec after explicit consent.
+        #[arg(long)]
+        install: bool,
+    },
     /// Show version information
     Version {
         #[arg(long)]
@@ -95,6 +121,11 @@ enum Cmd {
     Instances {
         #[arg(long)]
         json: bool,
+    },
+    /// Restore a launcher wrapper previously written by hyprmcsr
+    Wrapper {
+        #[command(subcommand)]
+        cmd: WrapperCmd,
     },
     /// Dependency report
     Deps {
@@ -159,6 +190,12 @@ enum Cmd {
     /// Daemon server (internal)
     #[command(name = "__daemon", hide = true)]
     DaemonServe,
+}
+
+#[derive(Subcommand)]
+enum WrapperCmd {
+    /// Put back the MCSR Launcher instance values saved before the wrapper was written
+    Restore,
 }
 
 #[derive(Subcommand)]
@@ -334,17 +371,26 @@ fn dispatch(command: Cmd) -> std::result::Result<i32, Box<dyn std::error::Error>
         Cmd::Run => cmd_run(),
         Cmd::Destroy => cmd_destroy(),
         Cmd::DeleteOldWorlds { regex, keep } => cmd_delete_worlds(&regex, keep),
-        Cmd::RunJar { name, args } => cmd_run_jar(&name, &args),
+        Cmd::RunJar { name, float, args } => cmd_run_jar(&name, &args, float),
         Cmd::SetupAudioSplitter {
             action,
             device,
             restart,
             no_restart,
         } => cmd_audio(action, device, restart, no_restart),
-        Cmd::Update => cmd_update(),
+        Cmd::Update {
+            check,
+            json,
+            prerelease,
+            pin,
+            skip,
+            refresh,
+            install,
+        } => cmd_update(check, json, prerelease, pin, skip, refresh, install),
         Cmd::Status { json } => cmd_status(json),
         Cmd::Profiles { json } => cmd_profiles(json),
         Cmd::Instances { json } => cmd_instances(json),
+        Cmd::Wrapper { cmd } => cmd_wrapper(cmd),
         Cmd::Config { cmd } => cmd_config(cmd),
         Cmd::Daemon { cmd } => cmd_daemon(cmd),
         Cmd::Session { cmd } => cmd_session(cmd),
@@ -480,6 +526,49 @@ fn cmd_setup(
         None => Profile::template(),
     };
 
+    let detected_base = mcsrlauncher::detect_base_dir(&paths.env);
+    let backend = prompt_backend(
+        profile.minecraft.launcher.as_deref(),
+        detected_base.as_deref(),
+    );
+    profile.minecraft.launcher = Some(backend.to_string());
+
+    if backend == "mcsr" {
+        configure_mcsr_setup(&paths, &mut profile, detected_base.as_deref());
+    } else {
+        configure_prism_setup(&mut profile);
+    }
+
+    config::save_profile(&paths, &profile)?;
+    println!("Created {}", paths.profile_file.display());
+    Ok(0)
+}
+
+fn prompt_backend(current: Option<&str>, detected: Option<&Path>) -> &'static str {
+    let explicit = current.is_some_and(|value| !value.trim().is_empty());
+    let default_mcsr = current.is_some_and(|value| value.eq_ignore_ascii_case("mcsr"))
+        || (!explicit && detected.is_some());
+    let detected_hint = match detected {
+        Some(path) => format!(" (MCSR Launcher found at {})", path.display()),
+        None => String::new(),
+    };
+    let default = if default_mcsr { "2" } else { "1" };
+    loop {
+        let answer = prompt(
+            &format!(
+                "Minecraft launcher [1] PrismLauncher [2] MCSR Launcher{detected_hint} [{default}]: "
+            ),
+            default,
+        );
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "1" | "prism" | "prismlauncher" | "prism launcher" => return "prism",
+            "2" | "mcsr" | "mcsrlauncher" | "mcsr launcher" => return "mcsr",
+            _ => eprintln!("Please enter 1 or 2."),
+        }
+    }
+}
+
+fn configure_prism_setup(profile: &mut Profile) {
     let flatpak = prompt_bool("Is PrismLauncher installed via Flatpak?", false);
     let instance = prompt("PrismLauncher instance ID (empty to skip): ", "");
     let observe = prompt_bool("Enable state observation?", true);
@@ -496,29 +585,97 @@ fn cmd_setup(
         .prism_launcher
         .get_or_insert_with(Default::default);
     launcher.flatpak = Some(flatpak);
-    launcher.instance_id = if instance.trim().is_empty() {
-        None
-    } else {
-        Some(instance.trim().to_string())
-    };
+    launcher.instance_id = non_empty(&instance);
     launcher.auto_launch = Some(auto_launch);
     launcher.auto_replace_wrapper_command = Some(config::AutoReplaceWrapper {
         enabled: Some(wrapper),
-        inner_command: if inner.trim().is_empty() {
-            None
-        } else {
-            Some(inner.trim().to_string())
-        },
+        inner_command: non_empty(&inner),
         extra: BTreeMap::new(),
     });
     profile.minecraft.observe_state = Some(config::ObserveState {
         enabled: Some(observe),
         extra: BTreeMap::new(),
     });
+}
 
-    config::save_profile(&paths, &profile)?;
-    println!("Created {}", paths.profile_file.display());
-    Ok(0)
+fn configure_mcsr_setup(paths: &Paths, profile: &mut Profile, detected_base: Option<&Path>) {
+    let mut mcsr = profile.minecraft.mcsr_launcher.take().unwrap_or_default();
+    let base_default = mcsr
+        .base_dir()
+        .map(str::to_string)
+        .or_else(|| detected_base.map(|path| path.display().to_string()))
+        .unwrap_or_default();
+    let base_hint = if base_default.is_empty() {
+        "detect".to_string()
+    } else {
+        base_default.clone()
+    };
+    let base = prompt(
+        &format!("MCSR base folder (the folder containing launcher/) [{base_hint}]: "),
+        &base_default,
+    );
+    let base_path = paths::expand_tilde(base.trim(), &paths.env);
+
+    let launcher_default = mcsr
+        .launcher()
+        .map(str::to_string)
+        .or_else(|| mcsrlauncher::detect_launcher(&base_path))
+        .unwrap_or_default();
+    let launcher_hint = if launcher_default.is_empty() {
+        "none detected".to_string()
+    } else {
+        launcher_default.clone()
+    };
+    let launcher = prompt(
+        &format!("MCSR launcher (.jar, start-mcsrlauncher.sh or java command) [{launcher_hint}]: "),
+        &launcher_default,
+    );
+
+    let instances = if base.trim().is_empty() {
+        Vec::new()
+    } else {
+        mcsrlauncher::list_instances(&mcsrlauncher::McsrContext {
+            base_dir: base_path.clone(),
+        })
+    };
+    if !instances.is_empty() {
+        println!("MCSR instances in {}:", base_path.display());
+        for instance in &instances {
+            println!("  {} ({})", instance.id, instance.name);
+        }
+    }
+    let instance_default = mcsr
+        .instance_id()
+        .map(str::to_string)
+        .or_else(|| instances.first().map(|instance| instance.id.clone()))
+        .unwrap_or_default();
+    let instance = prompt("MCSR instance ID (empty to skip): ", &instance_default);
+
+    let observe = prompt_bool("Enable state observation?", true);
+    let auto_launch = prompt_bool("Auto-launch the MCSR instance on start?", true);
+    let wrapper = prompt_bool("Configure the MCSR Launcher wrapper automatically?", true);
+    let inner = if wrapper {
+        prompt("Inner wrapper command (empty for none): ", "")
+    } else {
+        String::new()
+    };
+
+    mcsr.base_dir = non_empty(&base);
+    mcsr.launcher = non_empty(&launcher);
+    mcsr.instance_id = non_empty(&instance);
+    mcsr.auto_launch = Some(auto_launch);
+    mcsr.manage_wrapper = Some(wrapper);
+    mcsr.wrapper_inner_command = non_empty(&inner);
+    profile.minecraft.mcsr_launcher = Some(mcsr);
+    profile.minecraft.observe_state = Some(config::ObserveState {
+        enabled: Some(observe),
+        extra: BTreeMap::new(),
+    });
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 fn prompt(question: &str, default: &str) -> String {
@@ -675,11 +832,29 @@ fn resolve_minecraft_root(paths: &Paths, profile: &Profile) -> Result<PathBuf> {
 fn cmd_run_jar(
     name: &str,
     args: &[String],
+    float: bool,
 ) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let paths = paths()?;
     let profile = config::load_profile(&paths)?;
-    let run = jars::run_jar(&paths, &profile, name, args)?;
-    println!("{} exited with {:?}", run.jar.display(), run.status);
+    if !float {
+        let run = jars::run_jar(&paths, &profile, name, args)?;
+        println!("{} exited with {:?}", run.jar.display(), run.status);
+        return Ok(0);
+    }
+
+    let mut spawned = jars::spawn_jar(&paths, &profile, name, args)?;
+    let pid = spawned.child.id();
+    let helper_name = name.to_string();
+    // The window maps after the JVM starts, so prepare it from a short-lived
+    // thread while the main thread waits for the jar to exit.
+    std::thread::spawn(move || {
+        let hypr = Hyprland::process();
+        if !programs::float_window_for_pid(&hypr, pid, 300) {
+            eprintln!("could not float the {helper_name} window");
+        }
+    });
+    let status = spawned.child.wait()?;
+    println!("{} exited with {:?}", spawned.jar.display(), status.code());
     Ok(0)
 }
 
@@ -737,9 +912,66 @@ fn cmd_audio(
     Ok(0)
 }
 
-fn cmd_update() -> std::result::Result<i32, Box<dyn std::error::Error>> {
-    let result = hyprmcsr_core::update::update(None)?;
-    println!("Updated via {} to {}", result.method, result.version);
+fn cmd_update(
+    check: bool,
+    json: bool,
+    prerelease: bool,
+    pin: Option<String>,
+    skip: Option<String>,
+    refresh: bool,
+    install: bool,
+) -> std::result::Result<i32, Box<dyn std::error::Error>> {
+    let mut options = hyprmcsr_core::update::CheckOptions::from_env();
+    if prerelease {
+        options.include_prerelease = true;
+    }
+    if pin.is_some() {
+        options.pin = pin;
+    }
+    if skip.is_some() {
+        options.skip = skip;
+    }
+    options.refresh = refresh;
+
+    if check {
+        let report = hyprmcsr_core::update::check(&options)?;
+        if json {
+            print_json(&serde_json::to_value(&report)?);
+        } else {
+            println!("current: {}", report.current);
+            println!("latest:  {}", report.latest);
+            if report.available {
+                println!("status:  update available ({})", report.install_kind.kind);
+                if let Some(asset) = &report.asset {
+                    println!("asset:   {asset}");
+                }
+            } else {
+                println!("status:  up to date");
+            }
+            if let Some(note) = &report.note {
+                println!("note:    {note}");
+            }
+            println!("{}", report.recommendation);
+        }
+        return Ok(0);
+    }
+
+    let apply = hyprmcsr_core::update::ApplyOptions {
+        check: options,
+        install_deb: install,
+    };
+    let report = hyprmcsr_core::update::apply(&apply)?;
+    if json {
+        print_json(&serde_json::to_value(&report)?);
+        return Ok(0);
+    }
+    println!("{}", report.message);
+    if let Some(command) = &report.command {
+        println!("  {command}");
+    }
+    if let Some(backup) = &report.backup {
+        println!("Previous file kept at {backup}");
+    }
     Ok(0)
 }
 
@@ -834,6 +1066,26 @@ fn cmd_instances(json: bool) -> std::result::Result<i32, Box<dyn std::error::Err
         );
     }
     Ok(0)
+}
+
+fn cmd_wrapper(cmd: WrapperCmd) -> std::result::Result<i32, Box<dyn std::error::Error>> {
+    match cmd {
+        WrapperCmd::Restore => {
+            let paths = paths()?;
+            let profile = config::load_profile(&paths)?;
+            if profile.minecraft.launcher() != config::LauncherBackend::Mcsr {
+                return Err("wrapper restore only applies to the MCSR Launcher backend".into());
+            }
+            let restored =
+                mcsrlauncher::restore_wrapper(&paths, &profile, &session::binary_path())?;
+            if restored {
+                println!("Restored the MCSR Launcher instance values.");
+            } else {
+                println!("No matching hyprmcsr MCSR wrapper backup was found to restore.");
+            }
+            Ok(0)
+        }
+    }
 }
 
 fn cmd_config(cmd: ConfigCmd) -> std::result::Result<i32, Box<dyn std::error::Error>> {

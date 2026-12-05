@@ -4,15 +4,12 @@ use iced::{Alignment, Element, Fill, Task};
 use crate::app::{self, Shared};
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, t_danger, t_muted, t_ok, t_warn, tip};
+use crate::ui::{card, t_muted, t_ok, tip};
 use hyprmcsr_core::config::{Profile, WorldCleanup};
-use hyprmcsr_core::protocol::{
-    AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
-};
+use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport, Request, VersionReport};
 
 #[derive(Default)]
 pub struct Tab {
-    pub deps: Option<DependencyCheckReport>,
     pub audio: Option<AudioStatusReport>,
     pub version: Option<VersionReport>,
     pub log: String,
@@ -249,18 +246,17 @@ impl Tab {
         let sinks = audio
             .map(|value| value.sinks.join(", "))
             .unwrap_or_default();
+        let audio_status = if audio_enabled {
+            t_ok("Enabled")
+        } else {
+            t_muted("Disabled")
+        };
         let audio_card = card(
             column![
                 text("Audio splitter").size(17),
-                row![
-                    t_muted("Status:"),
-                    if audio_enabled {
-                        t_ok("Enabled").size(13)
-                    } else {
-                        t_muted("Disabled").size(13)
-                    },
-                ]
-                .spacing(6),
+                row![t_muted("Status:").size(12), audio_status.size(12)]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
                 t_muted(if audio_target.is_empty() {
                     "Default sink".to_string()
                 } else {
@@ -346,53 +342,6 @@ impl Tab {
             .spacing(10),
         );
 
-        let deps_ok = self.deps.as_ref().map(|deps| deps.ok);
-        let mut deps_list = column![].spacing(10);
-        if let Some(deps) = &self.deps {
-            for (items, label, required) in [
-                (&deps.required, "Required", true),
-                (&deps.optional, "Optional", false),
-            ] {
-                if items.is_empty() {
-                    continue;
-                }
-                let mut rows = column![t_muted(label.to_string()).size(11)].spacing(4);
-                for item in items {
-                    let mark: Element<Message> = if item.found {
-                        t_ok("ok").into()
-                    } else if required {
-                        t_danger("missing").into()
-                    } else {
-                        t_muted("optional").into()
-                    };
-                    let mut line = row![
-                        mark,
-                        text(item.name.clone()).size(13),
-                        t_muted(format!("— {}", item.purpose)).size(11),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center);
-                    if !item.found {
-                        line =
-                            line.push(t_muted(format!("install: {}", item.install_hint)).size(11));
-                    }
-                    rows = rows.push(line);
-                }
-                deps_list = deps_list.push(rows);
-            }
-        } else {
-            deps_list = deps_list.push(t_muted("Loading dependencies…"));
-        }
-        let deps_summary: Element<Message> = match deps_ok {
-            Some(true) => t_ok("All required dependencies are available.")
-                .size(11)
-                .into(),
-            Some(false) => t_warn("Required dependencies are missing.").size(11).into(),
-            None => t_muted("Dependency status unavailable.").size(11).into(),
-        };
-        let deps_card =
-            card(column![text("Dependencies").size(17), deps_summary, deps_list,].spacing(10));
-
         let version = self
             .version
             .as_ref()
@@ -421,16 +370,9 @@ impl Tab {
             .spacing(8),
         );
 
-        column![
-            float_card,
-            daemon_card,
-            audio_card,
-            cleanup_card,
-            deps_card,
-            log_card
-        ]
-        .spacing(14)
-        .into()
+        column![float_card, daemon_card, audio_card, cleanup_card, log_card]
+            .spacing(14)
+            .into()
     }
 }
 

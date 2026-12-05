@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::Duration;
 
 use fs2::FileExt;
@@ -399,24 +399,45 @@ pub fn workdir(paths: &Paths) -> PathBuf {
     }
 }
 
+/// A jar started as a child process. The caller can float its window while it
+/// runs, then wait for it to exit.
+pub struct JarChild {
+    pub jar: PathBuf,
+    pub child: Child,
+}
+
 pub fn run_jar(paths: &Paths, profile: &Profile, name: &str, args: &[String]) -> Result<JarRun> {
+    let mut spawned = spawn_jar(paths, profile, name, args)?;
+    let status = spawned
+        .child
+        .wait()
+        .map_err(|err| Error::Jar(format!("cannot wait for {}: {err}", spawned.jar.display())))?;
+    Ok(JarRun {
+        jar: spawned.jar,
+        status: status.code(),
+    })
+}
+
+pub fn spawn_jar(
+    paths: &Paths,
+    profile: &Profile,
+    name: &str,
+    args: &[String],
+) -> Result<JarChild> {
     let (jar, _key) = ensure_jar(paths, profile, name)?;
     let workdir = workdir(paths);
     fs::create_dir_all(&workdir).map_err(|source| Error::Write {
         path: workdir.clone(),
         source,
     })?;
-    let status = Command::new("java")
+    let child = Command::new("java")
         .arg("-jar")
         .arg(&jar)
         .args(args)
         .current_dir(&workdir)
-        .status();
-    match status {
-        Ok(status) => Ok(JarRun {
-            jar,
-            status: status.code(),
-        }),
+        .spawn();
+    match child {
+        Ok(child) => Ok(JarChild { jar, child }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Err(Error::Dependency("java (openjdk)".to_string()))
         }

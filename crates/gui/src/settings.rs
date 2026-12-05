@@ -8,9 +8,7 @@ use crate::notice::{self, Level, Origin, Place};
 use crate::style;
 use crate::ui::{icon_button, t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
-use hyprmcsr_core::protocol::{
-    AudioStatusReport, DependencyCheckReport, LogTailReport, Request, VersionReport,
-};
+use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport, Request, VersionReport};
 
 pub mod advanced_tab;
 pub mod input_tab;
@@ -259,7 +257,6 @@ pub enum Message {
     InstancesLoaded(Result<Instances, CallError>),
     BindsLoaded(Result<Binds, CallError>),
     MonitorsLoaded(Result<MonitorData, CallError>),
-    DepsLoaded(Result<DependencyCheckReport, CallError>),
     AudioLoaded(Result<AudioStatusReport, CallError>),
     VersionLoaded(Result<VersionReport, CallError>),
     LogLoaded(Result<LogTailReport, CallError>),
@@ -315,12 +312,6 @@ pub(crate) fn binds_task(profile: &str) -> Task<app::Message> {
     })
 }
 
-pub(crate) fn deps_task(profile: &str) -> Task<app::Message> {
-    app::rpc_task(Some(profile.to_string()), Request::DepsCheck {}, |result| {
-        app::Message::Settings(Message::DepsLoaded(result))
-    })
-}
-
 pub(crate) fn audio_task(profile: &str) -> Task<app::Message> {
     app::rpc_task(
         Some(profile.to_string()),
@@ -354,7 +345,6 @@ pub fn tasks(profile: &str) -> Task<app::Message> {
         input_tab::load_task(profile),
         monitors_tab::load_task(profile),
         app::jars_task(profile),
-        deps_task(profile),
         audio_task(profile),
         version_task(),
         log_task(profile),
@@ -473,6 +463,7 @@ impl Settings {
         self.modes_tab.custom_form = modes_tab::CustomBindForm::default();
         self.input_tab.profile_switch();
         self.monitors_tab.reset();
+        self.advanced_tab.reset();
     }
 
     fn editor_expanded(&self) -> bool {
@@ -603,25 +594,6 @@ impl Settings {
                     Some(err.details()),
                 ),
             },
-            Message::DepsLoaded(result) => {
-                match result {
-                    Ok(value) => {
-                        shared.resolve(Origin::Settings, "settings.deps");
-                        self.system_tab.deps = Some(value);
-                    }
-                    Err(err) => {
-                        shared.notify(
-                            Level::Error,
-                            Origin::Settings,
-                            Place::Toast,
-                            "settings.deps",
-                            "Could not check dependencies.",
-                            Some(err.details()),
-                        );
-                    }
-                }
-                Task::none()
-            }
             Message::AudioLoaded(result) => {
                 match result {
                     Ok(value) => {
