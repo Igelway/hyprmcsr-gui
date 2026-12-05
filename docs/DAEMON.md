@@ -258,3 +258,11 @@ fallback); an unresolvable Minecraft root is a warning, not a failed stop. The
 immediate `worlds.delete` RPC is unchanged and remains explicit (`regex`,
 `keep`, optional `minecraftRoot`). Failures are reported as session warnings,
 not fatal errors.
+
+Command hooks (`onStart`, `onDestroy`, `onToggleBinds`, mode `onEnter`/`onExit`
+and `minecraft.onStart`) are login-shell commands. The daemon resolves the
+login environment once, lazily, on the first hook (`bash -lc 'env -0'`) and
+reuses it for later `bash -c` hooks. Profile edits therefore take effect only
+after the daemon restarts. If the capture fails, the daemon falls back to
+`bash -lc` per hook for the rest of its lifetime. See
+[CONFIG.md](CONFIG.md#login-shell-environment-for-commands).
