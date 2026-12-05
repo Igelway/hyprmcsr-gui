@@ -9,7 +9,7 @@ use crate::data::{InstanceEntry, Instances};
 use crate::notice::{Level, Origin, Place};
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{badge, card, t_muted, t_ok, t_warn, tip};
+use crate::ui::{badge, card, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
 };
@@ -418,8 +418,9 @@ impl Tab {
     }
 
     pub fn view(&self, data: &Data, shared: &Shared) -> Element<'_, Message> {
-        let mut list = column![].spacing(8);
+        let mut list = column![].spacing(6);
         for entry in &shared.profiles {
+            let active = entry.name == shared.profile;
             let mut labels = row![text(entry.name.clone()).size(15)]
                 .spacing(8)
                 .align_y(Alignment::Center);
@@ -429,19 +430,25 @@ impl Tab {
             if !entry.valid {
                 labels = labels.push(badge("invalid", false));
             }
-            let action: Element<Message> = if entry.name == shared.profile {
-                t_ok("Current").size(12).into()
+            // Keep the action the same size on every row, including the active
+            // one, so highlighting never shifts the row height.
+            let action: Element<Message> = if active {
+                button(text("Select")).style(style::tab_active).into()
             } else {
                 button(text("Select"))
                     .on_press(Message::SelectProfile(entry.name.clone()))
                     .style(style::secondary_button)
                     .into()
             };
-            list = list.push(
-                row![labels, space::horizontal(), action]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-            );
+            let row = row![labels, space::horizontal(), action]
+                .spacing(8)
+                .align_y(Alignment::Center);
+            let row = container(row).padding([6, 10]).width(Fill);
+            list = list.push(if active {
+                row.style(style::profile_row_active)
+            } else {
+                row
+            });
         }
         if shared.profiles.is_empty() {
             list = list.push(t_muted("No profiles yet. Create your first profile below."));
