@@ -199,6 +199,10 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
    - List/add/edit/delete the profile's modes with name, size, optional
      sensitivity and a Hyprland hotkey. Mode entries and binds are written
      through `config.replace` (`modeSwitch.modes`, `binds.modeSwitch`).
+   - The custom-bind editor also writes through `config.replace`
+     (`binds.custom`): a Hyprland key plus one command per line, stored as a
+     string for one command and as an array for several. Deleting asks for
+     confirmation.
    - The binds-toggle hotkey uses `binds.set` / `binds.remove`.
 4. **Input tab**
    - One global **Use Kanata** toggle plus a shared config, a default layer, a

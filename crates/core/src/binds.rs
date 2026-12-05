@@ -54,7 +54,9 @@ pub fn planned_binds(profile: &Profile, binary: &str, profile_name: &str) -> Vec
                 "{binary} -h {profile_name} custom-bind {}",
                 shell_single_quote(key)
             ),
-            flags: String::new(),
+            // Custom binds are gameplay keys (F3+B, item keys, ...): the game
+            // must still receive them, so they never consume the key press.
+            flags: "n".to_string(),
         });
     }
     plans
@@ -381,6 +383,8 @@ mod tests {
             "/opt/hyprmcsr -h default toggle_mode tall"
         );
         assert_eq!(by_key[",H"].flags, "ni");
+        // Custom binds stay visible to the game (F3+B, gameplay keys).
+        assert_eq!(by_key[",F1"].flags, "n");
         assert_eq!(
             by_key[",HOME"].command,
             "/opt/hyprmcsr -h default toggle-binds"

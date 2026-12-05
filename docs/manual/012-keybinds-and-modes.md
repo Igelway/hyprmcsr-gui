@@ -130,9 +130,11 @@ hyprmcsr mode apply tall --json
 ## GUI
 
 The **Modes** tab lists, adds, edits and deletes modes together with their
-hotkeys and the binds-toggle key. Switching itself is deliberately
-**hotkey-only**: the GUI edits modes and binds but has no mode-switch buttons.
-This matches [../JINGLE.md](../JINGLE.md).
+hotkeys. It also edits the binds-toggle key and the custom binds: the
+custom-bind form takes a Hyprland key and one command per line (one line is
+stored as a string, several as the array form). Switching itself is
+deliberately **hotkey-only**: the GUI edits modes and binds but has no
+mode-switch buttons. This matches [../JINGLE.md](../JINGLE.md).
 
 While a session is running, bind and mode edits are reinstalled immediately by
 the daemon; profile editing in the GUI stays locked until the session stops.

@@ -1,4 +1,8 @@
-use iced::widget::{button, checkbox, column, pick_list, row, space, text, text_input};
+use std::collections::BTreeMap;
+
+use iced::widget::{
+    button, checkbox, column, pick_list, row, space, text, text_editor, text_input,
+};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::{self, Shared};
@@ -6,7 +10,7 @@ use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_muted, tip};
-use hyprmcsr_core::config::{ModeConfig, Sensitivity, ViewerConfig, ViewerSource};
+use hyprmcsr_core::config::{BindCommands, ModeConfig, Sensitivity, ViewerConfig, ViewerSource};
 use hyprmcsr_core::protocol::Request;
 use hyprmcsr_core::viewer::{PRIMARY_MONITOR, SECONDARY_MONITOR};
 
@@ -79,7 +83,14 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
         },
     };
     let overlay = form.viewer_overlay.trim();
-    let virtual_refresh = match form.viewer_refresh.trim() {
+    // The refresh field is only shown (and only meaningful) for a virtual
+    // output; a hidden leftover must neither block the save nor be written.
+    let refresh = if form.viewer_source.is_virtual() {
+        form.viewer_refresh.trim()
+    } else {
+        ""
+    };
+    let virtual_refresh = match refresh {
         "" => None,
         text => match text.parse::<f64>() {
             Ok(rate) if rate > 1.0 => Some(rate),
@@ -142,10 +153,41 @@ fn viewer_summary(viewer: Option<&ViewerConfig>) -> String {
     if let Some(capture) = viewer.capture.as_deref().filter(|c| !c.is_empty()) {
         parts.push(format!("captures {capture}"));
     }
+    if viewer.source.is_virtual() {
+        parts.push("virtual output".to_string());
+    }
     if parts.is_empty() {
         "viewer".to_string()
     } else {
         format!("viewer {}", parts.join(", "))
+    }
+}
+
+/// One command per line; a single line stays a string, several become the array
+/// shape `binds.custom` also accepts. Blank lines are ignored.
+fn commands_from_text(text: &str) -> Result<BindCommands, &'static str> {
+    let mut commands: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    match commands.len() {
+        0 => Err("Please enter at least one command."),
+        1 => Ok(BindCommands::One(commands.remove(0))),
+        _ => Ok(BindCommands::Many(commands)),
+    }
+}
+
+fn commands_text(commands: &BindCommands) -> String {
+    commands.commands().join("\n")
+}
+
+fn custom_summary(commands: &BindCommands) -> String {
+    match commands.commands().as_slice() {
+        [] => "invalid command value".to_string(),
+        [only] => (*only).to_string(),
+        many => format!("{} (+{} more)", many[0], many.len() - 1),
     }
 }
 
@@ -166,8 +208,8 @@ pub struct ModeForm {
     pub viewer_position: String,
     pub viewer_overlay: String,
     pub viewer_fps: String,
-    /// Only editable through the profile JSON for now; preserved here so a
-    /// form save does not reset a virtual viewer.
+    /// `monitor` (the game stays on its monitor) or `virtual` (the game moves
+    /// to a headless output the size of the mode).
     pub viewer_source: ViewerSource,
     pub viewer_refresh: String,
 }
@@ -181,11 +223,30 @@ pub struct ModeRow {
     pub viewer: String,
 }
 
+/// Editor state for one entry of `binds.custom`: a Hyprland bind spec plus the
+/// commands that run when it is pressed (one per line).
+pub struct CustomBindForm {
+    pub original: Option<String>,
+    pub key: String,
+    pub commands: text_editor::Content,
+}
+
+impl Default for CustomBindForm {
+    fn default() -> Self {
+        Self {
+            original: None,
+            key: String::new(),
+            commands: text_editor::Content::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Tab {
     pub binds: Option<Binds>,
     pub toggle_key: String,
     pub mode_form: ModeForm,
+    pub custom_form: CustomBindForm,
     pub monitors: Vec<String>,
 }
 
@@ -205,6 +266,8 @@ pub enum Message {
     ViewerPosition(String),
     ViewerOverlay(String),
     ViewerFps(String),
+    ViewerVirtual(bool),
+    ViewerRefresh(String),
     ModeEdit(String),
     ModeReset,
     ModeSave,
@@ -213,6 +276,13 @@ pub enum Message {
     ToggleKey(String),
     ToggleBindSave,
     ToggleBindRemove,
+    CustomKey(String),
+    CustomAction(text_editor::Action),
+    CustomEdit(String),
+    CustomReset,
+    CustomSave,
+    RequestDeleteCustomBind(String),
+    ConfirmDeleteCustomBind(String),
 }
 
 impl Message {
@@ -233,6 +303,8 @@ impl Message {
                 | Message::ViewerPosition(_)
                 | Message::ViewerOverlay(_)
                 | Message::ViewerFps(_)
+                | Message::ViewerVirtual(_)
+                | Message::ViewerRefresh(_)
                 | Message::ModeEdit(_)
                 | Message::ModeReset
                 | Message::ModeSave
@@ -241,6 +313,13 @@ impl Message {
                 | Message::ToggleKey(_)
                 | Message::ToggleBindSave
                 | Message::ToggleBindRemove
+                | Message::CustomKey(_)
+                | Message::CustomAction(_)
+                | Message::CustomEdit(_)
+                | Message::CustomReset
+                | Message::CustomSave
+                | Message::RequestDeleteCustomBind(_)
+                | Message::ConfirmDeleteCustomBind(_)
         )
     }
 }
@@ -292,6 +371,17 @@ impl Tab {
         }
         rows.sort_by_key(|row| row.name.to_lowercase());
         rows
+    }
+
+    /// Custom binds from the last `binds.list` report, sorted by key.
+    fn custom_rows(&self) -> Vec<(String, BindCommands)> {
+        self.binds
+            .as_ref()
+            .and_then(|binds| {
+                serde_json::from_value::<BTreeMap<String, BindCommands>>(binds.custom.clone()).ok()
+            })
+            .map(|custom| custom.into_iter().collect())
+            .unwrap_or_default()
     }
 
     pub fn update(
@@ -358,6 +448,18 @@ impl Tab {
             }
             Message::ViewerFps(value) => {
                 self.mode_form.viewer_fps = value;
+                Task::none()
+            }
+            Message::ViewerVirtual(on) => {
+                self.mode_form.viewer_source = if on {
+                    ViewerSource::Virtual
+                } else {
+                    ViewerSource::Monitor
+                };
+                Task::none()
+            }
+            Message::ViewerRefresh(value) => {
+                self.mode_form.viewer_refresh = value;
                 Task::none()
             }
             Message::ModeEdit(name) => {
@@ -589,6 +691,114 @@ impl Tab {
                     },
                 )
             }
+            Message::CustomKey(value) => {
+                self.custom_form.key = value;
+                Task::none()
+            }
+            Message::CustomAction(action) => {
+                self.custom_form.commands.perform(action);
+                Task::none()
+            }
+            Message::CustomEdit(key) => {
+                let Some(commands) = data
+                    .config
+                    .as_ref()
+                    .and_then(|profile| profile.binds.custom.get(&key))
+                else {
+                    return Task::none();
+                };
+                self.custom_form = CustomBindForm {
+                    original: Some(key.clone()),
+                    key,
+                    commands: text_editor::Content::with_text(&commands_text(commands)),
+                };
+                Task::none()
+            }
+            Message::CustomReset => {
+                self.custom_form = CustomBindForm::default();
+                Task::none()
+            }
+            Message::CustomSave => {
+                let key = self.custom_form.key.trim().to_string();
+                if let Err(err) = hyprmcsr_core::config::validate_bind_spec(&key) {
+                    return shared.fail_settings(
+                        SettingsTab::Modes,
+                        "modes.custom-bind",
+                        format!("Invalid hotkey: {err}"),
+                    );
+                }
+                let commands = match commands_from_text(&self.custom_form.commands.text()) {
+                    Ok(commands) => commands,
+                    Err(message) => {
+                        return shared.fail_settings(
+                            SettingsTab::Modes,
+                            "modes.custom-bind",
+                            message,
+                        );
+                    }
+                };
+                let Some(profile) = data.config.as_ref() else {
+                    return shared.fail_settings(
+                        SettingsTab::Modes,
+                        "modes.custom-bind",
+                        "Profile is not loaded yet.",
+                    );
+                };
+                let original = self.custom_form.original.clone();
+                if original.as_deref() != Some(key.as_str())
+                    && profile.binds.custom.contains_key(&key)
+                {
+                    return shared.fail_settings(
+                        SettingsTab::Modes,
+                        "modes.custom-bind",
+                        format!("A custom bind for “{key}” already exists."),
+                    );
+                }
+                data.begin_save();
+                let profile = data.config.as_mut().expect("profile checked above");
+                if let Some(original) = original.filter(|original| original != &key) {
+                    profile.binds.custom.remove(&original);
+                }
+                profile.binds.custom.insert(key, commands);
+                data.sync_advanced();
+                self.custom_form = CustomBindForm::default();
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "Custom bind saved.",
+                    "modes.custom-bind",
+                    SettingsTab::Modes,
+                    Reload::Config,
+                )
+            }
+            Message::RequestDeleteCustomBind(key) => {
+                data.confirm = Some((
+                    format!("Delete custom bind “{key}”?"),
+                    ConfirmAction::CustomBind(key),
+                ));
+                Task::none()
+            }
+            Message::ConfirmDeleteCustomBind(key) => {
+                data.confirm = None;
+                if data.config.is_none() {
+                    return Task::none();
+                }
+                data.begin_save();
+                let profile = data.config.as_mut().expect("profile checked above");
+                profile.binds.custom.remove(&key);
+                data.sync_advanced();
+                if self.custom_form.original.as_deref() == Some(key.as_str()) {
+                    self.custom_form = CustomBindForm::default();
+                }
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "Custom bind removed.",
+                    "modes.custom-bind",
+                    SettingsTab::Modes,
+                    Reload::Config,
+                )
+            }
         }
     }
 
@@ -755,6 +965,37 @@ impl Tab {
                     ]
                     .spacing(10),
                 )
+                .push({
+                    let virtual_on = self.mode_form.viewer_source.is_virtual();
+                    let mut source = row![
+                        checkbox(virtual_on)
+                            .label("Capture from a virtual output")
+                            .on_toggle(Message::ViewerVirtual),
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center);
+                    if virtual_on {
+                        source = source.push(
+                            text_input(
+                                "refresh, default = viewer monitor",
+                                &self.mode_form.viewer_refresh,
+                            )
+                            .on_input(Message::ViewerRefresh)
+                            .width(Length::Fixed(240.0)),
+                        );
+                    }
+                    source
+                })
+                .push(
+                    t_muted(
+                        "Off: the game stays on its monitor and the viewer captures that monitor \
+                         (only the visible band of a tall window). On: the game moves to a \
+                         headless output exactly the mode size, so the viewer sees the whole \
+                         window (F3 HUD above and below), but the game is no longer visible on \
+                         its own monitor. Needs a pixel size, not fullscreen.",
+                    )
+                    .size(11),
+                )
                 .push(
                     column![
                         t_muted("Overlay"),
@@ -860,7 +1101,105 @@ impl Tab {
             .spacing(10),
         );
 
-        column![modes_card, form, toggle].spacing(14).into()
+        let mut custom_list = column![].spacing(6);
+        let custom_rows = self.custom_rows();
+        if custom_rows.is_empty() {
+            custom_list = custom_list.push(t_muted("No custom binds yet."));
+        }
+        for (key, commands) in custom_rows {
+            custom_list = custom_list.push(
+                row![
+                    column![
+                        text(key.clone()).size(15),
+                        t_muted(custom_summary(&commands)).size(11),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                    tip(
+                        button(text("Edit"))
+                            .on_press(Message::CustomEdit(key.clone()))
+                            .style(style::secondary_button),
+                        "Load this custom bind into the form for editing.",
+                    ),
+                    tip(
+                        button(text("Delete"))
+                            .on_press(Message::RequestDeleteCustomBind(key.clone()))
+                            .style(style::danger_button),
+                        "Remove this custom bind after confirmation.",
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        let custom_binds = card(
+            column![
+                text("Custom binds").size(17),
+                t_muted(
+                    "Your own hotkeys for scripts and OBS actions. They are independent of the \
+                     modes; the binds-toggle hotkey mutes them too."
+                )
+                .size(12),
+                custom_list,
+            ]
+            .spacing(12),
+        );
+
+        let custom_title = match &self.custom_form.original {
+            Some(key) => format!("Edit custom bind “{key}”"),
+            None => "Add custom bind".to_string(),
+        };
+
+        let custom_form_card = card(
+            column![
+                text(custom_title).size(17),
+                column![
+                    t_muted("Hotkey"),
+                    text_input("e.g. ,F1", &self.custom_form.key)
+                        .on_input(Message::CustomKey)
+                        .width(Length::Fixed(220.0)),
+                ]
+                .spacing(4),
+                column![
+                    t_muted("Commands (one per line, run in parallel)"),
+                    text_editor(&self.custom_form.commands)
+                        .on_action(Message::CustomAction)
+                        .height(Length::Fixed(96.0))
+                        .padding(8),
+                ]
+                .spacing(4),
+                t_muted(
+                    "Each line runs through bash -c. Custom binds only work while a session is \
+                     running with binds enabled."
+                )
+                .size(11),
+                row![
+                    tip(
+                        button(text(if self.custom_form.original.is_some() {
+                            "Save bind"
+                        } else {
+                            "Add bind"
+                        }))
+                        .on_press(Message::CustomSave)
+                        .style(style::primary_button),
+                        "Save this hotkey and its commands to the profile.",
+                    ),
+                    tip(
+                        button(text("Reset form"))
+                            .on_press(Message::CustomReset)
+                            .style(style::secondary_button),
+                        "Clear the form without changing saved binds.",
+                    ),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10),
+        );
+
+        column![modes_card, form, custom_binds, custom_form_card, toggle]
+            .spacing(14)
+            .into()
     }
 }
 
@@ -1181,7 +1520,7 @@ mod tests {
         assert_eq!(viewer.size, None);
         assert_eq!(viewer.position, None);
 
-        // The virtual source survives a form round-trip (no GUI control yet).
+        // The virtual source survives a form round-trip.
         let mut virtual_form = form();
         virtual_form.viewer_source = ViewerSource::Virtual;
         virtual_form.viewer_refresh = "144".to_string();
@@ -1229,8 +1568,18 @@ mod tests {
         assert_eq!(viewer_from_form(&good_fps).unwrap().unwrap().fps, Some(144));
 
         let mut bad_refresh = form();
+        bad_refresh.viewer_source = ViewerSource::Virtual;
         bad_refresh.viewer_refresh = "0".to_string();
         assert!(viewer_from_form(&bad_refresh).is_err());
+        // Without the virtual output the (hidden) refresh is ignored.
+        bad_refresh.viewer_source = ViewerSource::Monitor;
+        assert_eq!(
+            viewer_from_form(&bad_refresh)
+                .unwrap()
+                .unwrap()
+                .virtual_refresh,
+            None
+        );
 
         let mut bad_size = form();
         bad_size.viewer_size = "960x".to_string();
@@ -1244,5 +1593,169 @@ mod tests {
         bad_crop.viewer_crop_x = "0".to_string();
         bad_crop.viewer_crop_y = "540".to_string();
         assert!(viewer_from_form(&bad_crop).is_err());
+    }
+
+    fn custom_form(key: &str, commands: &str) -> CustomBindForm {
+        CustomBindForm {
+            original: None,
+            key: key.to_string(),
+            commands: text_editor::Content::with_text(commands),
+        }
+    }
+
+    fn data_with_custom_bind(key: &str, commands: &[&str]) -> Data {
+        let mut profile = Profile::default();
+        let commands = commands
+            .iter()
+            .map(|command| command.to_string())
+            .collect::<Vec<_>>();
+        let bind = if commands.len() == 1 {
+            BindCommands::One(commands[0].clone())
+        } else {
+            BindCommands::Many(commands)
+        };
+        profile.binds.custom.insert(key.to_string(), bind);
+        Data {
+            config: Some(profile),
+            ..Data::default()
+        }
+    }
+
+    #[test]
+    fn custom_commands_parse_one_command_per_line() {
+        assert_eq!(
+            commands_from_text("echo one\n").unwrap().commands(),
+            vec!["echo one"]
+        );
+        let many = commands_from_text("  a  \n\n b \n").unwrap();
+        assert_eq!(many.commands(), vec!["a", "b"]);
+        assert!(commands_from_text(" \n\t\n").is_err());
+    }
+
+    #[test]
+    fn custom_bind_save_writes_string_or_list() {
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab {
+            custom_form: custom_form(",F1", "echo one"),
+            ..Tab::default()
+        };
+
+        let _ = tab.update(Message::CustomSave, &mut data, &mut shared);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert!(shared.busy, "a successful save starts config.replace");
+        assert!(
+            tab.custom_form.key.is_empty(),
+            "the form resets after a save"
+        );
+        let profile = data.config.as_ref().expect("profile");
+        assert_eq!(profile.binds.custom[",F1"].commands(), vec!["echo one"]);
+
+        tab.custom_form = custom_form(",F2", "a\nb");
+        let _ = tab.update(Message::CustomSave, &mut data, &mut shared);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let profile = data.config.as_ref().expect("profile");
+        assert_eq!(profile.binds.custom[",F2"].commands(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn custom_bind_duplicate_key_is_refused_without_mutation() {
+        let mut data = data_with_custom_bind(",F1", &["old"]);
+        let before = serde_json::to_value(data.config.as_ref().expect("profile"))
+            .expect("serialize profile");
+        let mut shared = Shared::default();
+        let mut tab = Tab {
+            custom_form: custom_form(",F1", "new"),
+            ..Tab::default()
+        };
+
+        let _ = tab.update(Message::CustomSave, &mut data, &mut shared);
+
+        assert!(
+            shared.error_text().contains("already exists"),
+            "{}",
+            shared.error_text()
+        );
+        assert!(!shared.busy, "no config.replace is started");
+        let after = serde_json::to_value(data.config.as_ref().expect("profile"))
+            .expect("serialize profile");
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn custom_bind_edit_and_rename_moves_the_entry() {
+        let mut data = data_with_custom_bind(",F1", &["a", "b"]);
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        let _ = tab.update(
+            Message::CustomEdit(",F1".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.custom_form.original.as_deref(), Some(",F1"));
+        assert_eq!(tab.custom_form.key, ",F1");
+        assert_eq!(tab.custom_form.commands.text(), "a\nb");
+
+        let _ = tab.update(
+            Message::CustomKey(",F2".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::CustomSave, &mut data, &mut shared);
+
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert!(shared.busy);
+        let profile = data.config.as_ref().expect("profile");
+        assert!(!profile.binds.custom.contains_key(",F1"));
+        assert_eq!(profile.binds.custom[",F2"].commands(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn custom_bind_delete_needs_confirmation() {
+        let mut data = data_with_custom_bind(",F1", &["x"]);
+        let mut shared = Shared::default();
+        let mut tab = Tab {
+            custom_form: CustomBindForm {
+                original: Some(",F1".to_string()),
+                ..custom_form(",F1", "x")
+            },
+            ..Tab::default()
+        };
+
+        let _ = tab.update(
+            Message::RequestDeleteCustomBind(",F1".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        match data.confirm.as_ref().map(|(_, action)| action) {
+            Some(ConfirmAction::CustomBind(key)) => assert_eq!(key, ",F1"),
+            _ => panic!("expected a custom-bind confirmation"),
+        }
+        assert!(
+            data.config
+                .as_ref()
+                .is_some_and(|profile| profile.binds.custom.contains_key(",F1")),
+            "the bind is still there before confirmation"
+        );
+
+        let _ = tab.update(
+            Message::ConfirmDeleteCustomBind(",F1".to_string()),
+            &mut data,
+            &mut shared,
+        );
+
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert!(shared.busy);
+        assert!(data.confirm.is_none());
+        assert!(
+            tab.custom_form.original.is_none(),
+            "the deleted form resets"
+        );
+        let profile = data.config.as_ref().expect("profile");
+        assert!(!profile.binds.custom.contains_key(",F1"));
     }
 }
