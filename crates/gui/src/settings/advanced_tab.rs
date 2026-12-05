@@ -1,5 +1,5 @@
-use iced::widget::{button, column, container, row, text, text_editor};
-use iced::{Alignment, Element, Fill, Length, Task};
+use iced::widget::{button, column, container, row, rule, text, text_editor, text_input};
+use iced::{Alignment, Element, Fill, Font, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
@@ -14,6 +14,7 @@ use hyprmcsr_core::protocol::{Request, ValidateReport};
 #[derive(Default)]
 pub struct Tab {
     pub expanded: bool,
+    pub new_on_destroy: String,
 }
 
 #[derive(Debug, Clone)]
@@ -24,11 +25,20 @@ pub enum Message {
     AdvancedSave,
     AdvancedReload,
     AdvancedExpand,
+    OnDestroyInput(String),
+    OnDestroyAdd,
+    OnDestroyRemove(usize),
 }
 
 impl Message {
     pub fn requires_unlocked(&self) -> bool {
-        matches!(self, Message::AdvancedAction(_) | Message::AdvancedSave)
+        matches!(
+            self,
+            Message::AdvancedAction(_)
+                | Message::AdvancedSave
+                | Message::OnDestroyAdd
+                | Message::OnDestroyRemove(_)
+        )
     }
 }
 
@@ -129,6 +139,51 @@ impl Tab {
                 data.sync_advanced();
                 settings::config_task(&shared.profile)
             }
+            Message::OnDestroyInput(value) => {
+                self.new_on_destroy = value;
+                Task::none()
+            }
+            Message::OnDestroyAdd => {
+                let command = self.new_on_destroy.trim().to_string();
+                if command.is_empty() {
+                    return Task::none();
+                }
+                data.begin_save();
+                let Some(profile) = data.config.as_mut() else {
+                    data.clear_save();
+                    return Task::none();
+                };
+                profile
+                    .on_destroy
+                    .push(hyprmcsr_core::config::Command::Simple(command));
+                self.new_on_destroy.clear();
+                save_on_destroy(
+                    data,
+                    shared,
+                    "Session-end command added.",
+                    "advanced.on-destroy-add",
+                )
+            }
+            Message::OnDestroyRemove(index) => {
+                let valid = data
+                    .config
+                    .as_ref()
+                    .map(|profile| index < profile.on_destroy.len())
+                    .unwrap_or(false);
+                if !valid {
+                    return Task::none();
+                }
+                data.begin_save();
+                if let Some(profile) = data.config.as_mut() {
+                    profile.on_destroy.remove(index);
+                }
+                save_on_destroy(
+                    data,
+                    shared,
+                    "Session-end command removed.",
+                    "advanced.on-destroy-remove",
+                )
+            }
         }
     }
 
@@ -161,15 +216,20 @@ impl Tab {
         let warnings = warnings_banner(&data.warnings);
 
         if self.expanded {
-            return json_editor::expanded(
-                "Full profile JSON",
-                "Expanded editor. Validated before writing and replaced atomically.",
-                &data.advanced_json,
-                Message::AdvancedAction,
-                warnings,
-                actions.into(),
-                Message::AdvancedExpand,
-            );
+            return column![
+                json_editor::expanded(
+                    "Full profile JSON",
+                    "Expanded editor. Validated before writing and replaced atomically.",
+                    &data.advanced_json,
+                    Message::AdvancedAction,
+                    warnings,
+                    actions.into(),
+                    Message::AdvancedExpand,
+                ),
+                self.on_destroy_card(data),
+            ]
+            .spacing(14)
+            .into();
         }
 
         let mut content = column![
@@ -196,8 +256,91 @@ impl Tab {
                 .padding(8),
         );
         content = content.push(actions);
-        card(content)
+        column![card(content), self.on_destroy_card(data)]
+            .spacing(14)
+            .into()
     }
+
+    /// Structured editor for the profile's `onDestroy` list, kept at the very
+    /// bottom of the Advanced tab. Programs and Kanata also append managed
+    /// stop commands here, so the list shows every entry.
+    fn on_destroy_card<'a>(&self, data: &'a Data) -> Element<'a, Message> {
+        let commands = data
+            .config
+            .as_ref()
+            .map(|profile| profile.on_destroy.as_slice())
+            .unwrap_or(&[]);
+        let mut list = column![].spacing(6);
+        if commands.is_empty() {
+            list = list.push(t_muted("No commands run when the session ends yet.").size(11));
+        }
+        for (index, command) in commands.iter().enumerate() {
+            list = list.push(
+                row![
+                    text(command.exec().to_string())
+                        .font(Font::MONOSPACE)
+                        .size(11)
+                        .width(Fill),
+                    tip(
+                        button(text("Remove"))
+                            .on_press(Message::OnDestroyRemove(index))
+                            .style(style::danger_button),
+                        "Remove this command from onDestroy.",
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        card(
+            column![
+                text("Session end commands (onDestroy)").size(17),
+                t_muted(
+                    "Run when the session stops. Programs and Kanata add managed stop commands \
+                     here as well.",
+                )
+                .size(12),
+                list,
+                rule::horizontal(1),
+                row![
+                    text_input("Command to run when the session ends", &self.new_on_destroy)
+                        .on_input(Message::OnDestroyInput)
+                        .width(Fill),
+                    tip(
+                        button(text("Add"))
+                            .on_press(Message::OnDestroyAdd)
+                            .style(style::primary_button),
+                        "Append a command to the profile's onDestroy list.",
+                    ),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10),
+        )
+    }
+}
+
+fn save_on_destroy(
+    data: &mut Data,
+    shared: &mut Shared,
+    label: &str,
+    action: &str,
+) -> Task<app::Message> {
+    let Some(profile) = data.config.as_ref() else {
+        return Task::none();
+    };
+    let Ok(value) = serde_json::to_value(profile) else {
+        return Task::none();
+    };
+    settings::save_config_value(
+        shared,
+        value,
+        label,
+        action,
+        SettingsTab::Advanced,
+        Reload::Config,
+    )
 }
 
 fn warnings_banner<'a>(warnings: &'a [String]) -> Option<Element<'a, Message>> {
@@ -231,6 +374,7 @@ mod tests {
     use super::{Message, Tab, parse_advanced};
     use crate::app::Shared;
     use crate::settings::Data;
+    use hyprmcsr_core::config::Profile;
     use hyprmcsr_core::protocol::ValidateReport;
     use iced::widget::text_editor;
     use serde_json::{Value, json};
@@ -309,5 +453,30 @@ mod tests {
     #[test]
     fn advanced_payload_rejects_non_profile_json() {
         assert!(parse_advanced(r#"{"onStart": "not-a-list"}"#).is_err());
+    }
+
+    #[test]
+    fn adds_and_removes_on_destroy_commands() {
+        let mut tab = Tab::default();
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::OnDestroyInput("echo bye".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::OnDestroyAdd, &mut data, &mut shared);
+
+        let profile = data.config.as_ref().expect("profile");
+        assert_eq!(profile.on_destroy.len(), 1);
+        assert_eq!(profile.on_destroy[0].exec(), "echo bye");
+        assert!(tab.new_on_destroy.is_empty());
+
+        let _ = tab.update(Message::OnDestroyRemove(0), &mut data, &mut shared);
+        assert!(data.config.as_ref().expect("profile").on_destroy.is_empty());
     }
 }
