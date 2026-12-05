@@ -11,6 +11,8 @@ use crate::state::StateStore;
 use crate::state_machine::{binds_allowed_reason, read_live, wall_lock_from_env};
 use crate::viewer;
 
+/// GL max texture size. Minecraft renders into a framebuffer of the window
+/// size in physical pixels, so a mode that needs more than this crashes.
 const MAX_PHYSICAL_SIZE: f64 = 16384.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,14 +133,14 @@ fn switch_impl(
     validate_size(size)?;
 
     let client = hypr.window(&window_address)?.ok_or(Error::WindowNotFound)?;
+    let monitor_id = client.monitor.as_deref().ok_or_else(|| {
+        Error::Mode("cannot determine the monitor of the Minecraft window".to_string())
+    })?;
+    let monitor = hypr
+        .monitor_by_id_or_name(monitor_id)?
+        .ok_or_else(|| Error::Mode(format!("monitor {monitor_id:?} not found")))?;
     let mut placement = WindowPlacement::Centered;
     let (width, height) = if size == "fullscreen" {
-        let monitor_id = client.monitor.as_deref().ok_or_else(|| {
-            Error::Mode("cannot determine the monitor of the Minecraft window".to_string())
-        })?;
-        let monitor = hypr
-            .monitor_by_id_or_name(monitor_id)?
-            .ok_or_else(|| Error::Mode(format!("monitor {monitor_id:?} not found")))?;
         let (w, h) = monitor.logical_size();
         // Anchor fullscreen at the monitor's top-left corner: the window
         // covers the full monitor and layer surfaces like waybar simply
@@ -154,23 +156,14 @@ fn switch_impl(
         let (w, h) = size
             .split_once('x')
             .ok_or_else(|| Error::Mode(format!("invalid size {size:?}")))?;
-        (
-            w.parse::<u32>()
-                .map_err(|_| Error::Mode(format!("invalid width in {size:?}")))?,
-            h.parse::<u32>()
-                .map_err(|_| Error::Mode(format!("invalid height in {size:?}")))?,
-        )
+        let width = w
+            .parse::<u32>()
+            .map_err(|_| Error::Mode(format!("invalid width in {size:?}")))?;
+        let height = h
+            .parse::<u32>()
+            .map_err(|_| Error::Mode(format!("invalid height in {size:?}")))?;
+        scaled_logical_size(size, width, height, &monitor.name, monitor.scale)?
     };
-
-    if size != "fullscreen" {
-        let monitor_id = client.monitor.as_deref().ok_or_else(|| {
-            Error::Mode("cannot determine the monitor of the Minecraft window".to_string())
-        })?;
-        let monitor = hypr
-            .monitor_by_id_or_name(monitor_id)?
-            .ok_or_else(|| Error::Mode(format!("monitor {monitor_id:?} not found")))?;
-        validate_scaled_size(size, width, height, monitor.scale)?;
-    }
 
     let sensitivity = target
         .sensitivity
@@ -263,7 +256,17 @@ fn switch_impl(
         }
     }
 
-    info!(previous, next, width, height, exact, "mode applied");
+    // `width`/`height` are the requested logical window size; `size` stays the
+    // configured game pixel size that hooks and the GUI know.
+    info!(
+        previous,
+        next,
+        mode_size = size,
+        width,
+        height,
+        exact,
+        "mode applied"
+    );
     Ok(ModeOutcome {
         changed: previous != next,
         previous,
@@ -272,27 +275,50 @@ fn switch_impl(
     })
 }
 
-/// Rejects a window size that the monitor scale would turn into more than
-/// 16384 physical pixels or a non-integer logical size. Minecraft renders in
-/// physical pixels under XWayland, so such a resize crashes the game instead
-/// of merely looking wrong.
-fn validate_scaled_size(size: &str, width: u32, height: u32, scale: f64) -> Result<()> {
+/// Converts a configured game pixel size into the logical window size
+/// Hyprland expects. Hyprland window geometry is in logical layout pixels,
+/// while under XWayland with `xwayland:force_zero_scaling` the game renders in
+/// physical pixels (`logical * monitor scale`). Dividing by the scale keeps
+/// `size` meaning the game's pixel size.
+///
+/// Refuses sizes whose logical size is not whole, and sizes above the GL
+/// texture limit; both would crash the game instead of merely looking wrong.
+fn scaled_logical_size(
+    size: &str,
+    width: u32,
+    height: u32,
+    monitor_name: &str,
+    scale: f64,
+) -> Result<(u32, u32)> {
     let scale = if scale == 0.0 { 1.0 } else { scale };
-    let physical_width = width as f64 * scale;
-    let physical_height = height as f64 * scale;
-    if physical_width > MAX_PHYSICAL_SIZE || physical_height > MAX_PHYSICAL_SIZE {
-        return Err(Error::Mode(format!(
-            "size {size} at monitor scale {scale} is {physical_width}x{physical_height} physical pixels, above the {MAX_PHYSICAL_SIZE} limit"
-        )));
-    }
     let logical_width = width as f64 / scale;
     let logical_height = height as f64 / scale;
-    if !is_whole(logical_width) || !is_whole(logical_height) {
+    let logical_size = format!(
+        "{}x{}",
+        format_dimension(logical_width),
+        format_dimension(logical_height)
+    );
+    if width as f64 > MAX_PHYSICAL_SIZE || height as f64 > MAX_PHYSICAL_SIZE {
         return Err(Error::Mode(format!(
-            "size {size} at monitor scale {scale} has a non-integer logical size of {logical_width}x{logical_height}"
+            "mode size {size} on monitor {monitor_name} (scale {scale}) exceeds the {MAX_PHYSICAL_SIZE} GL texture limit (logical size {logical_size}); use a smaller mode size"
         )));
     }
-    Ok(())
+    if !is_whole(logical_width) || !is_whole(logical_height) {
+        return Err(Error::Mode(format!(
+            "mode size {size} on monitor {monitor_name} (scale {scale}) needs the non-whole logical size {logical_size}; use a monitor with scale 1.0 or set the monitor scale to 1 for the session"
+        )));
+    }
+    Ok((logical_width.round() as u32, logical_height.round() as u32))
+}
+
+/// Formats a possibly fractional pixel count without floating-point noise.
+fn format_dimension(value: f64) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    if is_whole(rounded) {
+        format!("{}", rounded as i64)
+    } else {
+        format!("{rounded}")
+    }
 }
 
 fn is_whole(value: f64) -> bool {
@@ -446,5 +472,69 @@ mod tests {
                 .as_hypr_value(),
             "0.5"
         );
+    }
+
+    #[test]
+    fn scaled_size_divides_game_pixels_by_monitor_scale() {
+        // `size` stays the game's pixel size; Hyprland gets logical pixels.
+        assert_eq!(
+            scaled_logical_size("350x750", 350, 750, "DP-1", 1.0).unwrap(),
+            (350, 750)
+        );
+        assert_eq!(
+            scaled_logical_size("350x750", 350, 750, "DP-1", 1.25).unwrap(),
+            (280, 600)
+        );
+        assert_eq!(
+            scaled_logical_size("900x1500", 900, 1500, "DP-1", 1.5).unwrap(),
+            (600, 1000)
+        );
+        assert_eq!(
+            scaled_logical_size("350x750", 350, 750, "DP-1", 2.0).unwrap(),
+            (175, 375)
+        );
+        // The GL limit itself is still renderable.
+        assert_eq!(
+            scaled_logical_size("16384x16384", 16384, 16384, "DP-1", 1.0).unwrap(),
+            (16384, 16384)
+        );
+        // A monitor reporting scale 0 is treated as unscaled (defensive).
+        assert_eq!(
+            scaled_logical_size("350x750", 350, 750, "DP-1", 0.0).unwrap(),
+            (350, 750)
+        );
+        assert_eq!(
+            scaled_logical_size("384x16384", 384, 16384, "DP-1", 0.0).unwrap(),
+            (384, 16384)
+        );
+    }
+
+    #[test]
+    fn scaled_size_refuses_non_whole_logical_sizes() {
+        let err = scaled_logical_size("384x16384", 384, 16384, "DP-1", 1.25)
+            .unwrap_err()
+            .to_string();
+        for needle in ["384x16384", "DP-1", "1.25", "307.2x13107.2", "scale 1.0"] {
+            assert!(err.contains(needle), "{needle:?} missing from {err}");
+        }
+
+        let err = scaled_logical_size("350x750", 350, 750, "DP-1", 1.5)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("233.33x500"), "{err}");
+        assert!(err.contains("monitor scale to 1"), "{err}");
+    }
+
+    #[test]
+    fn scaled_size_refuses_sizes_above_the_gl_limit() {
+        let err = scaled_logical_size("384x20480", 384, 20480, "DP-1", 1.0)
+            .unwrap_err()
+            .to_string();
+        for needle in ["384x20480", "DP-1", "16384"] {
+            assert!(err.contains(needle), "{needle:?} missing from {err}");
+        }
+        assert!(scaled_logical_size("16385x750", 16385, 750, "DP-1", 1.0).is_err());
+        // The configured size is the game's pixel size: scaling cannot rescue it.
+        assert!(scaled_logical_size("384x20480", 384, 20480, "DP-1", 2.0).is_err());
     }
 }

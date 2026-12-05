@@ -182,7 +182,10 @@ fn mode_switch_refuses_boat_eye_on_scaled_monitor() {
         .expect_err("384x16384 at scale 1.25 must be refused");
     let message = err.to_string();
     assert!(message.contains("384x16384"), "{message}");
+    assert!(message.contains("DP-1"), "{message}");
     assert!(message.contains("1.25"), "{message}");
+    assert!(message.contains("307.2x13107.2"), "{message}");
+    assert!(message.contains("scale 1.0"), "{message}");
     assert_eq!(store.current_mode().unwrap(), "tall");
 
     let calls = fs::read_to_string(&fixture.calls).unwrap_or_default();
@@ -208,8 +211,9 @@ fn mode_switch_allows_tall_on_scaled_monitor() {
     assert_eq!(store.current_mode().unwrap(), "tall");
 
     let calls = fs::read_to_string(&fixture.calls).unwrap();
+    // 350x750 game pixels are 280x600 logical pixels at scale 1.25.
     assert!(
-        calls.contains("resizewindowpixel exact 350 750,address:0x1"),
+        calls.contains("resizewindowpixel exact 280 600,address:0x1"),
         "{calls}"
     );
 }

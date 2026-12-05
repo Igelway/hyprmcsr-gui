@@ -160,7 +160,7 @@ current contract.
 
   "modeSwitch": {
     "default": {
-      "size": "fullscreen",            // "WxH" | "fullscreen"
+      "size": "fullscreen",            // "WxH" game pixels | "fullscreen"
       "sensitivity": "0.0",            // string OR number, optional
       "onEnter": [ Command, ... ],
       "onExit":  [ Command, ... ],
@@ -239,6 +239,32 @@ outside the daemon from a terminal that can prompt.
 
 Sensitivity accepts string or number and is re-emitted in the same JSON shape.
 It is only passed to Hyprland when configured (not empty and not `null`).
+
+### Mode sizes (`modeSwitch.*.size`)
+
+`size` is the game's pixel size, not a Hyprland window size: `384x16384` means
+the game renders into a 384x16384 framebuffer. Hyprland window geometry is in
+logical layout pixels, and under XWayland with `xwayland:force_zero_scaling`
+the game renders in physical pixels (`logical * monitor scale`). For a mode that
+is not `fullscreen` the core therefore requests `size / monitor scale` from
+Hyprland, so the game still renders exactly at `size`:
+
+| `size` | scale 1 | scale 1.25 | scale 1.5 | scale 2 |
+|---|---|---|---|---|
+| `350x750` | 350x750 | 280x600 | refused | 175x375 |
+| `384x16384` | 384x16384 | refused | refused | 192x8192 |
+
+Two cases are refused with an error, and the game keeps running without a
+resize:
+
+- `size / scale` is not a whole logical size (350/1.5 = 233.33, 384/1.25 =
+  307.2). Hyprland would round it, so the configured pixels could not be hit.
+- `size` itself exceeds 16384 in either dimension (e.g. `384x20480`), the GL max
+  texture size. Such a framebuffer cannot be created and crashes Minecraft.
+
+Modes that need an exact pixel size (Boat Eye) therefore need a monitor with
+scale 1.0, or the monitor scale set to 1 for the session. `fullscreen` is
+unaffected: it fills the monitor and scales with it.
 
 ### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
 
