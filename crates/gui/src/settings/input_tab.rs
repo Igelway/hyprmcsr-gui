@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use iced::keyboard::{self, key};
 use iced::widget::{
-    Stack, button, column, container, row, scrollable, space, text, text_editor, text_input,
+    Stack, button, column, container, row, rule, scrollable, space, text, text_editor, text_input,
     toggler,
 };
 use iced::{Alignment, Element, Fill, Font, Length, Task};
@@ -39,6 +39,25 @@ impl LegendLayout {
             LegendLayout::Qwerty => "QWERTY",
             LegendLayout::Qwertz => "QWERTZ",
             LegendLayout::Azerty => "AZERTY",
+        }
+    }
+}
+
+/// The three secondary tools that used to be separate collapsible cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BottomTab {
+    #[default]
+    Import,
+    Export,
+    Advanced,
+}
+
+impl BottomTab {
+    fn label(self) -> &'static str {
+        match self {
+            BottomTab::Import => "Import",
+            BottomTab::Export => "Export",
+            BottomTab::Advanced => "Advanced",
         }
     }
 }
@@ -180,9 +199,7 @@ pub struct Tab {
     pub show_setup: bool,
     pub show_numpad: bool,
     pub show_preview: bool,
-    pub show_import: bool,
-    pub show_export: bool,
-    pub show_advanced: bool,
+    pub bottom_tab: BottomTab,
     pub dirty: bool,
     pub pending_import: Option<String>,
     pub load_status: Option<String>,
@@ -214,9 +231,7 @@ impl Default for Tab {
             show_setup: false,
             show_numpad: false,
             show_preview: false,
-            show_import: false,
-            show_export: false,
-            show_advanced: false,
+            bottom_tab: BottomTab::default(),
             dirty: false,
             pending_import: None,
             load_status: None,
@@ -261,9 +276,7 @@ pub enum Message {
     ToggleNumpad(bool),
     ShowSetup(bool),
     ShowPreview(bool),
-    ShowImport(bool),
-    ShowExport(bool),
-    ShowAdvanced(bool),
+    SelectBottomTab(BottomTab),
     SetRawMode(bool),
     UseVisualEditor,
     RawAction(text_editor::Action),
@@ -705,16 +718,8 @@ impl Tab {
                 self.show_preview = value;
                 Task::none()
             }
-            Message::ShowImport(value) => {
-                self.show_import = value;
-                Task::none()
-            }
-            Message::ShowExport(value) => {
-                self.show_export = value;
-                Task::none()
-            }
-            Message::ShowAdvanced(value) => {
-                self.show_advanced = value;
+            Message::SelectBottomTab(tab) => {
+                self.bottom_tab = tab;
                 Task::none()
             }
             Message::SetRawMode(enabled) => {
@@ -724,7 +729,7 @@ impl Tab {
                         self.raw = text_editor::Content::with_text(&preview);
                     }
                     self.raw_mode = true;
-                    self.show_advanced = true;
+                    self.bottom_tab = BottomTab::Advanced;
                 } else {
                     self.use_visual();
                 }
@@ -1234,8 +1239,7 @@ impl Tab {
                             None => {
                                 self.raw = text_editor::Content::with_text(&report.config);
                                 self.raw_mode = true;
-                                self.show_advanced = true;
-                                self.show_import = true;
+                                self.bottom_tab = BottomTab::Advanced;
                             }
                         }
                         self.dirty = true;
@@ -1500,9 +1504,7 @@ impl Tab {
             .push(card(self.board_view(shared)))
             .push(card(self.list_view()))
             .push(self.apply_card(applied))
-            .push(self.import_card())
-            .push(self.export_card())
-            .push(self.advanced_card())
+            .push(self.more_card())
             .push(
                 t_muted(format!(
                     "Editing {}. Legend changes only on-screen labels, never stored Kanata names.",
@@ -1727,17 +1729,31 @@ impl Tab {
         card(content)
     }
 
-    fn import_card(&self) -> Element<'_, Message> {
-        let header = row![
-            text("Import").size(15),
-            space::horizontal(),
-            button(text(if self.show_import { "Hide" } else { "Show" }))
-                .on_press(Message::ShowImport(!self.show_import))
-                .style(style::secondary_button),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        let mut content = column![header].spacing(8);
+    fn more_card(&self) -> Element<'_, Message> {
+        let mut tabs = row![].spacing(6);
+        for tab in [BottomTab::Import, BottomTab::Export, BottomTab::Advanced] {
+            let style_fn = if self.bottom_tab == tab {
+                style::tab_active
+            } else {
+                style::tab_button
+            };
+            tabs = tabs.push(
+                button(text(tab.label()))
+                    .padding(6)
+                    .on_press(Message::SelectBottomTab(tab))
+                    .style(style_fn),
+            );
+        }
+        let body = match self.bottom_tab {
+            BottomTab::Import => self.import_view(),
+            BottomTab::Export => self.export_view(),
+            BottomTab::Advanced => self.advanced_view(),
+        };
+        card(column![tabs, rule::horizontal(1), body].spacing(10))
+    }
+
+    fn import_view(&self) -> Element<'_, Message> {
+        let mut content = column![].spacing(8);
         if let Some(path) = &self.pending_import {
             content = content.push(
                 container(
@@ -1780,136 +1796,111 @@ impl Tab {
                 .align_y(Alignment::Center),
             );
         }
-        if self.show_import {
-            content = content.push(
-                row![
-                    text_input("~/path/to/kanata.kbd", &self.import_path)
-                        .on_input(Message::ImportPath)
-                        .width(Fill),
-                    button(text("Browse…"))
-                        .on_press(Message::OpenImportPicker)
-                        .style(style::secondary_button),
-                    button(text("Import"))
-                        .on_press(Message::Import)
-                        .style(style::secondary_button),
-                ]
-                .spacing(8),
-            );
-            content = content.push(
-                t_muted("Loaded into the editor only; nothing is written until Apply.").size(11),
-            );
-        }
-        card(content)
+        content = content.push(
+            row![
+                text_input("~/path/to/kanata.kbd", &self.import_path)
+                    .on_input(Message::ImportPath)
+                    .width(Fill),
+                button(text("Browse…"))
+                    .on_press(Message::OpenImportPicker)
+                    .style(style::secondary_button),
+                button(text("Import"))
+                    .on_press(Message::Import)
+                    .style(style::secondary_button),
+            ]
+            .spacing(8),
+        );
+        content = content
+            .push(t_muted("Loaded into the editor only; nothing is written until Apply.").size(11));
+        content.into()
     }
 
-    fn export_card(&self) -> Element<'_, Message> {
-        let header = row![
-            text("Export").size(15),
-            space::horizontal(),
-            button(text(if self.show_export { "Hide" } else { "Show" }))
-                .on_press(Message::ShowExport(!self.show_export))
-                .style(style::secondary_button),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        let mut content = column![header].spacing(8);
-        if self.show_export {
-            content = content.push(
-                row![
-                    text_input("~/hyprmcsr-kanata.kbd", &self.export_path)
-                        .on_input(Message::ExportPath)
-                        .width(Fill),
-                    button(text("Browse…"))
-                        .on_press(Message::OpenExportPicker)
-                        .style(style::secondary_button),
-                    button(text("Export a copy"))
-                        .on_press(Message::Export)
-                        .style(style::secondary_button),
-                ]
-                .spacing(8),
-            );
-            content = content.push(t_muted("Refuses to overwrite an existing file.").size(11));
-        }
+    fn export_view(&self) -> Element<'_, Message> {
+        let mut content = column![].spacing(8);
+        content = content.push(
+            row![
+                text_input("~/hyprmcsr-kanata.kbd", &self.export_path)
+                    .on_input(Message::ExportPath)
+                    .width(Fill),
+                button(text("Browse…"))
+                    .on_press(Message::OpenExportPicker)
+                    .style(style::secondary_button),
+                button(text("Export a copy"))
+                    .on_press(Message::Export)
+                    .style(style::secondary_button),
+            ]
+            .spacing(8),
+        );
+        content = content.push(t_muted("Refuses to overwrite an existing file.").size(11));
         if let Some(status) = &self.export_status {
             content = content.push(t_ok(status.clone()).size(11));
         }
-        card(content)
+        content.into()
     }
 
-    fn advanced_card(&self) -> Element<'_, Message> {
-        let header = row![
-            text("Advanced / raw config").size(15),
-            space::horizontal(),
-            button(text(if self.show_advanced { "Hide" } else { "Show" }))
-                .on_press(Message::ShowAdvanced(!self.show_advanced))
-                .style(style::secondary_button),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        let mut content = column![header].spacing(8);
-        if self.show_advanced {
-            content = content.push(
-                t_muted(
-                    "Other layer formats, macros, deflocalkeys and tap-hold belong here or in the \
+    fn advanced_view(&self) -> Element<'_, Message> {
+        let mut content = column![].spacing(8);
+        content = content.push(
+            t_muted(
+                "Other layer formats, macros, deflocalkeys and tap-hold belong here or in the \
                      manual profile integration, not the simple visual editor.",
-                )
+            )
+            .size(11),
+        );
+        content = content.push(
+            row![
+                t_muted(if self.raw_mode {
+                    "Raw mode applies the text unchanged apart from the managed marker."
+                } else {
+                    "Raw mode accepts any Kanata config, including macros and layers."
+                })
                 .size(11),
-            );
+                space::horizontal(),
+                button(text(if self.raw_mode {
+                    "Use visual editor"
+                } else {
+                    "Edit raw config"
+                }))
+                .on_press(if self.raw_mode {
+                    Message::UseVisualEditor
+                } else {
+                    Message::SetRawMode(true)
+                })
+                .style(style::secondary_button),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        if self.raw_mode {
             content = content.push(
-                row![
-                    t_muted(if self.raw_mode {
-                        "Raw mode applies the text unchanged apart from the managed marker."
-                    } else {
-                        "Raw mode accepts any Kanata config, including macros and layers."
-                    })
-                    .size(11),
-                    space::horizontal(),
-                    button(text(if self.raw_mode {
-                        "Use visual editor"
-                    } else {
-                        "Edit raw config"
-                    }))
-                    .on_press(if self.raw_mode {
-                        Message::UseVisualEditor
-                    } else {
-                        Message::SetRawMode(true)
-                    })
-                    .style(style::secondary_button),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-            if self.raw_mode {
-                content = content.push(
-                    text_editor(&self.raw)
-                        .on_action(Message::RawAction)
-                        .height(Length::Fixed(220.0))
-                        .padding(10),
-                );
-            }
-            content = content.push(
-                t_muted(
-                    "The default layer is active at startup; the toggle key switches to the \
-                     remap layer.",
-                )
-                .size(11),
-            );
-            content = content.push(
-                row![
-                    text_input("Custom kanata executable path", &self.custom_executable)
-                        .on_input(Message::CustomExecutable)
-                        .width(Fill),
-                    tip(
-                        button(text("Save path"))
-                            .on_press(Message::SaveExecutable)
-                            .style(style::secondary_button),
-                        "Remember the custom Kanata executable path.",
-                    ),
-                ]
-                .spacing(8),
+                text_editor(&self.raw)
+                    .on_action(Message::RawAction)
+                    .height(Length::Fixed(220.0))
+                    .padding(10),
             );
         }
-        card(content)
+        content = content.push(
+            t_muted(
+                "The default layer is active at startup; the toggle key switches to the \
+                     remap layer.",
+            )
+            .size(11),
+        );
+        content = content.push(
+            row![
+                text_input("Custom kanata executable path", &self.custom_executable)
+                    .on_input(Message::CustomExecutable)
+                    .width(Fill),
+                tip(
+                    button(text("Save path"))
+                        .on_press(Message::SaveExecutable)
+                        .style(style::secondary_button),
+                    "Remember the custom Kanata executable path.",
+                ),
+            ]
+            .spacing(8),
+        );
+        content.into()
     }
 
     fn board_view(&self, shared: &Shared) -> Element<'_, Message> {
