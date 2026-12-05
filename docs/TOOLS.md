@@ -318,8 +318,7 @@ For the Linux viewer the rects can be **computed** from values we already have:
 - **Effective GUI scale.** The F3 overlay scales with the `GUI Scale` setting
   (1.16.1 has no separate debug scale; the `debugGuiScale` option only exists in
   newer versions, 26.3+). Runners normally use a **fixed** scale, not `Auto`:
-  community convention is **3 at 1080p** (2 or 4 also appear at 1440p); `Auto` is
-  rare (practice, not rule). Read `guiScale` from `options.txt`; the option is a
+  community convention is **3 at 1080p**; `Auto` is rare (practice, not rule). Read `guiScale` from `options.txt`; the option is a
   **ceiling** and the game stops below it on small framebuffers (it counts up
   while `W/scale ≥ 320` and `H/scale ≥ 240`). On the 384-wide boat-eye
   framebuffer the effective scale is therefore `1` — which is what the small
