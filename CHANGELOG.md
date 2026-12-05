@@ -2,6 +2,36 @@
 
 All notable changes are documented here. Versions come from git tags.
 
+## [0.3.3] - 2026-12-05
+
+### Added
+
+- **gui:** Merge input tools into tabs and add onDestroy editor
+- **helper:** Float run-jar helper windows
+- **viewer:** Capture a virtual output the size of the mode
+- **updater:** Add verified install-kind aware updates
+- **gui:** Edit onDestroy commands and use edit/delete icons
+- **mcsr:** Finish first-class MCSR Launcher support
+- **gui:** Seed the Kanata input tab with the MCSR starter config
+- **gui:** Edit mode commands, viewer settings and the virtual output in the Modes tab (#86)
+
+### Documentation
+
+- Add domain, tools and Rules-v8 compliance documentation
+- **glossary:** Correct blind travel and divine usage
+- **tools:** Compute capture regions from GUI scale instead of hard-coding
+- **tools:** Fixed GUI scale convention and ceiling clamp
+- **tools:** Drop 1440p GUI scale aside
+
+### Fixed
+
+- **core:** Request logical window size for scaled monitors
+- **gui:** Polish profile list, audio status and system tab
+- **gui:** Keep Start Minecraft button visible while starting
+- **gui:** Float GUI windows before they map
+- **core:** Resolve the login shell environment once for hooks
+- **gui:** Polish main window size, profile rows and program actions (#87)
+
 ## [0.3.2] - 2026-12-04
 
 ### Added
