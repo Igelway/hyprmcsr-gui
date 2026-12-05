@@ -25,6 +25,24 @@ pub fn icon_button<'a, M: Clone + 'a>(
     .into()
 }
 
+/// Pencil glyph used for edit actions. Text presentation keeps the button's
+/// foreground colour instead of forcing a coloured emoji.
+pub const EDIT_GLYPH: &str = "\u{270e}";
+/// Trash glyph used for delete/remove actions. The text variation selector asks
+/// for the monochrome form so the danger button's red colour applies.
+pub const DELETE_GLYPH: &str = "\u{1f5d1}\u{fe0e}";
+
+/// Compact, consistent edit action. The tooltip keeps the action named.
+pub fn edit_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
+    icon_button(EDIT_GLYPH, hint, on_press, style::secondary_button)
+}
+
+/// Compact, consistent delete/remove action. Always styled as the red danger
+/// button; the tooltip keeps the action named.
+pub fn delete_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
+    icon_button(DELETE_GLYPH, hint, on_press, style::danger_button)
+}
+
 /// Wraps a control in a short supplemental hover tooltip. Use it for action
 /// buttons whose label does not fully explain what happens; critical rules
 /// stay visible inline.

@@ -11,7 +11,7 @@ use crate::app::{self, Shared};
 use crate::client::CallError;
 use crate::settings::Data;
 use crate::style;
-use crate::ui::{card, t_danger, t_muted, t_ok, t_warn, tip};
+use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_ok, t_warn, tip};
 use hyprmcsr_core::kanata::{self, DEFAULT_TOGGLE_KEY, Remap, Setup};
 use hyprmcsr_core::protocol::{
     KanataApplyReport, KanataCheckReport, KanataDisableReport, KanataEnabledReport,
@@ -2082,12 +2082,11 @@ impl Tab {
                     ]
                     .spacing(2)
                     .width(Fill),
-                    button(text("Edit"))
-                        .on_press(Message::EditRemap(index))
-                        .style(style::secondary_button),
-                    button(text("Remove"))
-                        .on_press(Message::RemoveRemap(index))
-                        .style(style::danger_button),
+                    edit_button(
+                        "Load this remap into the editor.",
+                        Message::EditRemap(index)
+                    ),
+                    delete_button("Remove this remap.", Message::RemoveRemap(index)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),

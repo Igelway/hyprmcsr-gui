@@ -458,6 +458,7 @@ impl Settings {
         self.modes_tab.mode_form = modes_tab::ModeForm::default();
         self.input_tab.profile_switch();
         self.monitors_tab.reset();
+        self.advanced_tab.reset();
     }
 
     fn editor_expanded(&self) -> bool {

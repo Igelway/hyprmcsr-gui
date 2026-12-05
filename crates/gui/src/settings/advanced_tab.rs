@@ -7,7 +7,7 @@ use crate::client::CallError;
 use crate::notice::{Level, Origin, Place};
 use crate::settings::{self, Data, Reload, SettingsTab, json_editor};
 use crate::style;
-use crate::ui::{card, t_muted, t_warn, tip};
+use crate::ui::{card, delete_button, edit_button, t_muted, t_warn, tip};
 use hyprmcsr_core::config::Profile;
 use hyprmcsr_core::protocol::{Request, ValidateReport};
 
@@ -15,6 +15,7 @@ use hyprmcsr_core::protocol::{Request, ValidateReport};
 pub struct Tab {
     pub expanded: bool,
     pub new_on_destroy: String,
+    pub editing_on_destroy: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +28,8 @@ pub enum Message {
     AdvancedExpand,
     OnDestroyInput(String),
     OnDestroyAdd,
+    OnDestroyEdit(usize),
+    OnDestroyCancel,
     OnDestroyRemove(usize),
 }
 
@@ -37,12 +40,18 @@ impl Message {
             Message::AdvancedAction(_)
                 | Message::AdvancedSave
                 | Message::OnDestroyAdd
+                | Message::OnDestroyEdit(_)
                 | Message::OnDestroyRemove(_)
         )
     }
 }
 
 impl Tab {
+    pub fn reset(&mut self) {
+        self.editing_on_destroy = None;
+        self.new_on_destroy.clear();
+    }
+
     pub fn update(
         &mut self,
         message: Message,
@@ -148,21 +157,60 @@ impl Tab {
                 if command.is_empty() {
                     return Task::none();
                 }
+                let editing = self.editing_on_destroy;
+                let editing_valid = editing.is_none_or(|index| {
+                    data.config
+                        .as_ref()
+                        .is_some_and(|profile| index < profile.on_destroy.len())
+                });
+                if !editing_valid {
+                    self.editing_on_destroy = None;
+                    self.new_on_destroy.clear();
+                    return Task::none();
+                }
                 data.begin_save();
                 let Some(profile) = data.config.as_mut() else {
                     data.clear_save();
                     return Task::none();
                 };
-                profile
-                    .on_destroy
-                    .push(hyprmcsr_core::config::Command::Simple(command));
+                let (label, action) = match editing {
+                    Some(index) => {
+                        match &mut profile.on_destroy[index] {
+                            hyprmcsr_core::config::Command::Simple(text) => *text = command,
+                            hyprmcsr_core::config::Command::Conditional(existing) => {
+                                existing.exec = command;
+                            }
+                        }
+                        ("Session-end command updated.", "advanced.on-destroy-edit")
+                    }
+                    None => {
+                        profile
+                            .on_destroy
+                            .push(hyprmcsr_core::config::Command::Simple(command));
+                        ("Session-end command added.", "advanced.on-destroy-add")
+                    }
+                };
+                self.editing_on_destroy = None;
                 self.new_on_destroy.clear();
-                save_on_destroy(
-                    data,
-                    shared,
-                    "Session-end command added.",
-                    "advanced.on-destroy-add",
-                )
+                save_on_destroy(data, shared, label, action)
+            }
+            Message::OnDestroyEdit(index) => {
+                let command = data
+                    .config
+                    .as_ref()
+                    .and_then(|profile| profile.on_destroy.get(index))
+                    .map(|command| command.exec().to_string());
+                let Some(command) = command else {
+                    return Task::none();
+                };
+                self.editing_on_destroy = Some(index);
+                self.new_on_destroy = command;
+                Task::none()
+            }
+            Message::OnDestroyCancel => {
+                self.editing_on_destroy = None;
+                self.new_on_destroy.clear();
+                Task::none()
             }
             Message::OnDestroyRemove(index) => {
                 let valid = data
@@ -176,6 +224,16 @@ impl Tab {
                 data.begin_save();
                 if let Some(profile) = data.config.as_mut() {
                     profile.on_destroy.remove(index);
+                }
+                match self.editing_on_destroy {
+                    Some(editing) if editing == index => {
+                        self.editing_on_destroy = None;
+                        self.new_on_destroy.clear();
+                    }
+                    Some(editing) if editing > index => {
+                        self.editing_on_destroy = Some(editing - 1);
+                    }
+                    _ => {}
                 }
                 save_on_destroy(
                     data,
@@ -281,11 +339,13 @@ impl Tab {
                         .font(Font::MONOSPACE)
                         .size(11)
                         .width(Fill),
-                    tip(
-                        button(text("Remove"))
-                            .on_press(Message::OnDestroyRemove(index))
-                            .style(style::danger_button),
+                    edit_button(
+                        "Load this command into the input for editing.",
+                        Message::OnDestroyEdit(index),
+                    ),
+                    delete_button(
                         "Remove this command from onDestroy.",
+                        Message::OnDestroyRemove(index)
                     ),
                 ]
                 .spacing(8)
@@ -308,11 +368,29 @@ impl Tab {
                         .on_input(Message::OnDestroyInput)
                         .width(Fill),
                     tip(
-                        button(text("Add"))
-                            .on_press(Message::OnDestroyAdd)
-                            .style(style::primary_button),
-                        "Append a command to the profile's onDestroy list.",
+                        button(text(if self.editing_on_destroy.is_some() {
+                            "Update"
+                        } else {
+                            "Add"
+                        }))
+                        .on_press(Message::OnDestroyAdd)
+                        .style(style::primary_button),
+                        if self.editing_on_destroy.is_some() {
+                            "Replace the selected command in the profile's onDestroy list."
+                        } else {
+                            "Append a command to the profile's onDestroy list."
+                        },
                     ),
+                    if self.editing_on_destroy.is_some() {
+                        tip(
+                            button(text("Cancel"))
+                                .on_press(Message::OnDestroyCancel)
+                                .style(style::secondary_button),
+                            "Stop editing and clear the input.",
+                        )
+                    } else {
+                        button(text("Cancel")).style(style::secondary_button).into()
+                    },
                 ]
                 .spacing(8),
             ]
@@ -478,5 +556,122 @@ mod tests {
 
         let _ = tab.update(Message::OnDestroyRemove(0), &mut data, &mut shared);
         assert!(data.config.as_ref().expect("profile").on_destroy.is_empty());
+    }
+
+    #[test]
+    fn edits_an_on_destroy_command() {
+        let mut tab = Tab::default();
+        let profile: Profile = serde_json::from_value(json!({
+            "onDestroy": ["echo old"]
+        }))
+        .expect("profile");
+        let mut data = Data {
+            config: Some(profile),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::OnDestroyEdit(0), &mut data, &mut shared);
+        assert_eq!(tab.editing_on_destroy, Some(0));
+        assert_eq!(tab.new_on_destroy, "echo old");
+
+        let _ = tab.update(
+            Message::OnDestroyInput("echo new".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::OnDestroyAdd, &mut data, &mut shared);
+
+        let profile = data.config.as_ref().expect("profile");
+        assert_eq!(profile.on_destroy.len(), 1);
+        assert_eq!(profile.on_destroy[0].exec(), "echo new");
+        assert_eq!(tab.editing_on_destroy, None);
+        assert!(tab.new_on_destroy.is_empty());
+    }
+
+    #[test]
+    fn editing_a_conditional_command_preserves_its_condition() {
+        let mut tab = Tab::default();
+        let profile: Profile = serde_json::from_value(json!({
+            "onDestroy": [{"if": "test -f marker", "exec": "old"}]
+        }))
+        .expect("profile");
+        let mut data = Data {
+            config: Some(profile),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::OnDestroyEdit(0), &mut data, &mut shared);
+        let _ = tab.update(
+            Message::OnDestroyInput("new".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::OnDestroyAdd, &mut data, &mut shared);
+
+        let command = &data.config.as_ref().expect("profile").on_destroy[0];
+        assert_eq!(command.exec(), "new");
+        assert_eq!(command.condition(), Some("test -f marker"));
+    }
+
+    #[test]
+    fn cancelling_an_edit_leaves_the_command_unchanged() {
+        let mut tab = Tab::default();
+        let profile: Profile = serde_json::from_value(json!({
+            "onDestroy": ["keep me"]
+        }))
+        .expect("profile");
+        let mut data = Data {
+            config: Some(profile),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::OnDestroyEdit(0), &mut data, &mut shared);
+        let _ = tab.update(
+            Message::OnDestroyInput("discard me".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::OnDestroyCancel, &mut data, &mut shared);
+
+        assert_eq!(tab.editing_on_destroy, None);
+        assert!(tab.new_on_destroy.is_empty());
+        assert_eq!(
+            data.config.as_ref().expect("profile").on_destroy[0].exec(),
+            "keep me"
+        );
+    }
+
+    #[test]
+    fn removing_an_earlier_command_keeps_the_edit_index_valid() {
+        let mut tab = Tab::default();
+        let profile: Profile = serde_json::from_value(json!({
+            "onDestroy": ["a", "b", "c"]
+        }))
+        .expect("profile");
+        let mut data = Data {
+            config: Some(profile),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::OnDestroyEdit(2), &mut data, &mut shared);
+        let _ = tab.update(Message::OnDestroyRemove(0), &mut data, &mut shared);
+        assert_eq!(tab.editing_on_destroy, Some(1));
+        assert_eq!(tab.new_on_destroy, "c");
+
+        let _ = tab.update(
+            Message::OnDestroyInput("updated c".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::OnDestroyAdd, &mut data, &mut shared);
+
+        let profile = data.config.as_ref().expect("profile");
+        assert_eq!(profile.on_destroy.len(), 2);
+        assert_eq!(profile.on_destroy[0].exec(), "b");
+        assert_eq!(profile.on_destroy[1].exec(), "updated c");
     }
 }

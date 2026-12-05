@@ -5,7 +5,7 @@ use crate::app::{self, Shared};
 use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, t_muted, tip};
+use crate::ui::{card, delete_button, edit_button, t_muted, tip};
 use hyprmcsr_core::config::{ModeConfig, Sensitivity, ViewerConfig, ViewerSource};
 use hyprmcsr_core::protocol::Request;
 use hyprmcsr_core::viewer::{PRIMARY_MONITOR, SECONDARY_MONITOR};
@@ -631,17 +631,13 @@ impl Tab {
                 row![
                     meta,
                     space::horizontal(),
-                    tip(
-                        button(text("Edit"))
-                            .on_press(Message::ModeEdit(mode.name.clone()))
-                            .style(style::secondary_button),
+                    edit_button(
                         "Load this mode into the form for editing.",
+                        Message::ModeEdit(mode.name.clone()),
                     ),
-                    tip(
-                        button(text("Delete"))
-                            .on_press(Message::RequestDeleteMode(mode.name.clone()))
-                            .style(style::danger_button),
+                    delete_button(
                         "Remove this mode and its hotkey after confirmation.",
+                        Message::RequestDeleteMode(mode.name.clone()),
                     ),
                 ]
                 .spacing(8)
@@ -857,12 +853,7 @@ impl Tab {
                             .style(style::primary_button),
                         "Save the bind that mutes all hyprmcsr binds.",
                     ),
-                    tip(
-                        button(text("Remove"))
-                            .on_press(Message::ToggleBindRemove)
-                            .style(style::danger_button),
-                        "Remove the binds-toggle hotkey.",
-                    ),
+                    delete_button("Remove the binds-toggle hotkey.", Message::ToggleBindRemove,),
                 ]
                 .spacing(8),
             ]
