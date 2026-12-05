@@ -404,6 +404,12 @@ pub fn destroy(
             .push(format!("could not stop viewer: {err}"));
     }
 
+    if let Err(err) = crate::virtual_output::restore(hypr, store) {
+        report
+            .warnings
+            .push(format!("could not remove the virtual output: {err}"));
+    }
+
     let snapshot = store.snapshot()?;
     let env = ChildEnv::from_state(paths, &snapshot);
     let on_destroy: Vec<_> = profile

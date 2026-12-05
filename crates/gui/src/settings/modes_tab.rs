@@ -6,7 +6,7 @@ use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_muted, tip};
-use hyprmcsr_core::config::{ModeConfig, Sensitivity, ViewerConfig};
+use hyprmcsr_core::config::{ModeConfig, Sensitivity, ViewerConfig, ViewerSource};
 use hyprmcsr_core::protocol::Request;
 use hyprmcsr_core::viewer::{PRIMARY_MONITOR, SECONDARY_MONITOR};
 
@@ -79,6 +79,13 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
         },
     };
     let overlay = form.viewer_overlay.trim();
+    let virtual_refresh = match form.viewer_refresh.trim() {
+        "" => None,
+        text => match text.parse::<f64>() {
+            Ok(rate) if rate > 1.0 => Some(rate),
+            _ => return Err("Virtual output refresh must be a number above 1."),
+        },
+    };
     let size = form.viewer_size.trim();
     if !size.is_empty() && hyprmcsr_core::viewer::parse_window_size(size).is_none() {
         return Err("Viewer size must be WxH (e.g. 960x540), P%xP% or a percentage.");
@@ -96,6 +103,8 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
     Ok(Some(ViewerConfig {
         monitor: (!monitor.is_empty()).then(|| monitor.to_string()),
         capture: None,
+        source: form.viewer_source,
+        virtual_refresh,
         zoom,
         crop,
         size: (!size.is_empty()).then(|| size.to_string()),
@@ -157,6 +166,10 @@ pub struct ModeForm {
     pub viewer_position: String,
     pub viewer_overlay: String,
     pub viewer_fps: String,
+    /// Only editable through the profile JSON for now; preserved here so a
+    /// form save does not reset a virtual viewer.
+    pub viewer_source: ViewerSource,
+    pub viewer_refresh: String,
 }
 
 #[derive(Debug, Clone)]
@@ -397,6 +410,11 @@ impl Tab {
                     viewer_fps: viewer
                         .and_then(|viewer| viewer.fps)
                         .map(|fps| fps.to_string())
+                        .unwrap_or_default(),
+                    viewer_source: viewer.map(|viewer| viewer.source).unwrap_or_default(),
+                    viewer_refresh: viewer
+                        .and_then(|viewer| viewer.virtual_refresh)
+                        .map(|rate| rate.to_string())
                         .unwrap_or_default(),
                 };
                 Task::none()
@@ -1172,6 +1190,18 @@ mod tests {
         assert_eq!(viewer.size, None);
         assert_eq!(viewer.position, None);
 
+        // The virtual source survives a form round-trip (no GUI control yet).
+        let mut virtual_form = form();
+        virtual_form.viewer_source = ViewerSource::Virtual;
+        virtual_form.viewer_refresh = "144".to_string();
+        let viewer = viewer_from_form(&virtual_form).unwrap().unwrap();
+        assert!(viewer.source.is_virtual());
+        assert_eq!(viewer.virtual_refresh, Some(144.0));
+        assert_eq!(
+            viewer_from_form(&form()).unwrap().unwrap().source,
+            ViewerSource::Monitor
+        );
+
         let disabled = ModeForm {
             viewer_enabled: false,
             ..form()
@@ -1206,6 +1236,10 @@ mod tests {
         let mut good_fps = form();
         good_fps.viewer_fps = "144".to_string();
         assert_eq!(viewer_from_form(&good_fps).unwrap().unwrap().fps, Some(144));
+
+        let mut bad_refresh = form();
+        bad_refresh.viewer_refresh = "0".to_string();
+        assert!(viewer_from_form(&bad_refresh).is_err());
 
         let mut bad_size = form();
         bad_size.viewer_size = "960x".to_string();

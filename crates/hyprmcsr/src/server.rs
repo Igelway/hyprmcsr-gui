@@ -238,6 +238,11 @@ pub async fn serve(paths: Paths) -> Result<()> {
         }
     };
     let hypr = Hyprland::process();
+    // A previous daemon may have died with the game on a headless output.
+    let store = StateStore::from_paths(&paths);
+    if let Err(err) = hyprmcsr_core::virtual_output::restore(&hypr, &store) {
+        warn!(%err, "could not clean up a stale virtual output");
+    }
     let engine = Arc::new(Mutex::new(Engine::new(paths.clone(), profile, hypr)));
     let (events, _) = broadcast::channel(256);
     let shared = Shared {
