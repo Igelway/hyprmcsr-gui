@@ -27,6 +27,9 @@ pub struct Shared {
     /// cleared by the next status that reports the window (or by a timeout).
     pub minecraft_starting: Option<Instant>,
     pub notices: Notices,
+    pub update_checking: bool,
+    pub update_report: Option<hyprmcsr_core::update::CheckReport>,
+    pub update_dismissed: bool,
 }
 
 impl Shared {

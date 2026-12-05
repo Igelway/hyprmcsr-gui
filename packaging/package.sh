@@ -92,5 +92,13 @@ else
   echo "==> appimagetool or GUI binary unavailable; skipped AppImage"
 fi
 
+(
+  cd "$DIST"
+  find . -maxdepth 1 -type f \
+    \( -name '*.deb' -o -name '*.AppImage' -o -name '*.tar.gz' \) \
+    -printf '%f\0' | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+)
+echo "==> wrote $DIST/SHA256SUMS"
+
 echo "==> artifacts in $DIST"
 ls -la "$DIST"

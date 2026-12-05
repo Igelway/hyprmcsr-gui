@@ -77,8 +77,30 @@ enum Cmd {
         #[arg(long)]
         no_restart: bool,
     },
-    /// Update hyprmcsr (packaging hook)
-    Update,
+    /// Check for or apply a hyprmcsr update
+    Update {
+        /// Only report whether a newer release exists; do not install.
+        #[arg(long)]
+        check: bool,
+        /// Machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Include prerelease versions.
+        #[arg(long)]
+        prerelease: bool,
+        /// Do not offer versions newer than this one.
+        #[arg(long)]
+        pin: Option<String>,
+        /// Ignore this exact version.
+        #[arg(long)]
+        skip: Option<String>,
+        /// Ignore the short-lived update-check cache.
+        #[arg(long)]
+        refresh: bool,
+        /// Install a downloaded .deb with pkexec after explicit consent.
+        #[arg(long)]
+        install: bool,
+    },
     /// Show version information
     Version {
         #[arg(long)]
@@ -344,7 +366,15 @@ fn dispatch(command: Cmd) -> std::result::Result<i32, Box<dyn std::error::Error>
             restart,
             no_restart,
         } => cmd_audio(action, device, restart, no_restart),
-        Cmd::Update => cmd_update(),
+        Cmd::Update {
+            check,
+            json,
+            prerelease,
+            pin,
+            skip,
+            refresh,
+            install,
+        } => cmd_update(check, json, prerelease, pin, skip, refresh, install),
         Cmd::Status { json } => cmd_status(json),
         Cmd::Profiles { json } => cmd_profiles(json),
         Cmd::Instances { json } => cmd_instances(json),
@@ -758,9 +788,66 @@ fn cmd_audio(
     Ok(0)
 }
 
-fn cmd_update() -> std::result::Result<i32, Box<dyn std::error::Error>> {
-    let result = hyprmcsr_core::update::update(None)?;
-    println!("Updated via {} to {}", result.method, result.version);
+fn cmd_update(
+    check: bool,
+    json: bool,
+    prerelease: bool,
+    pin: Option<String>,
+    skip: Option<String>,
+    refresh: bool,
+    install: bool,
+) -> std::result::Result<i32, Box<dyn std::error::Error>> {
+    let mut options = hyprmcsr_core::update::CheckOptions::from_env();
+    if prerelease {
+        options.include_prerelease = true;
+    }
+    if pin.is_some() {
+        options.pin = pin;
+    }
+    if skip.is_some() {
+        options.skip = skip;
+    }
+    options.refresh = refresh;
+
+    if check {
+        let report = hyprmcsr_core::update::check(&options)?;
+        if json {
+            print_json(&serde_json::to_value(&report)?);
+        } else {
+            println!("current: {}", report.current);
+            println!("latest:  {}", report.latest);
+            if report.available {
+                println!("status:  update available ({})", report.install_kind.kind);
+                if let Some(asset) = &report.asset {
+                    println!("asset:   {asset}");
+                }
+            } else {
+                println!("status:  up to date");
+            }
+            if let Some(note) = &report.note {
+                println!("note:    {note}");
+            }
+            println!("{}", report.recommendation);
+        }
+        return Ok(0);
+    }
+
+    let apply = hyprmcsr_core::update::ApplyOptions {
+        check: options,
+        install_deb: install,
+    };
+    let report = hyprmcsr_core::update::apply(&apply)?;
+    if json {
+        print_json(&serde_json::to_value(&report)?);
+        return Ok(0);
+    }
+    println!("{}", report.message);
+    if let Some(command) = &report.command {
+        println!("  {command}");
+    }
+    if let Some(backup) = &report.backup {
+        println!("Previous file kept at {backup}");
+    }
     Ok(0)
 }
 
