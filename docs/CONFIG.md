@@ -237,6 +237,36 @@ A `sudo` command that fails is not silent. Commands run in wait mode (such as
 mode hooks) log the same explanation. Alternatively, run the privileged command
 outside the daemon from a terminal that can prompt.
 
+### Login shell environment for commands
+
+`onStart`, `onDestroy`, `onToggleBinds`, mode `onEnter`/`onExit` and
+`minecraft.onStart` are login-shell commands. On the first such command the
+daemon runs `bash -lc 'env -0'` once and caches the exported login environment
+for its lifetime. Later commands run as `bash -c <script>` with that
+environment overlaid on the daemon's inherited environment, so a hook sees the
+same `PATH` and variables it would see under `bash -lc`. Per-command variables
+(`WINDOW_ADDRESS`, `PREVIOUS_MODE`, `NEXT_MODE`, `CURRENT_MODE`, `PROFILE`,
+`STATE_DIR`, …) still win. This removes the per-hook profile-sourcing cost
+(about 33 ms with a typical desktop profile).
+
+Caveats:
+
+- Profile changes are picked up only when the daemon restarts, not per hook.
+- Non-environment profile side effects are not replayed: aliases, functions
+  that were not exported with `export -f`, `ulimit`, `umask` and `cd`. Exported
+  environment variables and `export -f` functions are part of the capture.
+- If the capture fails (spawn error, non-zero exit, unparsable or noisy
+  stdout), the daemon logs a debug message and falls back to `bash -lc` for
+  every login-shell command for the rest of its lifetime. A hook never blocks
+  or fails because the capture failed.
+- Custom binds and command `if` conditions are intentionally unchanged: they
+  keep running through `bash -c` without the cached login environment.
+- The captured values are neither logged nor persisted; they may contain
+  secrets.
+
+This deviates from the Bash reference implementation, which runs `bash -lc`
+for every command.
+
 Sensitivity accepts string or number and is re-emitted in the same JSON shape.
 It is only passed to Hyprland when configured (not empty and not `null`).
 

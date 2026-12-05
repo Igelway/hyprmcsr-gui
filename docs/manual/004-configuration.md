@@ -139,6 +139,28 @@ The source guide also listed `$SCRIPT_DIR`, `$PROFILE`, `$HYPRMCSR_PROFILE`,
 `$WINDOW_ADDRESS`, `$PRISM_INSTANCE_ID`, `$MINECRAFT_ROOT` and `$BINDS_ENABLED`;
 all of those are still valid. `$NEXT_MODE` is valid only in mode hooks.
 
+### Login shell environment
+
+`onStart`, `onDestroy`, `onToggleBinds`, mode `onEnter`/`onExit` and
+`minecraft.onStart` run in a login-shell environment. On the first such command
+the daemon captures the exported login environment once
+(`bash -lc 'env -0'`) and reuses it for later hooks via `bash -c`. The
+per-command variables above still override the captured values.
+
+- **Restart the daemon after editing a shell profile.** Profile changes are not
+  picked up per hook.
+- **Only exported environment survives.** Aliases, functions not exported with
+  `export -f`, `ulimit`, `umask` and `cd` from the profile are not replayed.
+- **Broken profile?** If the capture fails or prints noise to stdout, the
+  daemon logs a debug message and falls back to `bash -lc` for every hook.
+  Hooks still run.
+- Custom binds and command `if` conditions are unchanged and keep using
+  `bash -c` without the cached login environment.
+
+This is a deliberate deviation from the Bash reference, which starts
+`bash -lc` for every command. See the "Login shell environment for commands"
+section in [../CONFIG.md](../CONFIG.md).
+
 ### Commands and sudo
 
 Commands run from the daemon, which has no controlling terminal, so `sudo` can

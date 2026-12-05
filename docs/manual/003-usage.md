@@ -113,6 +113,12 @@ hyprmcsr daemon stop
 (close PrismLauncher when the wrapper must be updated). It prints warnings as
 `warning: ...`.
 
+Session hooks (`onStart`, `onDestroy`, mode hooks) run in the login environment.
+The daemon captures that environment once on the first hook and reuses it, so
+restart the daemon after editing your shell profile. If the capture fails, it
+falls back to per-hook `bash -lc`. See [Configuration](./004-configuration.md)
+and [../CONFIG.md](../CONFIG.md).
+
 The Rust build writes its own wrapper command,
 `hyprmcsr -h <profile> instance-wrapper [inner]`, into the PrismLauncher or
 MCSR Launcher instance configuration. If the launcher is running, the wrapper
