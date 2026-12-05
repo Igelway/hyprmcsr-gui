@@ -317,10 +317,13 @@ For the Linux viewer the rects can be **computed** from values we already have:
 
 - **Effective GUI scale.** The F3 overlay scales with the `GUI Scale` setting
   (1.16.1 has no separate debug scale; the `debugGuiScale` option only exists in
-  newer versions, 26.3+). Read `guiScale` from `options.txt`; for `Auto`, use the
-  documented maximum for the framebuffer,
-  `max(1, min(floor(W/320), floor(H/240)))`. On a 384-wide boat-eye framebuffer
-  `Auto` is therefore `1`.
+  newer versions, 26.3+). Runners normally use a **fixed** scale, not `Auto`:
+  community convention is **3 at 1080p** (2 or 4 also appear at 1440p); `Auto` is
+  rare (practice, not rule). Read `guiScale` from `options.txt`; the option is a
+  **ceiling** and the game stops below it on small framebuffers (it counts up
+  while `W/scale ≥ 320` and `H/scale ≥ 240`). On the 384-wide boat-eye
+  framebuffer the effective scale is therefore `1` — which is what the small
+  `23×7` E-counter rect assumes.
 - **Vanilla F3 layout.** Left margin, line height, the `E:` line index and the
   glyph box, parameterised per Minecraft version (from the debug renderer or
   empirically). The capture rect is `(x0·s, line·lineHeight·s, w·s, h·s)` for
