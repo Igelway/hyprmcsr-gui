@@ -243,7 +243,24 @@ impl Default for Tab {
 }
 
 fn starter_rows() -> Vec<RemapRow> {
-    rows(&[("caps", "ret"), ("lmet", "0"), ("f10", "f4")])
+    rows(&[
+        ("f1", "ret"),
+        ("f2", "ret"),
+        ("f4", "ret"),
+        ("f10", "f4"),
+        ("r", "5"),
+        ("t", "f16"),
+        ("caps", "7"),
+        ("a", "f15"),
+        ("h", "f18"),
+        ("j", "f17"),
+        ("v", "f3"),
+        ("lmet", "0"),
+        ("menu", "ret"),
+        ("left", "f19"),
+        ("down", "f14"),
+        ("rght", "f23"),
+    ])
 }
 
 fn rows(entries: &[(&str, &str)]) -> Vec<RemapRow> {
@@ -2922,7 +2939,22 @@ mod tests {
             ..Tab::default()
         };
         tab.profile_switch();
-        assert!(tab.remaps.iter().any(|row| row.source == "caps"));
+        assert!(
+            tab.remaps
+                .iter()
+                .any(|row| row.source == "caps" && row.target == "7")
+        );
+        assert!(
+            tab.remaps
+                .iter()
+                .any(|row| row.source == "r" && row.target == "5")
+        );
+        assert!(
+            tab.remaps
+                .iter()
+                .any(|row| row.source == "v" && row.target == "f3")
+        );
+        assert!(!tab.remaps.iter().any(|row| row.source == "b"));
     }
 
     #[test]
@@ -2949,6 +2981,7 @@ mod tests {
     #[test]
     fn editor_rejects_a_duplicate_trigger() {
         let mut tab = Tab::default();
+        let before = tab.remaps.len();
         let mut data = Data::default();
         let mut shared = Shared::default();
         tab.editor = Some(Editor {
@@ -2959,7 +2992,7 @@ mod tests {
             message: None,
         });
         let _ = tab.update(Message::SaveEditor, &mut data, &mut shared);
-        assert_eq!(tab.remaps.len(), 3);
+        assert_eq!(tab.remaps.len(), before);
         assert!(tab.editor.as_ref().unwrap().message.is_some());
     }
 
