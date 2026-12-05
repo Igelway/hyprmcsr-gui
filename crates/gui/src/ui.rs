@@ -37,8 +37,8 @@ pub fn edit_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Elemen
     icon_button(EDIT_GLYPH, hint, on_press, style::secondary_button)
 }
 
-/// Compact, consistent delete/remove action. Always styled as the red danger
-/// button; the tooltip keeps the action named.
+/// Compact, consistent delete/remove action. Keeps the trash glyph red on a
+/// neutral-outline danger button; the tooltip keeps the action named.
 pub fn delete_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
     icon_button(DELETE_GLYPH, hint, on_press, style::danger_button)
 }

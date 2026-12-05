@@ -84,18 +84,28 @@ pub fn inset(_theme: &Theme) -> container::Style {
     }
 }
 
-/// The profile that is currently running: a full-row highlight instead of a
-/// small inline "Current" label, so the selected row reads at a glance.
-pub fn profile_row_active(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(panel_alt())),
-        border: Border {
-            color: accent(),
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        text_color: Some(text_color()),
-        ..container::Style::default()
+/// Clickable profile row. The active profile keeps a full-row accent outline;
+/// inactive rows stay neutral until hovered so the selection reads at a glance.
+pub fn profile_row(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, border_color) = if active {
+            (panel_alt(), accent())
+        } else if hovered {
+            (panel_alt(), border_strong())
+        } else {
+            (Color::TRANSPARENT, Color::TRANSPARENT)
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: text_color(),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..button::Style::default()
+        }
     }
 }
 
@@ -300,14 +310,14 @@ pub fn scrim(_theme: &Theme, _status: button::Status) -> button::Style {
 }
 
 pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
-    let border = if matches!(status, button::Status::Hovered) {
-        danger()
-    } else {
-        Color::from_rgb8(0x6b, 0x2b, 0x2b)
+    let (background, border) = match status {
+        button::Status::Hovered => (Color::from_rgb8(0x2a, 0x1d, 0x20), danger()),
+        button::Status::Pressed => (Color::from_rgb8(0x33, 0x20, 0x24), danger()),
+        _ => (panel_alt(), border()),
     };
     button::Style {
-        background: Some(Background::Color(panel_alt())),
-        text_color: Color::from_rgb8(0xff, 0xb3, 0xb3),
+        background: Some(Background::Color(background)),
+        text_color: danger(),
         border: Border {
             color: border,
             width: 1.0,
@@ -369,5 +379,37 @@ pub fn tab_button(_theme: &Theme, status: button::Status) -> button::Style {
             radius: 8.0.into(),
         },
         ..button::Style::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn danger_button_rests_with_a_neutral_outline_and_red_icon() {
+        let style = danger_button(&Theme::Dark, button::Status::Active);
+        assert_eq!(style.border.color, border());
+        assert_eq!(style.text_color, danger());
+    }
+
+    #[test]
+    fn danger_button_hover_emphasises_danger() {
+        let style = danger_button(&Theme::Dark, button::Status::Hovered);
+        assert_eq!(style.border.color, danger());
+        assert_eq!(style.text_color, danger());
+    }
+
+    #[test]
+    fn active_profile_row_keeps_the_accent_outline() {
+        let style = profile_row(true)(&Theme::Dark, button::Status::Active);
+        assert_eq!(style.border.color, accent());
+        assert!(style.border.width > 0.0);
+    }
+
+    #[test]
+    fn inactive_profile_row_rests_without_an_outline() {
+        let style = profile_row(false)(&Theme::Dark, button::Status::Active);
+        assert_eq!(style.border.color, Color::TRANSPARENT);
     }
 }

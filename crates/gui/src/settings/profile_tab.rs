@@ -1,6 +1,4 @@
-use iced::widget::{
-    button, column, container, pick_list, row, rule, space, text, text_input, toggler,
-};
+use iced::widget::{button, column, container, pick_list, row, rule, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
@@ -470,25 +468,15 @@ impl Tab {
             if !entry.valid {
                 labels = labels.push(badge("invalid", false));
             }
-            // Keep the action the same size on every row, including the active
-            // one, so highlighting never shifts the row height.
-            let action: Element<Message> = if active {
-                button(text("Select")).style(style::tab_active).into()
-            } else {
-                button(text("Select"))
+            // The whole row selects the profile; the active row keeps its
+            // full-row accent outline instead of a separate Select button.
+            list = list.push(
+                button(labels)
                     .on_press(Message::SelectProfile(entry.name.clone()))
-                    .style(style::secondary_button)
-                    .into()
-            };
-            let row = row![labels, space::horizontal(), action]
-                .spacing(8)
-                .align_y(Alignment::Center);
-            let row = container(row).padding([6, 10]).width(Fill);
-            list = list.push(if active {
-                row.style(style::profile_row_active)
-            } else {
-                row
-            });
+                    .padding([6, 10])
+                    .width(Fill)
+                    .style(style::profile_row(active)),
+            );
         }
         if shared.profiles.is_empty() {
             list = list.push(t_muted("No profiles yet. Create your first profile below."));
@@ -753,6 +741,11 @@ mod tests {
             launcher: Some("java -jar foo.jar ".to_string()),
             ..McsrLauncher::default()
         }
+    }
+
+    #[test]
+    fn profile_row_selection_requires_an_unlocked_session() {
+        assert!(Message::SelectProfile("alpha".to_string()).requires_unlocked());
     }
 
     #[test]

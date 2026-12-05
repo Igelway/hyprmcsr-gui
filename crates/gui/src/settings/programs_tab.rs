@@ -1,5 +1,6 @@
+use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, space, text, text_input, toggler};
-use iced::{Alignment, Element, Task};
+use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
 use crate::client::CallError;
@@ -387,13 +388,16 @@ impl Tab {
         for (index, command) in on_start {
             entries = entries.push(
                 row![
-                    t_muted(command).size(12),
-                    space::horizontal(),
+                    t_muted(command)
+                        .size(12)
+                        .width(Fill)
+                        .wrapping(Wrapping::WordOrGlyph),
                     delete_button(
                         "Remove this onStart command and its generated PID cleanup.",
                         Message::ProgramRemove(index),
                     ),
                 ]
+                .width(Fill)
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
