@@ -58,12 +58,18 @@ pub fn args(config: &ViewerConfig, capture_monitor: Option<&str>, env: &Env) -> 
             expand_tilde(overlay, env).display().to_string(),
         ]);
     }
-    let capture = config
-        .capture
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        .or(capture_monitor);
+    // With a virtual output the capture *is* that output: a configured
+    // `viewer.capture` would point at a physical monitor and show nothing.
+    let capture = if config.source.is_virtual() {
+        capture_monitor
+    } else {
+        config
+            .capture
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .or(capture_monitor)
+    };
     if let Some(capture) = capture {
         args.extend(["--capture".to_string(), capture.to_string()]);
     }
@@ -496,6 +502,20 @@ mod tests {
                 &env()
             ),
             ["--capture", "DP-2"]
+        );
+        // A virtual source captures the output it is given; a stale
+        // `viewer.capture` would point at the physical monitor.
+        assert_eq!(
+            args(
+                &ViewerConfig {
+                    source: crate::config::ViewerSource::Virtual,
+                    capture: Some("DP-9".into()),
+                    ..Default::default()
+                },
+                Some("HEADLESS-1"),
+                &env()
+            ),
+            ["--capture", "HEADLESS-1"]
         );
     }
 

@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use hyprmcsr_core::commands::ChildEnv;
-use hyprmcsr_core::config::{self, McsrLauncher, Profile, Sensitivity};
+use hyprmcsr_core::config::{
+    self, McsrLauncher, ModeConfig, Profile, Sensitivity, ViewerConfig, ViewerSource,
+};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::modes;
 use hyprmcsr_core::observer::Engine;
@@ -72,25 +74,57 @@ fn fixture(profile_setup: impl FnOnce(&mut Profile)) -> Fixture {
 
     let calls = root.join("calls.log");
     let clients = root.join("clients.json");
+    let clients_base = root.join("clients-base.json");
+    let clients_virtual = root.join("clients-virtual.json");
     let monitors = root.join("monitors.json");
+    let monitors_base = root.join("monitors-base.json");
+    let monitors_virtual = root.join("monitors-virtual.json");
     fs::write(
         &clients,
         r#"[{"address":"0x1","pid":42,"class":"Minecraft","title":"Minecraft 1.16.1","monitor":0}]"#,
     )
     .unwrap();
+    fs::write(&clients_base, fs::read(&clients).unwrap()).unwrap();
+    fs::write(
+        &clients_virtual,
+        r#"[{"address":"0x1","pid":42,"class":"Minecraft","title":"Minecraft 1.16.1","monitor":1}]"#,
+    )
+    .unwrap();
     fs::write(
         &monitors,
-        r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.0}]"#,
+        r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.0,"refreshRate":60}]"#,
+    )
+    .unwrap();
+    fs::write(&monitors_base, fs::read(&monitors).unwrap()).unwrap();
+    fs::write(
+        &monitors_virtual,
+        r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.0,"refreshRate":60},
+            {"id":1,"name":"HEADLESS-1","x":2048,"y":0,"width":384,"height":16384,"scale":1.0,"refreshRate":60}]"#,
     )
     .unwrap();
     write_executable(
         &bin.join("hyprctl"),
         r#"#!/bin/sh
+if [ "$1" = "-q" ]; then
+  printf '%s\n' "$*" >> "$FAKE_CALLS"
+  case "$*" in
+    *movewindow\ mon:HEADLESS-1*) cp "$FAKE_CLIENTS_VIRTUAL" "$FAKE_CLIENTS" ;;
+    *movewindow\ mon:*) cp "$FAKE_CLIENTS_BASE" "$FAKE_CLIENTS" ;;
+  esac
+  exit 0
+fi
 case "$1" in
   systeminfo) echo "configProvider: ${FAKE_PROVIDER:-hyprlang}" ;;
   clients) cat "$FAKE_CLIENTS" ;;
   monitors) cat "$FAKE_MONITORS" ;;
   getoption) echo '{"float": 0.5}' ;;
+  output)
+    printf '%s\n' "$*" >> "$FAKE_CALLS"
+    case "$2" in
+      create) cp "$FAKE_MONITORS_VIRTUAL" "$FAKE_MONITORS" ;;
+      remove) cp "$FAKE_MONITORS_BASE" "$FAKE_MONITORS" ;;
+    esac
+    ;;
   *) printf '%s\n' "$*" >> "$FAKE_CALLS" ;;
 esac
 exit 0
@@ -111,7 +145,11 @@ exit 0
         ("PATH", OsString::from(new_path)),
         ("FAKE_CALLS", calls.clone().into_os_string()),
         ("FAKE_CLIENTS", clients.clone().into_os_string()),
+        ("FAKE_CLIENTS_BASE", clients_base.into_os_string()),
+        ("FAKE_CLIENTS_VIRTUAL", clients_virtual.into_os_string()),
         ("FAKE_MONITORS", monitors.clone().into_os_string()),
+        ("FAKE_MONITORS_BASE", monitors_base.into_os_string()),
+        ("FAKE_MONITORS_VIRTUAL", monitors_virtual.into_os_string()),
         ("FAKE_PROVIDER", OsString::from("hyprlang")),
     ]);
 
@@ -265,6 +303,107 @@ fn fullscreen_mode_still_uses_logical_size() {
     assert!(
         calls.contains("resizewindowpixel exact 1536 864,address:0x1"),
         "{calls}"
+    );
+}
+
+#[test]
+fn virtual_viewer_moves_the_game_onto_a_headless_output() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        profile.mode_switch.default.size = Some("384x16384".into());
+        profile.mode_switch.default.viewer = Some(ViewerConfig {
+            source: ViewerSource::Virtual,
+            zoom: Some([2.0, 2.0]),
+            ..Default::default()
+        });
+    });
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("tall").unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "normal", true, &env).unwrap();
+    assert_eq!(outcome.next, "normal");
+
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert!(calls.contains("output create headless"), "{calls}");
+    assert!(
+        calls.contains("keyword monitor HEADLESS-1,384x16384@60,2048x0,1"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("movewindow mon:HEADLESS-1,address:0x1"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("resizewindowpixel exact 384 16384,address:0x1"),
+        "{calls}"
+    );
+    // Anchored at the output's corner, not centred in its usable area.
+    assert!(
+        calls.contains("movewindowpixel exact 2048 0,address:0x1"),
+        "{calls}"
+    );
+
+    assert_eq!(
+        store.read("virtual_output").unwrap().as_deref(),
+        Some("HEADLESS-1")
+    );
+    // The physical monitor is remembered for the way back.
+    assert_eq!(store.read("last_monitor").unwrap().as_deref(), Some("0"));
+}
+
+#[test]
+fn leaving_a_virtual_viewer_moves_the_game_back() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        profile.mode_switch.modes.insert(
+            "boat".into(),
+            ModeConfig {
+                size: Some("384x16384".into()),
+                viewer: Some(ViewerConfig {
+                    source: ViewerSource::Virtual,
+                    zoom: Some([2.0, 2.0]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+    });
+    let root = fixture._dir.path();
+    fs::copy(root.join("clients-virtual.json"), root.join("clients.json")).unwrap();
+    fs::copy(
+        root.join("monitors-virtual.json"),
+        root.join("monitors.json"),
+    )
+    .unwrap();
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("boat").unwrap();
+    store.set_last_monitor("0").unwrap();
+    store.write("virtual_output", "HEADLESS-1").unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "normal", true, &env).unwrap();
+    assert_eq!(outcome.next, "normal");
+
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert!(calls.contains("movewindow mon:DP-1,address:0x1"), "{calls}");
+    assert!(
+        calls.contains("resizewindowpixel exact 800 600,address:0x1"),
+        "{calls}"
+    );
+    // The output is reused for the next virtual mode instead of being removed.
+    assert!(!calls.contains("output remove"), "{calls}");
+    assert_eq!(
+        store.read("virtual_output").unwrap().as_deref(),
+        Some("HEADLESS-1")
     );
 }
 

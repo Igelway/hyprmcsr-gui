@@ -14,6 +14,9 @@ pub const CURRENT_MODE: &str = "current_mode";
 pub const BINDS_ENABLED: &str = "binds_enabled";
 pub const ORIGINAL_SENSITIVITY: &str = "original_sensitivity";
 pub const LAST_MONITOR: &str = "last_monitor";
+/// Name of the headless output created for a virtual viewer (Hyprland assigns
+/// it, so it has to be remembered between short-lived CLI processes).
+pub const VIRTUAL_OUTPUT: &str = "virtual_output";
 pub const PROFILE: &str = "profile";
 pub const OBSERVE_STATE_PID: &str = "observe_state.pid";
 

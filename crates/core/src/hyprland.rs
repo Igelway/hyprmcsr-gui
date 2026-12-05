@@ -304,6 +304,40 @@ impl Hyprland {
         self.run_mode_call(|ipc| Ok(monitor_call(ipc, output, mode, position, scale)))
     }
 
+    /// Creates a headless output and returns the name Hyprland assigned. The
+    /// compositor adds it asynchronously, so this waits for it to appear.
+    pub fn create_headless_output(&self) -> Result<String> {
+        let before: Vec<String> = self.monitors()?.into_iter().map(|m| m.name).collect();
+        self.runner
+            .run(&["output".into(), "create".into(), "headless".into()])?;
+        for _ in 0..30 {
+            if let Some(monitor) = self
+                .monitors()?
+                .into_iter()
+                .find(|monitor| !before.contains(&monitor.name))
+            {
+                return Ok(monitor.name);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Err(Error::Hyprctl(
+            "headless output did not appear after 'output create headless'".to_string(),
+        ))
+    }
+
+    pub fn remove_output(&self, name: &str) -> Result<()> {
+        self.runner
+            .run(&["output".into(), "remove".into(), name.into()])?;
+        Ok(())
+    }
+
+    /// Moves a window to a monitor's active workspace. Coordinates alone keep
+    /// the window on its old workspace, so removing the old output would
+    /// re-home it somewhere unexpected.
+    pub fn move_window_to_monitor(&self, address: &str, monitor: &str) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(move_window_to_monitor_call(ipc, address, monitor)))
+    }
+
     pub fn get_sensitivity(&self) -> Result<Option<String>> {
         let raw =
             self.runner
@@ -532,6 +566,25 @@ pub fn center_call(mode: IpcMode, address: &str) -> Vec<String> {
 pub enum WindowPlacement {
     Corner { x: i32, y: i32 },
     Centered,
+}
+
+pub fn move_window_to_monitor_call(mode: IpcMode, address: &str, monitor: &str) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => vec![
+            "-q".into(),
+            "dispatch".into(),
+            "movewindow".into(),
+            format!("mon:{monitor},address:{address}"),
+        ],
+        IpcMode::Lua => vec![
+            "-q".into(),
+            "eval".into(),
+            format!(
+                "hl.dispatch(hl.dsp.window.move({{ monitor = {}, window = \"address:{address}\" }}))",
+                lua_string(monitor)
+            ),
+        ],
+    }
 }
 
 pub fn move_window_call(mode: IpcMode, address: &str, x: i32, y: i32) -> Vec<String> {
