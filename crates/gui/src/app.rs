@@ -515,8 +515,8 @@ impl App {
 
 fn main_window_settings() -> window::Settings {
     window::Settings {
-        size: iced::Size::new(520.0, 660.0),
-        min_size: Some(iced::Size::new(480.0, 620.0)),
+        size: iced::Size::new(560.0, 680.0),
+        min_size: Some(iced::Size::new(540.0, 660.0)),
         resizable: true,
         decorations: true,
         platform_specific: window::settings::PlatformSpecific {
@@ -538,5 +538,19 @@ fn settings_window_settings() -> window::Settings {
             override_redirect: false,
         },
         ..window::Settings::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::main_window_settings;
+
+    #[test]
+    fn main_window_minimum_keeps_the_primary_actions_comfortable() {
+        let settings = main_window_settings();
+        let min = settings.min_size.expect("main window has a minimum size");
+        assert!(min.width >= 540.0, "minimum width is too narrow: {min:?}");
+        assert!(settings.size.width >= min.width);
+        assert!(settings.size.height >= min.height);
     }
 }
