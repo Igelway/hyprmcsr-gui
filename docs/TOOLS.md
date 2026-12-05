@@ -197,6 +197,11 @@ contains the target colour survive (`mirror_thread.cpp:159-258`). So a legend
 mirror tracks a swatch regardless of which legend row it is on. `Mapless` is a
 source only in Fullscreen/Thin, not in the tall modes.
 
+All three are **fixed pixel rects** in `default.toml`, tuned to the preset's GUI
+scale and layout; they do not adapt, so a different GUI scale or mode width
+moves the text and the crop misses. The Linux viewer can compute them instead;
+see §2.9.
+
 ### 2.4 Magnification and placement
 
 - **Nearest-neighbour**: every capture/filter path forces `GL_NEAREST`
@@ -270,7 +275,7 @@ API/overlay path (`[ninjabrainOverlay]` `default.toml:106-233`;
 
 - A **vanilla** profiler pie at the expected GUI scale/layout is what these
   anchors target; they will miss if the GUI scale, resolution, or profiler
-  layout changes.
+  layout changes (see §2.9 for computing them on Linux).
 - A **non-vanilla/modded pie** needs its own anchors or explicit `(x,y)`
   regions; the built-ins do not generalise.
 - Ninjabrain’s own data is display-only under §A.11.7.a.i; do not feed it
@@ -303,6 +308,37 @@ bottom-right profiler pie/legend (issue #69 §5.3). The anchors/regions/scales
 above transfer directly; the **capture backend does not** (no DLL injection, no
 Windows capture). The viewer is a **display** (magnified pixels), never a
 screen-reader: see [COMPLIANCE.md](COMPLIANCE.md) §Open questions and §A.10.6.
+
+### 2.9 Computing capture regions instead of hard-coding
+
+Toolscreen ships **fixed pixel rects** tuned to one GUI scale/layout (E-counter
+`23×7` at `(14,38)`; pie `319×169` at `pieLeft (-238,-180)`). They do not adapt.
+For the Linux viewer the rects can be **computed** from values we already have:
+
+- **Effective GUI scale.** The F3 overlay scales with the `GUI Scale` setting
+  (1.16.1 has no separate debug scale; the `debugGuiScale` option only exists in
+  newer versions, 26.3+). Read `guiScale` from `options.txt`; for `Auto`, use the
+  documented maximum for the framebuffer,
+  `max(1, min(floor(W/320), floor(H/240)))`. On a 384-wide boat-eye framebuffer
+  `Auto` is therefore `1`.
+- **Vanilla F3 layout.** Left margin, line height, the `E:` line index and the
+  glyph box, parameterised per Minecraft version (from the debug renderer or
+  empirically). The capture rect is `(x0·s, line·lineHeight·s, w·s, h·s)` for
+  scale `s`.
+- **Mode/framebuffer size** for anchors and clamps. The profiler pie/legend are
+  bottom-right anchored and scale with the GUI, so `pieLeft`/`pieRight` become
+  computed from the profiler layout instead of `W−92`/`W−36`.
+- **Output placement** (`screenCenter + (362,169)`) is an aesthetic profile
+  setting, not derivable from the GUI; keep it configurable (optionally scaled
+  with the window).
+
+This stays **display-only**: deriving geometry from known settings is not pixel
+analysis — keep the no-OCR / no-classification invariant (§A.10.6,
+[COMPLIANCE.md](COMPLIANCE.md) §Open questions (iii)). Risks: version-specific
+layout constants (1.16.1 vs. 26.x), `Auto` clamping, and mods that add/remove F3
+lines. Sources: Minecraft Wiki *Debug screen*
+<https://minecraft.wiki/w/Debug_screen> and *Options*
+<https://minecraft.wiki/w/Options>.
 
 ---
 
