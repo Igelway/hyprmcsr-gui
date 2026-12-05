@@ -83,7 +83,14 @@ fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static st
         },
     };
     let overlay = form.viewer_overlay.trim();
-    let virtual_refresh = match form.viewer_refresh.trim() {
+    // The refresh field is only shown (and only meaningful) for a virtual
+    // output; a hidden leftover must neither block the save nor be written.
+    let refresh = if form.viewer_source.is_virtual() {
+        form.viewer_refresh.trim()
+    } else {
+        ""
+    };
+    let virtual_refresh = match refresh {
         "" => None,
         text => match text.parse::<f64>() {
             Ok(rate) if rate > 1.0 => Some(rate),
@@ -146,6 +153,9 @@ fn viewer_summary(viewer: Option<&ViewerConfig>) -> String {
     if let Some(capture) = viewer.capture.as_deref().filter(|c| !c.is_empty()) {
         parts.push(format!("captures {capture}"));
     }
+    if viewer.source.is_virtual() {
+        parts.push("virtual output".to_string());
+    }
     if parts.is_empty() {
         "viewer".to_string()
     } else {
@@ -198,8 +208,8 @@ pub struct ModeForm {
     pub viewer_position: String,
     pub viewer_overlay: String,
     pub viewer_fps: String,
-    /// Only editable through the profile JSON for now; preserved here so a
-    /// form save does not reset a virtual viewer.
+    /// `monitor` (the game stays on its monitor) or `virtual` (the game moves
+    /// to a headless output the size of the mode).
     pub viewer_source: ViewerSource,
     pub viewer_refresh: String,
 }
@@ -256,6 +266,8 @@ pub enum Message {
     ViewerPosition(String),
     ViewerOverlay(String),
     ViewerFps(String),
+    ViewerVirtual(bool),
+    ViewerRefresh(String),
     ModeEdit(String),
     ModeReset,
     ModeSave,
@@ -291,6 +303,8 @@ impl Message {
                 | Message::ViewerPosition(_)
                 | Message::ViewerOverlay(_)
                 | Message::ViewerFps(_)
+                | Message::ViewerVirtual(_)
+                | Message::ViewerRefresh(_)
                 | Message::ModeEdit(_)
                 | Message::ModeReset
                 | Message::ModeSave
@@ -434,6 +448,18 @@ impl Tab {
             }
             Message::ViewerFps(value) => {
                 self.mode_form.viewer_fps = value;
+                Task::none()
+            }
+            Message::ViewerVirtual(on) => {
+                self.mode_form.viewer_source = if on {
+                    ViewerSource::Virtual
+                } else {
+                    ViewerSource::Monitor
+                };
+                Task::none()
+            }
+            Message::ViewerRefresh(value) => {
+                self.mode_form.viewer_refresh = value;
                 Task::none()
             }
             Message::ModeEdit(name) => {
@@ -938,6 +964,37 @@ impl Tab {
                         .spacing(4),
                     ]
                     .spacing(10),
+                )
+                .push({
+                    let virtual_on = self.mode_form.viewer_source.is_virtual();
+                    let mut source = row![
+                        checkbox(virtual_on)
+                            .label("Capture from a virtual output")
+                            .on_toggle(Message::ViewerVirtual),
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center);
+                    if virtual_on {
+                        source = source.push(
+                            text_input(
+                                "refresh, default = viewer monitor",
+                                &self.mode_form.viewer_refresh,
+                            )
+                            .on_input(Message::ViewerRefresh)
+                            .width(Length::Fixed(240.0)),
+                        );
+                    }
+                    source
+                })
+                .push(
+                    t_muted(
+                        "Off: the game stays on its monitor and the viewer captures that monitor \
+                         (only the visible band of a tall window). On: the game moves to a \
+                         headless output exactly the mode size, so the viewer sees the whole \
+                         window (F3 HUD above and below), but the game is no longer visible on \
+                         its own monitor. Needs a pixel size, not fullscreen.",
+                    )
+                    .size(11),
                 )
                 .push(
                     column![
@@ -1463,7 +1520,7 @@ mod tests {
         assert_eq!(viewer.size, None);
         assert_eq!(viewer.position, None);
 
-        // The virtual source survives a form round-trip (no GUI control yet).
+        // The virtual source survives a form round-trip.
         let mut virtual_form = form();
         virtual_form.viewer_source = ViewerSource::Virtual;
         virtual_form.viewer_refresh = "144".to_string();
@@ -1511,8 +1568,18 @@ mod tests {
         assert_eq!(viewer_from_form(&good_fps).unwrap().unwrap().fps, Some(144));
 
         let mut bad_refresh = form();
+        bad_refresh.viewer_source = ViewerSource::Virtual;
         bad_refresh.viewer_refresh = "0".to_string();
         assert!(viewer_from_form(&bad_refresh).is_err());
+        // Without the virtual output the (hidden) refresh is ignored.
+        bad_refresh.viewer_source = ViewerSource::Monitor;
+        assert_eq!(
+            viewer_from_form(&bad_refresh)
+                .unwrap()
+                .unwrap()
+                .virtual_refresh,
+            None
+        );
 
         let mut bad_size = form();
         bad_size.viewer_size = "960x".to_string();
