@@ -9,7 +9,7 @@ use crate::data::{InstanceEntry, Instances};
 use crate::notice::{Level, Origin, Place};
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{badge, card, t_muted, t_warn, tip};
+use crate::ui::{badge, card, delete_button, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
 };
@@ -489,11 +489,9 @@ impl Tab {
                             .style(style::secondary_button),
                         "Use this profile when the GUI starts.",
                     ),
-                    tip(
-                        button(text("Delete current"))
-                            .on_press(Message::RequestDeleteProfile)
-                            .style(style::danger_button),
+                    delete_button(
                         "Delete the current profile after confirmation.",
+                        Message::RequestDeleteProfile,
                     ),
                 ]
                 .spacing(8),

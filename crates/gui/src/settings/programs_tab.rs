@@ -5,7 +5,7 @@ use crate::app::{self, Shared};
 use crate::client::CallError;
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, t_muted, tip};
+use crate::ui::{card, delete_button, t_muted, tip};
 use hyprmcsr_core::config::Command;
 use hyprmcsr_core::protocol::{ProgramsPreviewReport, Request};
 
@@ -389,11 +389,9 @@ impl Tab {
                 row![
                     t_muted(command).size(12),
                     space::horizontal(),
-                    tip(
-                        button(text("Remove"))
-                            .on_press(Message::ProgramRemove(index))
-                            .style(style::danger_button),
+                    delete_button(
                         "Remove this onStart command and its generated PID cleanup.",
+                        Message::ProgramRemove(index),
                     ),
                 ]
                 .spacing(8)
