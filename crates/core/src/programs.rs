@@ -1,7 +1,11 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use crate::config::Command;
 use crate::error::{Error, Result};
+use crate::hyprland::Hyprland;
 
 /// Generated commands for one session program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +105,36 @@ pub fn remove(
     pid
 }
 
+/// Floats the window owned by `pid`, polling while the toolkit maps it. The
+/// window often appears a moment after the process starts. Best effort: when no
+/// window is found or IPC fails, the window is left as it is.
+pub fn float_window_for_pid(hypr: &Hyprland, pid: u32, attempts: u32) -> bool {
+    for attempt in 0..attempts {
+        match hypr.clients() {
+            Ok(clients) => {
+                if let Some(client) = clients
+                    .into_iter()
+                    .find(|client| client.pid == Some(i64::from(pid)))
+                {
+                    if let Err(err) = hypr.set_floating(&client.address) {
+                        warn!(%err, "could not float helper window");
+                        return false;
+                    }
+                    return true;
+                }
+            }
+            Err(err) => {
+                warn!(%err, "could not list windows while floating a helper");
+                return false;
+            }
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +191,27 @@ mod tests {
         assert_eq!(on_destroy.len(), 1);
         assert_eq!(on_destroy[0].exec(), "echo other");
         assert!(remove(&mut on_start, &mut on_destroy, 5).is_none());
+    }
+
+    struct FakeHypr;
+
+    impl crate::hyprland::HyprctlRunner for FakeHypr {
+        fn run(&self, args: &[String]) -> crate::error::Result<String> {
+            if args.iter().any(|arg| arg == "clients") {
+                Ok(r#"[{"address":"0xabc","pid":42}]"#.to_string())
+            } else {
+                Ok(String::new())
+            }
+        }
+    }
+
+    #[test]
+    fn floats_the_window_owned_by_the_helper_pid() {
+        let hypr = crate::hyprland::Hyprland::with_runner(
+            crate::hyprland::IpcMode::Lua,
+            Box::new(FakeHypr),
+        );
+        assert!(float_window_for_pid(&hypr, 42, 1));
+        assert!(!float_window_for_pid(&hypr, 7, 1));
     }
 }

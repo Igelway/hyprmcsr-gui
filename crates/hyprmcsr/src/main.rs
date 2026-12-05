@@ -22,7 +22,7 @@ use hyprmcsr_core::protocol::{
     SessionStatusReport, SessionStopReport, StateGetReport, Status, ValidateReport, WrapperReport,
 };
 use hyprmcsr_core::state::StateStore;
-use hyprmcsr_core::{Error, Result, audio, deps, jars, session, version, worlds};
+use hyprmcsr_core::{Error, Result, audio, deps, jars, programs, session, version, worlds};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -62,6 +62,9 @@ enum Cmd {
     /// Download and run a JAR from repositories.json
     RunJar {
         name: String,
+        /// Float the helper window once it maps (best effort, Hyprland only).
+        #[arg(long)]
+        float: bool,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -334,7 +337,7 @@ fn dispatch(command: Cmd) -> std::result::Result<i32, Box<dyn std::error::Error>
         Cmd::Run => cmd_run(),
         Cmd::Destroy => cmd_destroy(),
         Cmd::DeleteOldWorlds { regex, keep } => cmd_delete_worlds(&regex, keep),
-        Cmd::RunJar { name, args } => cmd_run_jar(&name, &args),
+        Cmd::RunJar { name, float, args } => cmd_run_jar(&name, &args, float),
         Cmd::SetupAudioSplitter {
             action,
             device,
@@ -675,11 +678,29 @@ fn resolve_minecraft_root(paths: &Paths, profile: &Profile) -> Result<PathBuf> {
 fn cmd_run_jar(
     name: &str,
     args: &[String],
+    float: bool,
 ) -> std::result::Result<i32, Box<dyn std::error::Error>> {
     let paths = paths()?;
     let profile = config::load_profile(&paths)?;
-    let run = jars::run_jar(&paths, &profile, name, args)?;
-    println!("{} exited with {:?}", run.jar.display(), run.status);
+    if !float {
+        let run = jars::run_jar(&paths, &profile, name, args)?;
+        println!("{} exited with {:?}", run.jar.display(), run.status);
+        return Ok(0);
+    }
+
+    let mut spawned = jars::spawn_jar(&paths, &profile, name, args)?;
+    let pid = spawned.child.id();
+    let helper_name = name.to_string();
+    // The window maps after the JVM starts, so prepare it from a short-lived
+    // thread while the main thread waits for the jar to exit.
+    std::thread::spawn(move || {
+        let hypr = Hyprland::process();
+        if !programs::float_window_for_pid(&hypr, pid, 300) {
+            eprintln!("could not float the {helper_name} window");
+        }
+    });
+    let status = spawned.child.wait()?;
+    println!("{} exited with {:?}", spawned.jar.display(), status.code());
     Ok(0)
 }
 

@@ -189,9 +189,41 @@ hyprmcsr run-jar <jar-name> [args...]
   it when a newer version is available.
 - Supports unique prefix matching: `hyprmcsr run-jar ninja` matches
   `Ninjabrain-Bot` when it is the only match. An ambiguous prefix is an error.
+- `--float` floats the helper window once it maps, without tiling it next to
+  Minecraft. It is best effort and Hyprland-only: a missing window or absent
+  IPC leaves the window as it is.
 - Example: `hyprmcsr run-jar modcheck`.
+- Example: `hyprmcsr run-jar --float Ninjabrain-Bot`.
 
 The GUI **Programs** tab lists run-jar programs and toggles them in `onStart`.
+The per-program **Float** switch writes `--float` into the generated `onStart`
+command.
+
+### Helper windows during a session
+
+Overlay-style helpers (Ninjabrain Bot, NinjaLink) work best when they are
+started by `onStart` and stopped by `onDestroy`, so nothing spawns in the middle
+of a run:
+
+```json
+{
+  "onStart": [
+    "$HYPRMCSR run-jar --float Ninjabrain-Bot",
+    "$HYPRMCSR run-jar --float NinjaLink"
+  ],
+  "onDestroy": [
+    "pkill -f 'Ninjabrain-Bot'",
+    "pkill -f 'NinjaLink'"
+  ]
+}
+```
+
+`--float` only changes the floating state. Picking a specific monitor through a
+per-spawn Hyprland exec rule is intentionally not done: on Hyprland 0.57 an
+`exec` rule with `monitor = ...` and `no_initial_focus = true` moves monitor
+focus and warps the cursor (upstream issue #9365). Start helpers before the run
+instead. The `hyprmcsr-viewer` overlay is separate and already floats on its own
+monitor without stealing focus.
 
 ## Set up audio splitting
 
