@@ -97,6 +97,7 @@ impl Reload {
 pub enum ConfirmAction {
     Profile,
     Mode(String),
+    CustomBind(String),
     Repo(String),
     Worlds,
 }
@@ -109,6 +110,9 @@ impl ConfirmAction {
             }
             ConfirmAction::Mode(name) => {
                 Message::ModesTab(modes_tab::Message::ConfirmDeleteMode(name.clone()))
+            }
+            ConfirmAction::CustomBind(key) => {
+                Message::ModesTab(modes_tab::Message::ConfirmDeleteCustomBind(key.clone()))
             }
             ConfirmAction::Repo(name) => {
                 Message::ToolsTab(tools_tab::Message::ConfirmDeleteRepo(name.clone()))
@@ -466,6 +470,7 @@ impl Settings {
         self.data.clear_save();
         self.modes_tab.binds = None;
         self.modes_tab.mode_form = modes_tab::ModeForm::default();
+        self.modes_tab.custom_form = modes_tab::CustomBindForm::default();
         self.input_tab.profile_switch();
         self.monitors_tab.reset();
     }
