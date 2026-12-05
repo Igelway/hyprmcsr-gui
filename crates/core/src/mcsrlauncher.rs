@@ -1,7 +1,12 @@
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::net::{SocketAddr, TcpStream};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tracing::warn;
@@ -44,6 +49,68 @@ impl McsrContext {
     pub fn instance_file(&self, id: &str) -> PathBuf {
         self.instance_dir(id).join("instance.json")
     }
+}
+
+/// True when `path` looks like an MCSR Launcher base directory: it contains
+/// `launcher/` and at least one launcher-specific artifact. Callers still show
+/// the detected path; this only avoids matching an unrelated `launcher` folder.
+pub fn is_base_dir(path: &Path) -> bool {
+    let launcher = path.join("launcher");
+    if !launcher.is_dir() {
+        return false;
+    }
+    path.join("MCSRLauncher.jar").is_file()
+        || path.join("start-mcsrlauncher.sh").is_file()
+        || launcher.join("options.json").is_file()
+        || launcher.join("instances").is_dir()
+}
+
+/// Best-effort detection of the folder that contains `launcher/`. Only the
+/// current working directory (and its parent) plus common install locations
+/// are checked. The caller must present the result, never use it silently.
+pub fn detect_base_dir(env: &Env) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.to_path_buf());
+        }
+    }
+    if let Some(home) = &env.home {
+        for name in [
+            "MCSRLauncher",
+            "Programme/MCSRLauncher",
+            "Programs/MCSRLauncher",
+            "Applications/MCSRLauncher",
+            ".local/share/MCSRLauncher",
+            "mcsrlauncher",
+            "mcsr",
+        ] {
+            candidates.push(home.join(name));
+        }
+    }
+    candidates.into_iter().find(|path| is_base_dir(path))
+}
+
+/// Best-effort detection of the launch entry point. A start script that
+/// forwards its arguments wins because it carries the Linux JavaFX flags; then
+/// the launcher jar; then any start script (which cannot receive `--launch`
+/// unless it forwards `"$@"`).
+pub fn detect_launcher(base_dir: &Path) -> Option<String> {
+    let jar = base_dir.join("MCSRLauncher.jar");
+    let script = base_dir.join("start-mcsrlauncher.sh");
+    if script.is_file() {
+        let forwards_args = fs::read_to_string(&script)
+            .map(|text| text.contains("$@") || text.contains("${@}"))
+            .unwrap_or(false);
+        if forwards_args {
+            return Some(script.display().to_string());
+        }
+    }
+    if jar.is_file() {
+        return Some(jar.display().to_string());
+    }
+    script.is_file().then(|| script.display().to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -215,15 +282,21 @@ pub fn configure_wrapper(paths: &Paths, profile: &Profile, binary: &str) -> Resu
     let mut root = config::load_raw(&instance_file)?;
     let current = option_str(&root, "wrapperCommand");
     let workarounds = option_bool(&root, "useLauncherWorkarounds");
+    let shadow_warning = shadowed_workarounds(&ctx);
     if current == Some(wrapper.as_str()) && workarounds == Some(false) {
-        return Ok(WrapperOutcome::default());
-    }
-    if launcher_running(launcher) {
         return Ok(WrapperOutcome {
             updated: 0,
-            warning: Some(
-                "MCSR Launcher is running; the wrapper command was not updated".to_string(),
-            ),
+            warning: shadow_warning,
+        });
+    }
+    if launcher_running(&ctx, launcher) {
+        let running = "MCSR Launcher is running; the wrapper command was not updated";
+        return Ok(WrapperOutcome {
+            updated: 0,
+            warning: Some(match shadow_warning {
+                Some(shadow) => format!("{running}; {shadow}"),
+                None => running.to_string(),
+            }),
         });
     }
 
@@ -242,7 +315,7 @@ pub fn configure_wrapper(paths: &Paths, profile: &Profile, binary: &str) -> Resu
     write_json(&instance_file, &root)?;
     Ok(WrapperOutcome {
         updated: 1,
-        warning: None,
+        warning: shadow_warning,
     })
 }
 
@@ -260,12 +333,18 @@ pub fn restore_wrapper(paths: &Paths, profile: &Profile, binary: &str) -> Result
     if !sidecar.is_file() {
         return Ok(false);
     }
+    if launcher_running(&ctx, launcher) {
+        return Err(Error::Config(
+            "MCSR Launcher is running; stop it before restoring the wrapper".to_string(),
+        ));
+    }
     let instance_file = ctx.instance_file(id);
     let mut root = config::load_raw(&instance_file)?;
     let wrapper =
         crate::prism::wrapper_command(binary, &paths.profile, launcher.wrapper_inner_command());
     if option_str(&root, "wrapperCommand") != Some(wrapper.as_str()) {
-        let _ = fs::remove_file(&sidecar);
+        // Keep the backup: the current value may have been written by a
+        // different hyprmcsr binary, and overwriting it would lose the data.
         return Ok(false);
     }
 
@@ -338,7 +417,123 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     config::atomic_write(path, &bytes)
 }
 
-fn launcher_running(launcher: &McsrLauncher) -> bool {
+/// The wrapper sets `useLauncherWorkarounds=false`, which makes the MCSR
+/// Launcher use the instance's workaround values instead of the global ones.
+/// Return a warning when global workarounds other than the wrapper would be
+/// shadowed; only a warning, because the instance keeps its own values.
+fn shadowed_workarounds(ctx: &McsrContext) -> Option<String> {
+    let raw = fs::read_to_string(ctx.launcher_dir().join("options.json")).ok()?;
+    let options: Value = serde_json::from_str(&raw).ok()?;
+    let mut names = Vec::new();
+    for key in ["customGLFWPath", "preLaunchCommand", "postExitCommand"] {
+        if options
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            names.push(key);
+        }
+    }
+    for key in [
+        "useSystemGLFW",
+        "enableFeralGamemode",
+        "enableMangoHud",
+        "useDiscreteGpu",
+        "useZink",
+        "disableGlThreadedOpt",
+        "enableEnvironmentVariables",
+    ] {
+        if options.get(key).and_then(Value::as_bool).unwrap_or(false) {
+            names.push(key);
+        }
+    }
+    if options
+        .get("environmentVariables")
+        .and_then(Value::as_object)
+        .is_some_and(|values| !values.is_empty())
+    {
+        names.push("environmentVariables");
+    }
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "manageWrapper sets useLauncherWorkarounds=false, so the global MCSR workarounds also stop applying to this instance ({})",
+        names.join(", ")
+    ))
+}
+
+fn launcher_running(ctx: &McsrContext, launcher: &McsrLauncher) -> bool {
+    match marker_running(&ctx.launcher_dir()) {
+        Some(running) => running,
+        None => pgrep_running(launcher),
+    }
+}
+
+/// Reads the launcher's authoritative running markers. `_app.lock` is a POSIX
+/// (fcntl) record lock in the Java launcher; a lock we can take means the
+/// launcher is not running. `_app.port` is only consulted when the lock file
+/// is absent or unreadable.
+fn marker_running(launcher_dir: &Path) -> Option<bool> {
+    let lock = launcher_dir.join("_app.lock");
+    if lock.is_file() {
+        match lock_held(&lock) {
+            Some(true) => return Some(true),
+            Some(false) => return Some(false),
+            None => {}
+        }
+    }
+    let port = launcher_dir.join("_app.port");
+    if port.is_file() {
+        return port_reachable(&port);
+    }
+    None
+}
+
+fn lock_held(path: &Path) -> Option<bool> {
+    let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
+    Some(fcntl_lock_held(&file) || flock_lock_held(&file))
+}
+
+/// Java's `FileChannel.tryLock()` uses an fcntl record lock on Linux, which
+/// `flock` (and therefore fs2's default API) does not observe.
+fn fcntl_lock_held(file: &File) -> bool {
+    let mut lock = libc::flock {
+        l_type: libc::F_WRLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+    };
+    // SAFETY: F_SETLK operates on this valid fd and the initialized flock.
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &mut lock) };
+    if result == -1 {
+        let code = io::Error::last_os_error().raw_os_error();
+        return code == Some(libc::EACCES) || code == Some(libc::EAGAIN);
+    }
+    lock.l_type = libc::F_UNLCK as libc::c_short;
+    // SAFETY: release the compatible lock we just acquired on the same fd.
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &mut lock) };
+    false
+}
+
+fn flock_lock_held(file: &File) -> bool {
+    match FileExt::try_lock_exclusive(file) {
+        Ok(()) => {
+            let _ = FileExt::unlock(file);
+            false
+        }
+        Err(err) => err.kind() == io::ErrorKind::WouldBlock,
+    }
+}
+
+fn port_reachable(path: &Path) -> Option<bool> {
+    let port = fs::read_to_string(path).ok()?.trim().parse::<u16>().ok()?;
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    Some(TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok())
+}
+
+fn pgrep_running(launcher: &McsrLauncher) -> bool {
     let Some(command) = launcher.launcher() else {
         return false;
     };
@@ -363,6 +558,8 @@ fn launcher_running(launcher: &McsrLauncher) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+
     use super::*;
     use crate::config::{LauncherBackend, Profile};
 
@@ -371,6 +568,20 @@ mod tests {
             home: Some(home.to_path_buf()),
             ..Env::default()
         }
+    }
+
+    fn paths(base: &Path) -> Paths {
+        let env = Env {
+            config_home: Some(base.join("cfg")),
+            home: Some(base.join("home")),
+            runtime_dir: Some(base.join("run")),
+            cache_home: Some(base.join("cache")),
+            data_home: Some(base.join("data")),
+            uid: 1000,
+            profile: None,
+        };
+        fs::create_dir_all(base.join("run")).unwrap();
+        Paths::discover(Some("default"), env).unwrap()
     }
 
     fn profile(base: &Path, launcher: &str) -> Profile {
@@ -495,33 +706,63 @@ mod tests {
     }
 
     #[test]
-    fn injects_and_restores_wrapper_preserving_unknown_fields() {
+    fn injects_and_restores_wrapper_preserving_full_schema() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
+        // Current (0.9.0-beta) BasicInstance/InstanceOptions shape with extra
+        // fields at every level, so inject/restore must not drop anything.
         let instance_raw = r#"{
           "id": "rsg",
-          "displayName": "RSG",
+          "displayName": "Ranked RSG",
+          "group": "",
           "minecraftVersion": "1.16.1",
-          "unknownTop": {"keep": true},
+          "lwjglVersion": {"type": "LWJGL3", "version": "3.3.3"},
+          "fabricVersion": {
+            "loaderVersion": "0.15.11",
+            "intermediaryType": "FABRIC",
+            "intermediaryVersion": "1.16.1"
+          },
+          "mcsrRankedType": null,
+          "draftoutFormat": null,
           "options": {
-            "wrapperCommand": "original-wrapper",
+            "useLauncherJavaOption": true,
+            "useLauncherResolutionOption": true,
+            "autoModUpdates": false,
+            "clearBeforeLaunch": false,
             "useLauncherWorkarounds": true,
-            "futureOption": 7
-          }
+            "enableToolscreen": false,
+            "selectToolscreenVersion": "",
+            "autoToolscreenUpdates": true,
+            "enablePaceMan": false,
+            "autoPaceManUpdates": true,
+            "customGLFWPath": "",
+            "useSystemGLFW": false,
+            "wrapperCommand": "original-wrapper",
+            "preLaunchCommand": "",
+            "postExitCommand": "",
+            "enableFeralGamemode": false,
+            "enableMangoHud": false,
+            "useDiscreteGpu": false,
+            "useZink": false,
+            "disableGlThreadedOpt": false,
+            "enableEnvironmentVariables": false,
+            "environmentVariables": {},
+            "minMemory": 1024,
+            "maxMemory": 4096,
+            "javaPath": "/usr/lib/jvm/java-21-openjdk/bin/java",
+            "jvmArguments": "",
+            "maximumResolution": false,
+            "resolutionWidth": 854,
+            "resolutionHeight": 480,
+            "futureOption": {"keep": true}
+          },
+          "playTime": 12345,
+          "iconKey": "default",
+          "futureTop": {"a": [1, 2, 3]}
         }"#;
         write_instance(base, "rsg", instance_raw);
-
-        let env = Env {
-            config_home: Some(base.join("cfg")),
-            home: Some(base.join("home")),
-            runtime_dir: Some(base.join("run")),
-            cache_home: Some(base.join("cache")),
-            data_home: Some(base.join("data")),
-            uid: 1000,
-            profile: None,
-        };
-        fs::create_dir_all(base.join("run")).unwrap();
-        let paths = Paths::discover(Some("default"), env).unwrap();
+        fs::write(base.join("launcher/_app.lock"), "").unwrap();
+        let paths = paths(base);
         let profile = profile(base, "/opt/mcsr/MCSRLauncher.jar");
 
         let outcome = configure_wrapper(&paths, &profile, "/bin/hyprmcsr").unwrap();
@@ -534,8 +775,13 @@ mod tests {
             "/bin/hyprmcsr -h default instance-wrapper"
         );
         assert_eq!(value["options"]["useLauncherWorkarounds"], false);
-        assert_eq!(value["options"]["futureOption"], 7);
-        assert_eq!(value["unknownTop"]["keep"], true);
+        assert_eq!(value["options"]["futureOption"]["keep"], true);
+        assert_eq!(value["options"]["minMemory"], 1024);
+        assert_eq!(value["lwjglVersion"]["version"], "3.3.3");
+        assert_eq!(value["fabricVersion"]["loaderVersion"], "0.15.11");
+        assert_eq!(value["playTime"], 12345);
+        assert_eq!(value["iconKey"], "default");
+        assert_eq!(value["futureTop"]["a"], serde_json::json!([1, 2, 3]));
 
         let again = configure_wrapper(&paths, &profile, "/bin/hyprmcsr").unwrap();
         assert_eq!(again.updated, 0, "wrapper injection is idempotent");
@@ -545,13 +791,139 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&instance_file).unwrap()).unwrap();
         assert_eq!(value["options"]["wrapperCommand"], "original-wrapper");
         assert_eq!(value["options"]["useLauncherWorkarounds"], true);
-        assert_eq!(value["options"]["futureOption"], 7);
+        assert_eq!(value["options"]["futureOption"]["keep"], true);
+        assert_eq!(value["playTime"], 12345);
+        assert_eq!(value["futureTop"]["a"], serde_json::json!([1, 2, 3]));
         assert!(
             !base
                 .join("launcher/instances/rsg")
                 .join(WRAPPER_SIDECAR)
                 .exists()
         );
+    }
+
+    #[test]
+    fn detects_base_dir_and_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let base = home.join("Programme/MCSRLauncher");
+        fs::create_dir_all(base.join("launcher/instances")).unwrap();
+        fs::write(base.join("MCSRLauncher.jar"), b"jar").unwrap();
+
+        assert!(is_base_dir(&base));
+        assert_eq!(detect_base_dir(&env(&home)), Some(base.clone()));
+        assert_eq!(
+            detect_launcher(&base),
+            Some(base.join("MCSRLauncher.jar").display().to_string())
+        );
+
+        let script = base.join("start-mcsrlauncher.sh");
+        fs::write(
+            &script,
+            "#!/bin/sh\njava -jar \"$(dirname \"$0\")/MCSRLauncher.jar\" \"$@\"\n",
+        )
+        .unwrap();
+        assert_eq!(detect_launcher(&base), Some(script.display().to_string()));
+    }
+
+    #[test]
+    fn running_markers_use_lock_and_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher_dir = dir.path().join("launcher");
+        fs::create_dir_all(&launcher_dir).unwrap();
+        let lock = launcher_dir.join("_app.lock");
+        fs::write(&lock, "").unwrap();
+        assert_eq!(marker_running(&launcher_dir), Some(false));
+
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock)
+            .unwrap();
+        fs2::FileExt::try_lock_exclusive(&file).unwrap();
+        assert_eq!(marker_running(&launcher_dir), Some(true));
+        fs2::FileExt::unlock(&file).unwrap();
+        assert_eq!(marker_running(&launcher_dir), Some(false));
+
+        fs::remove_file(&lock).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        fs::write(launcher_dir.join("_app.port"), port.to_string()).unwrap();
+        assert_eq!(marker_running(&launcher_dir), Some(true));
+    }
+
+    #[test]
+    fn wrapper_write_is_skipped_while_launcher_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        write_instance(
+            base,
+            "rsg",
+            r#"{"id":"rsg","displayName":"RSG","options":{"wrapperCommand":"old","useLauncherWorkarounds":true}}"#,
+        );
+        let lock_path = base.join("launcher/_app.lock");
+        fs::write(&lock_path, "").unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+
+        let paths = paths(base);
+        let profile = profile(base, "/opt/mcsr/MCSRLauncher.jar");
+        let outcome = configure_wrapper(&paths, &profile, "/bin/hyprmcsr").unwrap();
+        assert_eq!(outcome.updated, 0);
+        assert!(
+            outcome
+                .warning
+                .as_deref()
+                .is_some_and(|warning| warning.contains("Launcher is running"))
+        );
+        let value: Value = serde_json::from_str(
+            &fs::read_to_string(base.join("launcher/instances/rsg/instance.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["options"]["wrapperCommand"], "old");
+
+        fs2::FileExt::unlock(&lock).unwrap();
+        assert_eq!(
+            configure_wrapper(&paths, &profile, "/bin/hyprmcsr")
+                .unwrap()
+                .updated,
+            1
+        );
+    }
+
+    #[test]
+    fn wrapper_warns_when_global_workarounds_are_shadowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        write_instance(
+            base,
+            "rsg",
+            r#"{"id":"rsg","displayName":"RSG","options":{"useLauncherWorkarounds":true}}"#,
+        );
+        fs::write(
+            base.join("launcher/options.json"),
+            r#"{"enableMangoHud":true,"preLaunchCommand":"echo hi","environmentVariables":{"A":"B"}}"#,
+        )
+        .unwrap();
+        fs::write(base.join("launcher/_app.lock"), "").unwrap();
+        let paths = paths(base);
+        let profile = profile(base, "/opt/mcsr/MCSRLauncher.jar");
+
+        let warning = configure_wrapper(&paths, &profile, "/bin/hyprmcsr")
+            .unwrap()
+            .warning
+            .expect("shadowed workarounds warning");
+        assert!(
+            warning.contains("useLauncherWorkarounds=false"),
+            "{warning}"
+        );
+        assert!(warning.contains("enableMangoHud"), "{warning}");
+        assert!(warning.contains("preLaunchCommand"), "{warning}");
+        assert!(warning.contains("environmentVariables"), "{warning}");
     }
 
     #[test]

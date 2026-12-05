@@ -382,29 +382,52 @@ match pixels; use a PNG overlay for such setups.
 
 ### MCSR Launcher backend (`launcher`, `mcsrLauncher`)
 
+> **Beta:** MCSR Launcher is supported as a beta backend, audited against
+> **0.9.0-beta**. The launcher's on-disk schema and launch flags can change
+> between releases; re-check the fields after updating MCSR Launcher.
+
 `minecraft.launcher` selects the backend. It defaults to `"prism"`, so profiles
 without the key are unchanged. An unknown value falls back to PrismLauncher and
 produces a validation warning.
 
 When `launcher` is `"mcsr"`, `baseDir` and `launcher` are required and
-`instanceId` is required when `autoLaunch` is `true`. `baseDir` is the folder
-that contains `launcher/`; because the MCSR Launcher resolves its base directory
-from the process working directory, sessions are started with `baseDir` as cwd.
+`instanceId` is required when `autoLaunch` or `manageWrapper` is `true`.
+`baseDir` is the folder that contains `launcher/`; because the MCSR Launcher
+resolves its base directory from the process working directory, sessions are
+started with `baseDir` as cwd.
 
+- `hyprmcsr setup` asks for the backend and offers detection defaults. The
+  detector checks the current directory, its parent and common install folders
+  (`~/MCSRLauncher`, `~/Programme/MCSRLauncher`, `~/Programs/MCSRLauncher`,
+  `~/Applications/MCSRLauncher`, `~/.local/share/MCSRLauncher`, `~/mcsr`). It
+  only reports a candidate; the value is still confirmed. The GUI Profile tab
+  has the same **Detect** action.
 - Instances are read from `<baseDir>/launcher/instances/<id>/instance.json`
   (`id`/`displayName`); broken JSON is skipped.
-- `launcher` is either a `.jar` path (run as `java -jar …`) or a command such
-  as `java -jar MCSRLauncher.jar`; `--launch <instanceId>` is appended.
+- `launcher` is a `.jar` path (run as `java -jar …`), a start script such as
+  `start-mcsrlauncher.sh`, or a full command such as
+  `java -Dprism.order=sw --module-path /usr/lib/jvm/openjfx -jar …`;
+  `--launch <instanceId>` is appended. A start script must forward its
+  arguments (`"$@"`), otherwise it ignores `--launch`; hyprmcsr detects a
+  script only as the preferred entry point when it forwards arguments.
 - `manageWrapper` writes the same `hyprmcsr … instance-wrapper` string used for
   Prism into the instance's `options.wrapperCommand` and sets
   `options.useLauncherWorkarounds=false` (MCSR would otherwise read the global
-  launcher option). Note that this single switch also makes the instance use
-  its own pre/post-launch, GPU and environment workarounds instead of the
-  global ones. Unknown fields are preserved, writes are atomic and idempotent,
-  and the previous values are kept in
-  `<instance>/.hyprmcsr-wrapper.json` for `restore_wrapper`.
-- The wrapper will not be rewritten while a matching launcher process is
-  running; the session reports a warning instead.
+  launcher option). **This is not wrapper-only:** MCSR Launcher then uses the
+  instance's own `preLaunchCommand`, `postExitCommand`, `customGLFWPath`,
+  `useSystemGLFW`, Feral GameMode, MangoHud, discrete GPU, Zink,
+  `disableGlThreadedOpt` and environment variables instead of
+  `launcher/options.json`. hyprmcsr reports a warning when global workarounds
+  would be shadowed. Unknown fields are preserved, writes are atomic and
+  idempotent.
+- The wrapper stays in `instance.json` permanently, like the PrismLauncher
+  wrapper. The previous values are kept in
+  `<instance>/.hyprmcsr-wrapper.json`; `hyprmcsr wrapper restore` writes them
+  back. Restore is refused while the launcher is running.
+- Running detection reads the launcher's authoritative markers
+  `launcher/_app.lock` (a POSIX record lock) and `launcher/_app.port`; `pgrep`
+  is only a fallback. The wrapper is not rewritten while the launcher is
+  actually running; the session reports a warning instead.
 - The wrapper receives the MCSR environment (`INST_ID`, `INST_MC_DIR`), so the
   observer follows the launched instance. Without the wrapper, the selected
   instance's Minecraft root is written to state before launch.

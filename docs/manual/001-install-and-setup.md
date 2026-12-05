@@ -23,18 +23,22 @@ first profile. For switching an existing Bash installation, see
   dependency of the Rust build.
 - **Optional, depending on the profile:**
   - `prismlauncher`, or `flatpak` when PrismLauncher is installed via Flatpak.
-  - **MCSR Launcher** as a fully supported alternative to PrismLauncher
-    (`minecraft.launcher: "mcsr"`). It does not need PrismLauncher.
+  - **MCSR Launcher** as a beta alternative to PrismLauncher
+    (`minecraft.launcher: "mcsr"`, audited against 0.9.0-beta). It does not
+    need PrismLauncher.
   - `java` for `run-jar`, for a `.jar`-based MCSR Launcher, and for
     `MCSRLauncher.jar`.
   - `pactl` for the audio splitter and sink detection.
   - `git` for self-updating a git checkout.
 
-Both launchers are first-class backends: instance discovery, optional
-auto-launch, wrapper management and the observer all work with PrismLauncher
-and with MCSR Launcher. The exact fields and defaults are documented in
-[../CONFIG.md](../CONFIG.md) under the `minecraft.launcher` and
-`minecraft.mcsrLauncher` sections.
+Both backends support instance discovery, optional auto-launch, wrapper
+management and the observer. The MCSR Launcher backend is beta: its on-disk
+schema and launch flags can change between launcher releases, so re-check the
+fields after updating it. On Linux the launcher commonly needs its JavaFX start
+script (`--module-path`, `-Dprism.order=sw`); see
+[PrismLauncher and MCSR Launcher](./010-prismlauncher.md). The exact fields and
+defaults are documented in [../CONFIG.md](../CONFIG.md) under the
+`minecraft.launcher` and `minecraft.mcsrLauncher` sections.
 
 Run `hyprmcsr check-dependencies` (text) or `hyprmcsr deps --json` to see the
 current status. The `deps` report is also shown in the GUI System tab.
@@ -124,21 +128,29 @@ hyprmcsr -h default setup
 - `setup` writes `repositories.json` if it does not exist. It uses a built-in
   template and migrates a legacy `config.json` when present.
 - It writes `<profile>.profile.json` from the built-in profile template and
-  prompts for Flatpak, PrismLauncher instance, state observation, auto-launch
-  and the wrapper command.
+  asks for the backend first: PrismLauncher or MCSR Launcher. The default is
+  preselected from launcher detection, but you still choose.
+- For PrismLauncher it prompts for Flatpak, instance, state observation,
+  auto-launch and the wrapper command.
+- For MCSR Launcher it prompts for the base folder (the folder that contains
+  `launcher/`), the launcher `.jar`/start script/full command, the instance,
+  state observation, auto-launch and wrapper management. The base folder and
+  launcher are detected from the current directory and common install paths and
+  shown as defaults; nothing is written silently.
 - `--base-profile <name>` starts from an existing profile instead of the
   template.
 - `--force` rewrites without asking first.
 
 The GUI can also create, duplicate, select and delete profiles in its **Profile**
 tab. Profiles created there start from a minimal profile without preset modes;
-add modes explicitly in the GUI Modes tab or the profile JSON.
+add modes explicitly in the GUI Modes tab or the profile JSON. The Profile tab
+has a **Detect** action for the MCSR base folder and entry point.
 
-`hyprmcsr setup` asks the PrismLauncher questions. To use the fully supported
-MCSR Launcher backend instead, set `minecraft.launcher` to `"mcsr"` and fill in
-`minecraft.mcsrLauncher` (base folder, launcher JAR/command, instance and
-wrapper options) in the GUI **Profile** tab or the profile JSON. See
-[../CONFIG.md](../CONFIG.md) for the required fields and defaults.
+For MCSR Launcher, a start script used as the launch entry point must forward
+its arguments (`"$@"`); otherwise MCSR ignores `--launch`. On Linux, either use
+such a script or put the full JavaFX command in `minecraft.mcsrLauncher.launcher`
+(see [../CONFIG.md](../CONFIG.md) and [PrismLauncher and MCSR
+Launcher](./010-prismlauncher.md)).
 
 > **Historical / needs updating:** the archived guide says configuration files
 > are created automatically on the first `hyprmcsr run`. In the Rust build
