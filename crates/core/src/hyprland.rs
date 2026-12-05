@@ -431,6 +431,7 @@ pub fn bind_call(mode: IpcMode, key: &str, command: &str, flags: &str) -> Result
         IpcMode::Lua => {
             let lua_flags = match flags {
                 "" => "",
+                "n" => ", { non_consuming = true }",
                 "ni" => ", { non_consuming = true, ignore_mods = true }",
                 other => {
                     return Err(Error::Hyprctl(format!(
@@ -974,6 +975,19 @@ mod tests {
                 "-q",
                 "eval",
                 "hl.bind([==[HOME]==], hl.dsp.exec_cmd([==[hyprmcsr toggle-binds]==]))"
+            ]
+        );
+        // "n": non-consuming, but modifiers still matter (custom binds).
+        assert_eq!(
+            bind_call(IpcMode::Legacy, ",B", "cmd", "n").unwrap(),
+            vec!["-q", "keyword", "bindn", ",B,exec,cmd"]
+        );
+        assert_eq!(
+            bind_call(IpcMode::Lua, ",B", "cmd", "n").unwrap(),
+            vec![
+                "-q",
+                "eval",
+                "hl.bind([==[B]==], hl.dsp.exec_cmd([==[cmd]==]), { non_consuming = true })"
             ]
         );
         assert_eq!(
