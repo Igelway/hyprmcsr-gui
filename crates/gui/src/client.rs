@@ -303,3 +303,13 @@ pub fn open_url(url: &str) -> Result<(), String> {
         .map(|_| ())
         .map_err(|err| format!("cannot open browser: {err}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::GuiSettings;
+
+    #[test]
+    fn daemon_stops_with_the_gui_by_default() {
+        assert!(GuiSettings::default().stop_daemon_on_exit);
+    }
+}
