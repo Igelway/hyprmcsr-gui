@@ -28,9 +28,9 @@ hyprmcsr deps --json
 - `deps --json` prints the same report for scripts and the GUI.
 - **Required:** `hyprctl`.
 - **Optional, depending on the profile:** `prismlauncher` or `flatpak` (Prism
-  backend), `java` (run-jar, `.jar`-based MCSR Launcher), `pactl` (audio
-  splitter), `git` (self-update). The MCSR Launcher backend does not need
-  PrismLauncher.
+  backend), `java` (run-jar, `.jar`/Java-command-based MCSR Launcher), `pactl`
+  (audio splitter), `git` (self-update). The MCSR Launcher backend does not
+  need PrismLauncher and is beta.
 
 > **Historical / needs updating:** the archived guide lists `jq`, `hyprctl`,
 > `curl`, `realpath`, `setsid`, `inotifywait` and `prismlauncher` as required,
@@ -50,16 +50,23 @@ hyprmcsr setup --force
 ```
 
 - Creates `repositories.json` if it does not exist.
-- Creates `<profile>.profile.json` from the built-in profile template and
-  prompts for the basic PrismLauncher settings, state observation, auto-launch
-  and wrapper command.
+- Creates `<profile>.profile.json` from the built-in profile template and asks
+  for the backend first (PrismLauncher or MCSR Launcher). The default is
+  preselected from launcher detection.
+- PrismLauncher prompts: Flatpak, instance, state observation, auto-launch and
+  wrapper command.
+- MCSR Launcher prompts: base folder (contains `launcher/`), launcher
+  `.jar`/start script/full command, instance, state observation, auto-launch
+  and wrapper management. The base folder and launcher are detected from the
+  current directory and common install paths and offered as defaults.
 - The profile name comes from `-h <profile>` or prompts you otherwise.
 - `--base-profile <name>` copies an existing profile as the starting point.
 - `--force` skips the overwrite confirmation.
 
 Configuration lives in `${XDG_CONFIG_HOME:-$HOME/.config}/hyprmcsr`. Use the GUI
 **Profile** tab to create, duplicate, select or delete profiles, or to configure
-the MCSR Launcher backend. See [Configuration](./004-configuration.md).
+the MCSR Launcher backend; its **Detect** action finds the MCSR base folder and
+entry point. See [Configuration](./004-configuration.md).
 
 > **Historical / needs updating:** the archived guide says configuration files
 > are created automatically on the first `hyprmcsr run`. In the Rust build,
@@ -110,6 +117,21 @@ The Rust build writes its own wrapper command,
 `hyprmcsr -h <profile> instance-wrapper [inner]`, into the PrismLauncher or
 MCSR Launcher instance configuration. If the launcher is running, the wrapper
 update is skipped with a warning; close it and retry, or use `--close-prism`.
+
+For MCSR Launcher the wrapper stays in `instance.json` permanently (the same
+model as PrismLauncher). The previous values are saved in
+`<instance>/.hyprmcsr-wrapper.json`; to put them back, stop the launcher and
+run:
+
+```bash
+hyprmcsr -h <profile> wrapper restore
+```
+
+MCSR wrapper management also sets `options.useLauncherWorkarounds=false`, which
+makes that instance use its own pre/post-launch, GPU, MangoHud, Zink and
+environment workarounds instead of `launcher/options.json`. hyprmcsr warns when
+global workarounds would be shadowed; copy them into the instance if needed.
+The MCSR Launcher backend is beta (audited against 0.9.0-beta).
 
 While a session is running, profile switching and profile editing are locked in
 both the GUI and the daemon. Stop the session to edit.

@@ -1229,9 +1229,10 @@ fn validate_mcsr_launcher(launcher: Option<&McsrLauncher>) -> Result<()> {
             "minecraft.mcsrLauncher.launcher is required when using the MCSR Launcher".to_string(),
         ));
     }
-    if launcher.auto_launch() && launcher.instance_id().is_none() {
+    if (launcher.auto_launch() || launcher.manage_wrapper()) && launcher.instance_id().is_none() {
         return Err(Error::Config(
-            "minecraft.mcsrLauncher.instanceId is required when autoLaunch is enabled".to_string(),
+            "minecraft.mcsrLauncher.instanceId is required when autoLaunch or manageWrapper is enabled"
+                .to_string(),
         ));
     }
     Ok(())
@@ -1767,6 +1768,10 @@ mod tests {
 
         let missing_instance = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","autoLaunch":true}}}"#;
         let profile: Profile = serde_json::from_str(missing_instance).unwrap();
+        assert!(validate_profile(&profile).is_err());
+
+        let missing_wrapper_instance = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","manageWrapper":true}}}"#;
+        let profile: Profile = serde_json::from_str(missing_wrapper_instance).unwrap();
         assert!(validate_profile(&profile).is_err());
 
         let valid = r#"{"minecraft":{"launcher":"mcsr","mcsrLauncher":{"baseDir":"~/mcsr","launcher":"MCSRLauncher.jar","autoLaunch":true,"instanceId":"rsg"}}}"#;

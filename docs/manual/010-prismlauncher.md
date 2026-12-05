@@ -4,10 +4,12 @@
 > See [ATTRIBUTION.md](./ATTRIBUTION.md) and the [guide index](./README.md).
 
 PrismLauncher is one supported way to manage your Minecraft instances.
-**MCSR Launcher is a fully supported alternative**, selected with
-`minecraft.launcher: "mcsr"`. Nothing on this page requires PrismLauncher when
-you use the MCSR backend; instance discovery, optional auto-launch, wrapper
-management and the observer all work with both backends. See
+**MCSR Launcher is a beta alternative**, selected with
+`minecraft.launcher: "mcsr"`, audited against 0.9.0-beta. Nothing on this page
+requires PrismLauncher when you use the MCSR backend; instance discovery,
+optional auto-launch, wrapper management and the observer are implemented for
+both backends. The MCSR Launcher schema and launch flags can change between
+releases, so re-check the fields after updating it. See
 [Configuration](./004-configuration.md) and [../CONFIG.md](../CONFIG.md) for the
 exact fields.
 
@@ -166,19 +168,51 @@ action).
 ### MCSR Launcher alternative
 
 To use MCSR Launcher instead, set `minecraft.launcher` to `"mcsr"` and fill in
-`minecraft.mcsrLauncher`:
+`minecraft.mcsrLauncher`. `hyprmcsr setup` asks for the backend and offers
+detected defaults; the GUI **Profile** tab has a **Detect** action.
 
-- **`baseDir`** (required): the folder that contains `launcher/`. Sessions run
-  with this as the working directory because MCSR resolves its base directory
-  from the process working directory.
-- **`launcher`** (required): a `.jar` path (run as `java -jar …`) or a command
-  such as `java -jar MCSRLauncher.jar`.
-- **`instanceId`**: required when `autoLaunch` is `true`.
+- **`baseDir`** (required): the folder that contains `launcher/` (the launcher
+  resolves `BASE_PATH` from its working directory, so sessions run there).
+- **`launcher`** (required): a `.jar` path (run as `java -jar …`), a start
+  script such as `start-mcsrlauncher.sh`, or a full command.
+- **`instanceId`**: required when `autoLaunch` or `manageWrapper` is `true`.
 - **`autoLaunch`** (default `false`).
 - **`manageWrapper`** (default `false`): write the
   `hyprmcsr … instance-wrapper` string into the instance's
-  `options.wrapperCommand`.
+  `options.wrapperCommand` and set `options.useLauncherWorkarounds=false`.
 - **`wrapperInnerCommand`**: optional command placed after `instance-wrapper`.
+
+MCSR Launcher uses JavaFX for its window. On Linux it often needs the software
+renderer and the JavaFX module path; a typical local start script is:
+
+```bash
+#!/bin/bash
+export GDK_BACKEND=x11
+export _JAVA_AWT_WM_NONREPARENTING=1
+export LIBGL_ALWAYS_INDIRECT=0
+
+java \
+  -Dprism.order=sw \
+  --module-path /usr/lib/jvm/openjfx \
+  -jar "$(dirname "$0")/MCSRLauncher.jar" "$@"
+```
+
+The exact module path depends on your distribution (for example the OpenJFX
+package location). The final `"$@"` is required: hyprmcsr appends
+`--launch <instanceId>`, and a script without argument forwarding would ignore
+it. If your script sets the JavaFX flags but does not forward arguments, put the
+full `java …` command in `minecraft.mcsrLauncher.launcher` instead. The launcher
+jar itself is not bundled; `java` must be installed when you use a `.jar` or a
+Java command.
+
+`manageWrapper` is not wrapper-only: setting
+`useLauncherWorkarounds=false` also makes the instance use its own pre/post
+launch, GPU, GameMode, MangoHud, Zink and environment workarounds instead of
+`launcher/options.json`. hyprmcsr warns when global workarounds would be
+shadowed. The wrapper stays in `instance.json`; the previous values are kept in
+`<instance>/.hyprmcsr-wrapper.json`, and `hyprmcsr wrapper restore` writes them
+back after you stop the launcher. Running detection uses
+`launcher/_app.lock` and `launcher/_app.port`, with `pgrep` only as a fallback.
 
 Instances are read from `<baseDir>/launcher/instances/<id>/instance.json`.
 `hyprmcsr instances` lists the active backend's instances. See

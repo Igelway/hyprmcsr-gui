@@ -614,6 +614,7 @@ fn mcsr_instances_list_and_wrapper_configure() {
     let base = fixture._dir.path().join("mcsr");
     let instance_dir = base.join("launcher/instances/rsg");
     fs::create_dir_all(instance_dir.join("minecraft")).unwrap();
+    fs::write(base.join("launcher/_app.lock"), "").unwrap();
     fs::write(
         instance_dir.join("instance.json"),
         r#"{

@@ -179,9 +179,11 @@ it, and old per-profile files are kept. See [Kanata](./014-kanata.md) and
 - `"prism"` — PrismLauncher (native or Flatpak).
 - `"mcsr"` — MCSR Launcher.
 
-Both backends are fully supported: instance discovery, optional auto-launch,
-wrapper management and the observer follow the launched instance. An unknown
-value falls back to PrismLauncher with a validation warning.
+Both backends support instance discovery, optional auto-launch, wrapper
+management and the observer follows the launched instance. The MCSR Launcher
+backend is **beta** (audited against 0.9.0-beta); its schema and launch flags
+can change. An unknown value falls back to PrismLauncher with a validation
+warning.
 
 #### PrismLauncher
 
@@ -207,20 +209,32 @@ Data directory priority:
 
 #### MCSR Launcher
 
-Set `minecraft.launcher` to `"mcsr"` and fill in `minecraft.mcsrLauncher`:
+Set `minecraft.launcher` to `"mcsr"` and fill in `minecraft.mcsrLauncher`.
+`hyprmcsr setup` and the GUI Profile tab offer a backend choice and a **Detect**
+action for the two paths:
 
 - **`baseDir`** (required): the folder that contains `launcher/`. Sessions run
   with this as the working directory because MCSR resolves its base directory
-  from the process working directory.
-- **`launcher`** (required): a `.jar` path (run as `java -jar …`) or a command
-  such as `java -jar MCSRLauncher.jar`. `--launch <instanceId>` is appended.
-- **`instanceId`**: required when `autoLaunch` is `true`.
+  from the process working directory. Detection checks the current directory,
+  its parent and common install folders; confirm the result.
+- **`launcher`** (required): a `.jar` path (run as `java -jar …`), a start
+  script such as `start-mcsrlauncher.sh`, or a full command such as
+  `java -Dprism.order=sw --module-path /usr/lib/jvm/openjfx -jar …`.
+  `--launch <instanceId>` is appended. A start script must forward `"$@"` or
+  MCSR ignores `--launch`.
+- **`instanceId`**: required when `autoLaunch` or `manageWrapper` is `true`.
 - **`autoLaunch`** (default `false`).
 - **`manageWrapper`** (default `false`): write the `hyprmcsr … instance-wrapper`
   string into the instance's `options.wrapperCommand` and set
-  `options.useLauncherWorkarounds=false`. The previous values are backed up in
-  `<instance>/.hyprmcsr-wrapper.json`; the wrapper is not rewritten while a
-  matching launcher is running (the session reports a warning).
+  `options.useLauncherWorkarounds=false`. This switch is **not wrapper-only**:
+  it also makes the instance use its own pre/post-launch, GPU, GameMode,
+  MangoHud, Zink and environment workarounds instead of `launcher/options.json`.
+  hyprmcsr warns when global workarounds would be shadowed. The previous values
+  are backed up in `<instance>/.hyprmcsr-wrapper.json`; the wrapper stays in
+  `instance.json` and is not rewritten while the launcher is actually running
+  (`launcher/_app.lock` / `_app.port`; `pgrep` only as fallback). Use
+  `hyprmcsr wrapper restore` after stopping the launcher to put the old values
+  back.
 - **`wrapperInnerCommand`**: optional command placed after `instance-wrapper`.
 
 Instances are read from `<baseDir>/launcher/instances/<id>/instance.json`.

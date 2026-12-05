@@ -13,6 +13,8 @@ use crate::ui::{badge, card, delete_button, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     AutoReplaceWrapper, LauncherBackend, McsrLauncher, ObserveState, PrismLauncher, Profile,
 };
+use hyprmcsr_core::mcsrlauncher;
+use hyprmcsr_core::paths::Env;
 use hyprmcsr_core::protocol::{ProfilePath, Request};
 
 /// Raw text values for the MCSR inputs. The core accessors trim and drop empty
@@ -77,6 +79,7 @@ pub enum Message {
     McsrLauncherPath(String),
     McsrAutoLaunch(bool),
     McsrManageWrapper(bool),
+    McsrDetect,
     PrismFlatpak(bool),
     PrismAutoLaunch(bool),
     PrismAutoWrapper(bool),
@@ -102,6 +105,7 @@ impl Message {
                 | Message::McsrLauncherPath(_)
                 | Message::McsrAutoLaunch(_)
                 | Message::McsrManageWrapper(_)
+                | Message::McsrDetect
                 | Message::PrismFlatpak(_)
                 | Message::PrismAutoLaunch(_)
                 | Message::PrismAutoWrapper(_)
@@ -351,6 +355,42 @@ impl Tab {
                 }
                 Task::none()
             }
+            Message::McsrDetect => {
+                let env = Env::from_process();
+                let base = mcsrlauncher::detect_base_dir(&env);
+                let launcher = base.as_deref().and_then(mcsrlauncher::detect_launcher);
+                match base {
+                    Some(base) => {
+                        if let Some(profile) = data.config.as_mut() {
+                            let mcsr = mcsr_mut(profile);
+                            mcsr.base_dir = Some(base.display().to_string());
+                            if let Some(launcher) = launcher {
+                                mcsr.launcher = Some(launcher);
+                            }
+                            data.sync_advanced();
+                        }
+                        shared.notify(
+                            Level::Success,
+                            Origin::Settings,
+                            Place::Toast,
+                            "mcsr.detect",
+                            format!("Detected MCSR Launcher at {}.", base.display()),
+                            None,
+                        );
+                    }
+                    None => {
+                        shared.notify(
+                            Level::Info,
+                            Origin::Settings,
+                            Place::Toast,
+                            "mcsr.detect",
+                            "No MCSR Launcher base folder found in the usual places.",
+                            None,
+                        );
+                    }
+                }
+                Task::none()
+            }
             Message::PrismFlatpak(value) => {
                 if let Some(profile) = data.config.as_mut() {
                     prism_mut(profile).flatpak = Some(value);
@@ -554,10 +594,29 @@ impl Tab {
                         )
                         .push(
                             row![
-                                t_muted("Launcher JAR / command"),
-                                text_input("MCSRLauncher.jar or java -jar …", launcher_text)
-                                    .on_input(Message::McsrLauncherPath)
-                                    .width(Length::Fixed(420.0)),
+                                t_muted("Launcher .jar / script / command"),
+                                text_input(
+                                    "MCSRLauncher.jar, start-mcsrlauncher.sh or java -jar …",
+                                    launcher_text
+                                )
+                                .on_input(Message::McsrLauncherPath)
+                                .width(Length::Fixed(420.0)),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                        )
+                        .push(
+                            row![
+                                tip(
+                                    button(text("Detect"))
+                                        .on_press(Message::McsrDetect)
+                                        .style(style::secondary_button),
+                                    "Find the folder that contains launcher/ and its jar or start script.",
+                                ),
+                                t_muted(
+                                    "MCSR Launcher is beta (0.9.0-beta). On Linux start it with the JavaFX start script or a java command.",
+                                )
+                                .size(12),
                             ]
                             .spacing(10)
                             .align_y(Alignment::Center),
