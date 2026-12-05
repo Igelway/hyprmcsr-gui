@@ -245,20 +245,29 @@ The daemon exposes the same operation as `audio.status`/`audio.enable`/
 
 ## Update hyprmcsr
 
-Update the way you installed it:
+Check for a newer release, then update the way you installed it:
 
-- **Packaged install:** install the newer `.deb` or AppImage.
-- **Source checkout:** fetch the new tag and rebuild with `cargo build
-  --release`.
+```bash
+hyprmcsr update --check
+hyprmcsr update
+```
 
-`hyprmcsr update` is a packaging hook for a git checkout: it fetches tags and
-checks out the newest tag. Its tarball fallback requires
-`HYPRMCSR_UPDATE_REPO=owner/repo`; otherwise it refuses to run.
+`hyprmcsr update` detects a git checkout, AppImage, `.deb`, package-manager
+install or unknown layout. It updates a clean checkout, atomically replaces a
+verified AppImage, and only prepares a verified `.deb` unless you also pass
+`--install` (explicit `pkexec`). Package-manager installs are only instructed,
+never overwritten. Every download needs a matching SHA-256 in the release's
+`SHA256SUMS`, and apply refuses while a daemon is running.
+
+Use `--prerelease` to opt into prereleases, `--pin <version>` or
+`--skip <version>` to control which release is selected, and `--refresh` to
+bypass the ten-minute check cache. See
+[Updating hyprmcsr](./017-updates.md) for the JSON output, rollback and the
+release trust contract.
 
 > **Historical / needs updating:** the archived guide says the update helper
 > requires `curl`, `tar` and `jq` and always falls back to a release tarball.
-> The Rust command uses native HTTP code, and the tarball path is opt-in via
-> `HYPRMCSR_UPDATE_REPO`.
+> The Rust command uses native HTTP code and verified downloads.
 
 ## More
 

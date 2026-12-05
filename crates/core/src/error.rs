@@ -76,6 +76,9 @@ pub enum Error {
     #[error("command failed: {0}")]
     Command(String),
 
+    #[error("update failed: {0}")]
+    Update(String),
+
     #[error("invalid input: {0}")]
     Invalid(String),
 
@@ -103,6 +106,7 @@ impl Error {
             Error::Session(_) => "Session",
             Error::Daemon(_) => "Daemon",
             Error::Command(_) => "Command",
+            Error::Update(_) => "Update",
             Error::Invalid(_) => "invalid_params",
             Error::Io(_) => "Io",
         }
@@ -128,7 +132,7 @@ impl Error {
             Error::WorldCleanup(_) => -32010,
             Error::Monitor(_) => -32013,
             Error::Session(_) => -32011,
-            Error::Daemon(_) | Error::Io(_) | Error::Command(_) => -32012,
+            Error::Daemon(_) | Error::Io(_) | Error::Command(_) | Error::Update(_) => -32012,
         }
     }
 }

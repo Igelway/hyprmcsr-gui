@@ -24,6 +24,7 @@ Source and licence: [ATTRIBUTION.md](./ATTRIBUTION.md).
 - [014 - Kanata](./014-kanata.md)
 - [015 - JAR download and optional tools](./015-jar-download.md)
 - [016 - Boat Eye](./016-boateye.md)
+- [017 - Updating hyprmcsr](./017-updates.md)
 
 ### Troubleshooting and reference
 

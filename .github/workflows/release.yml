@@ -68,3 +68,4 @@ jobs:
             packaging/dist/*.deb
             packaging/dist/*.AppImage
             packaging/dist/*.tar.gz
+            packaging/dist/SHA256SUMS

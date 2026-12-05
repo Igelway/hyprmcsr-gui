@@ -151,27 +151,38 @@ conditions (for example coop variants).
 
 ## Updating hyprmcsr
 
-Update the way you installed it:
+Check whether a newer release exists:
 
-- **Packaged install:** install the newer `.deb` or AppImage from the releases
-  page.
-- **Source checkout:** fetch the newer tag and rebuild with `cargo build
-  --release`, then reinstall the binary.
+```bash
+hyprmcsr update --check
+hyprmcsr update --check --json
+```
 
-`hyprmcsr update` is a packaging hook. When the installation is a git checkout
-and `git` is available, it fetches tags and checks out the newest tag. The
-tarball fallback only runs when `HYPRMCSR_UPDATE_REPO=owner/repo` is set; it
-refuses to overwrite an unrelated installation otherwise.
+Then update the way you installed it with `hyprmcsr update`. The command detects
+a source checkout, AppImage, `.deb` or package-manager install and never
+overwrites distro-managed files:
 
-After upgrading, stop any running per-profile daemon:
+- **Source checkout:** fetch tags and check out the release tag. The worktree
+  must be clean; rebuild with `cargo build --release`.
+- **AppImage:** download, verify the SHA-256, set the executable bit and replace
+  the AppImage atomically, keeping a `.previous` backup.
+- **`.deb`:** download and verify it, then print the install command. Add
+  `--install` to run it through an explicit `pkexec` prompt.
+- **Package-manager install:** print the matching upgrade command only.
+- **Unknown install:** download nothing automatically; use the release page.
+
+Every download is HTTPS and must match the release's `SHA256SUMS`. Applying an
+update refuses to run while a daemon is reachable, so stop it first:
 `hyprmcsr -h <profile> daemon stop`. A long-lived old daemon does not gain new
 RPC methods.
 
+See [Updating hyprmcsr](./017-updates.md) for all options, the JSON fields and
+rollback instructions.
+
 > **Historical / needs updating:** the archived guide describes `hyprmcsr
 > update` as a helper that downloads a release tarball and requires `curl`,
-> `tar` and `jq`. The Rust command uses native HTTP code and the
-> `HYPRMCSR_UPDATE_REPO` guard described above; do not follow the old
-> dependency note.
+> `tar` and `jq`. The Rust command uses native HTTP code and verifies checksums;
+> do not follow the old dependency note.
 
 ## Permissions
 
