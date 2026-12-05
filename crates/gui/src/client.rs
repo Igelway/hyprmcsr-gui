@@ -255,6 +255,17 @@ fn gui_settings_path() -> Option<PathBuf> {
         .map(|root| root.join("gui.json"))
 }
 
+const GUI_FLOAT_RULE: &str = "hyprmcsr-gui-float";
+const GUI_WINDOW_CLASS: &str = "hyprmcsr";
+
+/// Installs or disables the named Hyprland float rule for the GUI window class.
+/// This runs before a window is opened, so Hyprland treats the next window as
+/// floating from its first frame instead of tiling it briefly.
+pub fn set_float_rule(enabled: bool) {
+    let hypr = hyprmcsr_core::hyprland::Hyprland::process();
+    let _ = hypr.set_float_rule(GUI_FLOAT_RULE, GUI_WINDOW_CLASS, enabled);
+}
+
 /// Applies the floating/tiling state to the hyprmcsr windows of this process.
 /// Works with both the legacy `hyprctl dispatch` and the Lua IPC provider,
 /// because the command builders come from `hyprmcsr-core`. Call it off the UI

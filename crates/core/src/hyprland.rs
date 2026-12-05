@@ -279,6 +279,14 @@ impl Hyprland {
         self.run_mode_call(|ipc| Ok(no_focus_rule_call(ipc, name, class)))
     }
 
+    /// Enables or disables a named `float` window rule for a class at runtime.
+    /// Hyprland 0.57+ applies it before the next window maps, so GUI windows do
+    /// not flash into the tiling layout first. Older IPC has no safe runtime
+    /// removal, so it keeps the existing post-map `set_floating` fallback.
+    pub fn set_float_rule(&self, name: &str, class: &str, enabled: bool) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(float_rule_call(ipc, name, class, enabled)))
+    }
+
     /// Leaves fullscreen/maximized state (both internal and client).
     pub fn unset_fullscreen(&self, address: &str) -> Result<()> {
         self.run_mode_call(|ipc| Ok(unset_fullscreen_call(ipc, address)))
@@ -739,6 +747,31 @@ pub fn no_focus_rule_call(mode: IpcMode, name: &str, class: &str) -> Vec<String>
     }
 }
 
+/// Enables or disables a named `float` rule for a window class. On the Lua IPC
+/// the named rule can be toggled again without touching the user's config. The
+/// legacy IPC has no reliable runtime removal, so it returns no call and leaves
+/// the post-map fallback in charge.
+pub fn float_rule_call(mode: IpcMode, name: &str, class: &str, enabled: bool) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => Vec::new(),
+        IpcMode::Lua => {
+            let body = if enabled {
+                format!(
+                    "hl.window_rule({{ name = {}, match = {{ class = {} }}, float = true, enabled = true }})",
+                    lua_string(name),
+                    lua_string(&format!("^{class}$"))
+                )
+            } else {
+                format!(
+                    "hl.window_rule({{ name = {}, enabled = false }})",
+                    lua_string(name)
+                )
+            };
+            vec!["-q".into(), "eval".into(), body]
+        }
+    }
+}
+
 /// Leaves fullscreen. Lua uses the `fullscreen` toggle (called only while the
 /// window is fullscreen), legacy the explicit `fullscreenstate 0 0`.
 pub fn unset_fullscreen_call(mode: IpcMode, address: &str) -> Vec<String> {
@@ -1042,6 +1075,29 @@ mod tests {
             vec!["-q", "eval", "hl.unbind([==[HOME]==])"]
         );
         assert!(bind_call(IpcMode::Lua, ",H", "cmd", "weird").is_err());
+    }
+
+    #[test]
+    fn float_rule_goldens() {
+        assert_eq!(
+            float_rule_call(IpcMode::Lua, "hyprmcsr-gui-float", "hyprmcsr", true),
+            vec![
+                "-q",
+                "eval",
+                "hl.window_rule({ name = [==[hyprmcsr-gui-float]==], match = { class = [==[^hyprmcsr$]==] }, float = true, enabled = true })"
+            ]
+        );
+        assert_eq!(
+            float_rule_call(IpcMode::Lua, "hyprmcsr-gui-float", "hyprmcsr", false),
+            vec![
+                "-q",
+                "eval",
+                "hl.window_rule({ name = [==[hyprmcsr-gui-float]==], enabled = false })"
+            ]
+        );
+        assert!(
+            float_rule_call(IpcMode::Legacy, "hyprmcsr-gui-float", "hyprmcsr", true).is_empty()
+        );
     }
 
     #[test]
