@@ -568,11 +568,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         }
     }
 
-    stack = stack.push(hero).push(quick_card);
-
-    if shared.minecraft_starting.is_none() {
-        stack = stack.push(start_minecraft);
-    }
+    stack = stack.push(hero).push(quick_card).push(start_minecraft);
 
     stack = stack.push(
         t_muted("Modes switch with Hyprland hotkeys; configure everything in Settings.").size(11),
