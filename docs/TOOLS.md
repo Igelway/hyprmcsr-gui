@@ -59,7 +59,7 @@ be tracked in `legal-dlls.csv`; the waywall patch is allowed.
 > `d25b158ad0e94d73f11c718fff6b84e33bd193a8` (2026-11-12), cloned read-only to
 > `/tmp/opencode/mcsr-research/Toolscreen`. Paths below are relative to that
 > clone. Toolscreen is **Windows-only, DLL injection**; this section is
-> reference material for the Linux viewer (#64), **not** portable code.
+> reference material for the hyprmcsr projector (#64), **not** portable code.
 
 ### 2.1 What “tall mode” is in Toolscreen
 
@@ -199,7 +199,7 @@ source only in Fullscreen/Thin, not in the tall modes.
 
 All three are **fixed pixel rects** in `default.toml`, tuned to the preset's GUI
 scale and layout; they do not adapt, so a different GUI scale or mode width
-moves the text and the crop misses. The Linux viewer can compute them instead;
+moves the text and the crop misses. The projector can compute them instead;
 see §2.9.
 
 ### 2.4 Magnification and placement
@@ -306,14 +306,14 @@ the game moved onto it, then region capture (`grim -o` / `wlr-screencopy`),
 yields the full framebuffer including the top-left `E:` counter and the
 bottom-right profiler pie/legend (issue #69 §5.3). The anchors/regions/scales
 above transfer directly; the **capture backend does not** (no DLL injection, no
-Windows capture). The viewer is a **display** (magnified pixels), never a
+Windows capture). The projector is a **display** (magnified pixels), never a
 screen-reader: see [COMPLIANCE.md](COMPLIANCE.md) §Open questions and §A.10.6.
 
 ### 2.9 Computing capture regions instead of hard-coding
 
 Toolscreen ships **fixed pixel rects** tuned to one GUI scale/layout (E-counter
 `23×7` at `(14,38)`; pie `319×169` at `pieLeft (-238,-180)`). They do not adapt.
-For the Linux viewer the rects can be **computed** from values we already have:
+For the projector the rects can be **computed** from values we already have:
 
 - **Effective GUI scale.** The F3 overlay scales with the `GUI Scale` setting
   (1.16.1 has no separate debug scale; the `debugGuiScale` option only exists in

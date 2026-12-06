@@ -3,7 +3,7 @@
 **Read before touching domain code:**
 [`docs/GLOSSARY.md`](docs/GLOSSARY.md) → [`docs/DOMAIN.md`](docs/DOMAIN.md) →
 [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md). For anything involving mirrors,
-window regions, boat-eye or the viewer, also read
+window regions, boat-eye or the projector, also read
 [`docs/TOOLS.md`](docs/TOOLS.md) §“Toolscreen tall-mode mechanics”.
 
 Snapshot: **2026-12-05**, MCSR **Rules v8** (`mc.sr/rules`), MC **1.16.1**.
@@ -52,4 +52,4 @@ Docs-only changes need link/`file:line` checking, not a full build.
 - `crates/core/src/state_machine.rs:89` — `hermes_transition` (mode/binds/cursor).
 - `crates/core/src/state_machine.rs:166-203` — Hermes vs legacy state paths and
   `has_hermes_jar`.
-- `docs/CONFIG.md:171-172` — `tall` 350×750, `boat-eye` 384×16384 / −0.9375.
+- `docs/CONFIG.md:173-174` — `tall` 350×750, `boat-eye` 384×16384 / −0.9375.

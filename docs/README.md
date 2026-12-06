@@ -10,7 +10,7 @@ User-facing documentation for hyprmcsr.
   SRC RSG vs MCSR Ranked.
 - [TOOLS.md](TOOLS.md) — tool landscape + the exact Toolscreen tall-mode
   mechanics and the Linux/#64 mapping.
-- [COMPLIANCE.md](COMPLIANCE.md) — Rules v8 → hyprmcsr/viewer consequences and
+- [COMPLIANCE.md](COMPLIANCE.md) — Rules v8 → hyprmcsr/projector consequences and
   open questions.
 
 ## Engineering / parity

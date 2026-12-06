@@ -40,9 +40,8 @@ captures the cursor without extra wrapping and needs no obs-vkcapture setup.
 This is the recommendation for profiles that keep the game on a physical
 monitor.
 
-With a virtual output (`viewer.source: "virtual"`, or a mode with
-`virtualOutput: true`) the game window moves to a headless output during that
-mode, so the game is on no monitor at all. A monitor capture then records the
+With a virtual output (`virtualOutput: true` on the mode) the game window moves
+to a headless output during that mode, so the game is on no monitor at all. A monitor capture then records the
 projector (a copy, about one frame late) or a black area — not the run itself.
 Record the game directly instead:
 

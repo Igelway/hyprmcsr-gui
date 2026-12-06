@@ -39,7 +39,6 @@ single source of truth scoped to the profile whose state files it owns.
 | `last_monitor` | last monitor id | session |
 | `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
 | `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
-| `viewer.pid`, `viewer.log`, `viewer.args`, `viewer.visible` | running `hyprmcsr-viewer`, its arguments and whether it shows the image | session |
 | `projector.pid`, `projector.log`, `projector.args`, `projector.json` | running projector window, its arguments and the panes it draws (`projector.json` is the control file) | session |
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
@@ -165,7 +164,9 @@ current contract.
       "sensitivity": "0.0",            // string OR number, optional
       "onEnter": [ Command, ... ],
       "onExit":  [ Command, ... ],
-      "viewer": { ... }                // optional, see "Mode viewer"
+      "projector": "boat-eye",         // optional, see "Projector"
+      "virtualOutput": true,           // optional, see "Virtual output"
+      "virtualRefresh": 144            // optional, see "Virtual output"
     },
     "modes": {
       "normal": {},
@@ -294,94 +295,19 @@ resize:
   texture size. Such a framebuffer cannot be created and crashes Minecraft.
 
 Modes that need an exact pixel size (Boat Eye) therefore need a monitor with
-scale 1.0, the monitor scale set to 1 for the session, or
-`viewer.source: "virtual"` (below), which moves the game to a scale-1 headless
-output. `fullscreen` is unaffected: it fills the monitor and scales with it.
+scale 1.0, the monitor scale set to 1 for the session, or `virtualOutput: true`
+(below), which moves the game to a scale-1 headless output. `fullscreen` is
+unaffected: it fills the monitor and scales with it.
 
-### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
-
-Any mode (or `modeSwitch.default`) may declare a `viewer`. The viewer process is
-started once, when the game window is found at launch. Its window covers its
-output as a normal floating window at the bottom of the stack (leaving fullscreen
-right after mapping), so other windows — Ninjabrain, notes — stay visible on top
-of it; `size`/`position` can also shrink or move it. While no mode with a
-`viewer` is active it draws black; entering such a
-mode makes it draw the captured image, leaving it makes it black again (a
-one-byte state file, `$STATE_DIR/viewer.visible`). The window is never re-mapped
-or moved: Hyprland would focus the monitor of a newly mapped window and warp the
-cursor, which must not happen in the middle of a run. The process is stopped
-when the session is destroyed. Nothing is tied to a mode name: Boat Eye is just
-a mode with `zoom: [32, 2]`.
-
-A mode can also use the virtual output *without* a viewer window:
-`modeSwitch.modes.<mode>.virtualOutput: true` moves the game to the headless
-output exactly like `viewer.source: "virtual"`, but starts no viewer. That is
-what a projector-only Boat Eye setup uses (see below).
-
-Because the viewer keeps its monitor occupied for the whole session, `monitor`
-should point at a display you only use for the viewer — or `size`/`position`
-should keep the window small enough to leave room. Preloading only happens when
-every `viewer` block in the profile (including `modeSwitch.default`) is
-identical. A mode with different arguments starts its own viewer on the switch,
-as before.
-
-```jsonc
-"viewer": {
-  "monitor": "DP-2",                   // output name/index, "secondary" = not the game's monitor, "primary" = the game's
-  "capture": "DP-9",                   // output to capture; default = the game window's monitor ("virtual": ignored)
-  "source": "monitor",                 // "monitor" (default) or "virtual", see below
-  "virtualRefresh": 144,               // optional refresh rate of the virtual output; default = the viewer monitor's
-  "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
-  "crop": [60, 540],                   // captured pixels (visible area); overrides zoom
-  "size": "960x540",                   // optional; "50%x50%" or "50%" of the monitor; default = whole monitor
-  "position": [100, 200],              // optional pixel offset from the monitor's top-left corner, default [0, 0]
-  "overlay": "~/mcsr/measuring_overlay.png", // optional; unset = generated ruler, "none" = off
-  "fps": 144                           // optional frame cap; default is uncapped, damage-driven
-}
-```
-
-`monitor: "secondary"` resolves at start time: the Monitors tab's secondary
-output when it is connected, otherwise the first enabled output that is not the
-capture monitor. `monitor: "primary"` resolves the same way to the Monitors
-tab's primary output (where the game usually runs), falling back to the capture
-monitor and then to the first enabled output.
-
-`size` and `position` are optional and only affect the window, not the capture:
-without them the viewer fills its monitor from its top-left corner. Both are
-clamped, so the window always stays on the monitor.
-
-`zoom` and `crop` describe the same thing from two sides. `zoom` is the
-magnification: the captured region is `window / zoom` (Boat Eye's `[32, 2]` on a
-1920x1080 viewer shows 60x540 pixels). `crop` names that region directly, so the
-magnification follows from whatever size the window has — `crop: [60, 540]` keeps
-the same field of view when the viewer is smaller or moved. `crop` wins when both
-are set. Without either, the viewer shows the capture 1:1.
-
-`primary` is what a one-monitor Boat Eye setup uses: the game (the narrow
-tall-res window) and the viewer share the output, the viewer is placed beside
-the game window with `size`/`position`. Because the viewer sits at the bottom of
-the stack, anything that covers the whole monitor — a fullscreen game — hides it.
-
-The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) captures the centre
-of the game window's monitor with `wlr-screencopy` (no portal, no picker) and
-shows that region magnified with nearest-neighbour scaling. The capture region
-is `crop`, or `viewerOutput / zoom`, centred on the capture monitor: the game
-window must be centred there, which `modeSwitch` does for non-fullscreen sizes,
-and the capture monitor must run at scale 1. The pointer is not captured.
-Because the viewer does not touch the obs-vkcapture socket, OBS can record via
-vkcapture at the same time. Startup failures are logged to `$STATE_DIR/viewer.log`
-and never fail the mode switch.
-
-#### Virtual output (`source: "virtual"`)
+### Virtual output (`modeSwitch.*.virtualOutput`)
 
 A Boat Eye window is 384x16384, but a monitor only ever shows a 1080-row band of
-it. A monitor capture therefore cannot see the F3 HUD above or below that band
-(e.g. the E counter at the top or the profiler pie at the bottom), and capturing
-the window itself stops at the monitor height. `source: "virtual"` avoids both:
-the core creates a headless output exactly the size of the mode (`size` must be
-real pixels, not `fullscreen`), moves the game window onto it and captures that
-output instead of a monitor. The capture then contains the whole window, and
-`wlr-screencopy` reads any region of it at full rate.
+it, so a monitor capture cannot see the F3 HUD above or below that band (e.g.
+the E counter at the top or the profiler pie at the bottom), and capturing the
+window itself stops at the monitor height. `virtualOutput: true` avoids both:
+the core creates a headless output exactly the size of the mode, moves the game
+window onto it and the projector captures that output. The mode needs a real
+pixel size; `virtualOutput` with `size: "fullscreen"` is an error.
 
 - One output is reused for all virtual modes; a mode with a different size
   reconfigures it. It is placed to the right of every enabled output, with a gap
@@ -391,17 +317,15 @@ output instead of a monitor. The capture then contains the whole window, and
 - The game window is moved to the output when the mode is entered and back to
   the last physical monitor when it is left. The output is removed when the
   session ends and stale ones are cleaned up when the daemon starts.
-- `capture` is ignored (the virtual output is the source); `virtualRefresh`
-  overrides the refresh rate, which otherwise comes from the viewer's monitor
-  (a mode with `virtualOutput` and no viewer uses the game's physical monitor).
+- `virtualRefresh` sets the refresh rate (a number above 1); the default is the
+  refresh rate of the monitor the game was on. Both fields also work on
+  `modeSwitch.default`.
 - A top bar on the new output (waybar) is drawn above the game window's top
   edge, where the E counter sits. Configure bars with `layer: bottom` or exclude
   the headless output.
-
-The generated ruler assumes the Boat Eye crop: its band is 3/10 of the window
-width and its 18 blocks are labelled `9..1 | 1..9`, which is exactly 18 of the
-60 captured pixels. With a different `crop`/`zoom` the block labels no longer
-match pixels; use a PNG overlay for such setups.
+- Recording: while the game is on the headless output, an OBS monitor capture
+  records the projector instead of the game. See
+  [OBS setup](./manual/013-obs-setup.md).
 
 ### Projector (`projector`)
 
@@ -426,15 +350,16 @@ re-mapped, never steals focus and never warps the cursor.
 ```
 
 A mode selects a layout with `modeSwitch.modes.<mode>.projector: "<layout>"`;
-`modeSwitch.default.projector` is the fallback, like `viewer`. A mode without a
-layout shows black. The projector is only started when at least one mode (or the
-default) names a layout — a `projector` block alone starts nothing — and it is
-never started, stopped or moved by a mode switch.
+`modeSwitch.default.projector` is the fallback for modes that name none, like
+`size`. A mode without a layout shows black. The projector is only started when
+at least one mode (or the default) names a layout — a `projector` block alone
+starts nothing — and it is never started, stopped or moved by a mode switch.
 
 `monitor: "primary"` resolves to the Monitors tab's primary output when it is
 connected, otherwise the game window's physical monitor (for a virtual mode the
 monitor the game came from), otherwise the first enabled output. `secondary`
-works like `viewer.monitor`. Headless outputs are never used.
+skips the game's monitor and prefers the Monitors tab's secondary output.
+Headless outputs are never used.
 
 A pane is:
 
@@ -451,10 +376,9 @@ on the window: the part of the window a monitor of the projector's height would
 show. For the Boat Eye window (384x16384) on a 1080-row monitor that is
 `[0, 7652, 384, 1080]`; the E counter at the top and the profiler pie at the
 bottom are reachable with explicit `src` rectangles (they need
-`viewer.source: "virtual"` or `virtualOutput`, because a monitor capture cannot
-see them).
+`virtualOutput` (above), because a monitor capture cannot see them).
 
-The core writes `$STATE_DIR/projector.json` on every mode switch; the viewer
+The core writes `$STATE_DIR/projector.json` on every mode switch; the projector
 polls it (~16 ms) and starts or stops its capture threads accordingly:
 
 ```json
@@ -670,8 +594,11 @@ renames/edits and deletes `jar` entries through the daemon
 
 ## New keys
 
-The Rust project adds two profile keys: the optional `monitors` object and the
-optional `worldCleanup` object described above. Both are documented with
-defaults and are absent from existing profiles unless the GUI writes them.
+The Rust project adds profile keys the reference does not have: the optional
+`monitors` object, the optional `worldCleanup` object, the `projector` block and
+the per-mode `modeSwitch.*.projector`, `modeSwitch.*.virtualOutput` and
+`modeSwitch.*.virtualRefresh` fields, all described above. They are documented
+with defaults and absent from profiles unless the GUI or a JSON edit writes
+them.
 Daemon metadata lives in separate runtime files listed above and is not written
 into profile JSON.

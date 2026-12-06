@@ -251,7 +251,7 @@ of a run:
 per-spawn Hyprland exec rule is intentionally not done: on Hyprland 0.57 an
 `exec` rule with `monitor = ...` and `no_initial_focus = true` moves monitor
 focus and warps the cursor (upstream issue #9365). Start helpers before the run
-instead. The `hyprmcsr-viewer` overlay is separate and already floats on its own
+instead. The projector (`hyprmcsr-viewer`) is separate and already floats on its own
 monitor without stealing focus.
 
 ## Set up audio splitting
