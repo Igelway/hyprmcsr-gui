@@ -19,6 +19,15 @@ const LAUNCH_GRACE: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, Default)]
 pub struct Main;
 
+/// What a start/stop RPC reported beyond the plain success. The daemon collects
+/// cleanup problems (unbind, monitors, projector, onStart/onDestroy, world
+/// cleanup) as warnings, so the GUI must not drop them.
+#[derive(Debug, Clone, Default)]
+pub struct SessionOutcome {
+    pub autolaunch: Option<String>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenSettings,
@@ -28,7 +37,7 @@ pub enum Message {
     StartMinecraft,
     SessionDone {
         start: bool,
-        result: Result<Option<String>, CallError>,
+        result: Result<SessionOutcome, CallError>,
     },
     MinecraftDone {
         result: Result<MinecraftLaunchReport, CallError>,
@@ -76,7 +85,10 @@ impl Main {
                     |result| {
                         app::Message::Main(Message::SessionDone {
                             start: true,
-                            result: result.map(|report| report.autolaunch),
+                            result: result.map(|report| SessionOutcome {
+                                autolaunch: report.autolaunch,
+                                warnings: report.warnings,
+                            }),
                         })
                     },
                 )
@@ -89,7 +101,10 @@ impl Main {
                     |result| {
                         app::Message::Main(Message::SessionDone {
                             start: false,
-                            result: result.map(|_| None),
+                            result: result.map(|report| SessionOutcome {
+                                autolaunch: None,
+                                warnings: report.warnings,
+                            }),
                         })
                     },
                 )
@@ -158,25 +173,37 @@ impl Main {
                     "session.stop"
                 };
                 match result {
-                    Ok(autolaunch) => {
+                    Ok(outcome) => {
                         shared.resolve(Origin::Main, action);
-                        if start && autolaunch.is_some() {
+                        if start && outcome.autolaunch.is_some() {
                             shared.minecraft_starting = Some(Instant::now() + LAUNCH_GRACE);
                         } else if !start {
                             shared.minecraft_starting = None;
                         }
-                        shared.notify(
-                            Level::Success,
-                            Origin::Main,
-                            Place::Toast,
-                            action,
-                            if start {
-                                "Session started."
-                            } else {
-                                "Session stopped."
-                            },
-                            None,
-                        );
+                        // Cleanup problems are warnings, not failures: the
+                        // session is over, but the user must see what is left.
+                        let (level, title) = if outcome.warnings.is_empty() {
+                            (
+                                Level::Success,
+                                if start {
+                                    "Session started."
+                                } else {
+                                    "Session stopped."
+                                },
+                            )
+                        } else {
+                            (
+                                Level::Warning,
+                                if start {
+                                    "Session started with warnings."
+                                } else {
+                                    "Session stopped with warnings."
+                                },
+                            )
+                        };
+                        let detail =
+                            (!outcome.warnings.is_empty()).then(|| outcome.warnings.join("\n"));
+                        shared.notify(level, Origin::Main, Place::Toast, action, title, detail);
                         app::core_tasks(&shared.profile)
                     }
                     Err(err) => shared.fail_main(
@@ -629,5 +656,60 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             .height(Fill)
             .into(),
         None => base,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Shared;
+
+    fn session_done(start: bool, warnings: Vec<String>) -> Message {
+        Message::SessionDone {
+            start,
+            result: Ok(SessionOutcome {
+                autolaunch: None,
+                warnings,
+            }),
+        }
+    }
+
+    fn stop_notice(shared: &Shared) -> &notice::Notice {
+        shared
+            .notices
+            .items()
+            .iter()
+            .find(|notice| notice.action == "session.stop")
+            .expect("a stop notice")
+    }
+
+    #[test]
+    fn stop_warnings_are_reported_and_keep_their_detail() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let _ = main.update(
+            session_done(false, vec!["could not restore the monitor layout".into()]),
+            &mut shared,
+        );
+
+        let notice = stop_notice(&shared);
+        assert_eq!(notice.level, Level::Warning);
+        assert_eq!(notice.title, "Session stopped with warnings.");
+        assert_eq!(
+            notice.detail.as_deref(),
+            Some("could not restore the monitor layout")
+        );
+    }
+
+    #[test]
+    fn stop_without_warnings_stays_a_plain_success() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let _ = main.update(session_done(false, Vec::new()), &mut shared);
+
+        let notice = stop_notice(&shared);
+        assert_eq!(notice.level, Level::Success);
+        assert_eq!(notice.title, "Session stopped.");
+        assert_eq!(notice.detail, None);
     }
 }
