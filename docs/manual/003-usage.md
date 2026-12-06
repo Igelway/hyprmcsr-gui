@@ -115,7 +115,8 @@ hyprmcsr daemon stop
 
 Session hooks (`onStart`, `onDestroy`, mode hooks) run in the login environment.
 The daemon captures that environment once on the first hook and reuses it, so
-restart the daemon after editing your shell profile. If the capture fails, it
+restart the daemon after editing your shell profile (`hyprmcsr -h <profile>
+daemon stop`; it starts again on demand). If the capture fails, it
 falls back to per-hook `bash -lc`. See [Configuration](./004-configuration.md)
 and [../CONFIG.md](../CONFIG.md).
 
@@ -285,7 +286,8 @@ install or unknown layout. It updates a clean checkout, atomically replaces a
 verified AppImage, and only prepares a verified `.deb` unless you also pass
 `--install` (explicit `pkexec`). Package-manager installs are only instructed,
 never overwritten. Every download needs a matching SHA-256 in the release's
-`SHA256SUMS`, and apply refuses while a daemon is running.
+`SHA256SUMS`, and apply refuses while a session is running; an idle daemon
+restarts itself after the binary was replaced.
 
 Use `--prerelease` to opt into prereleases, `--pin <version>` or
 `--skip <version>` to control which release is selected, and `--refresh` to

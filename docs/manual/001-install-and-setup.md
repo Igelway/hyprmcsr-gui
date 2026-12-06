@@ -184,9 +184,10 @@ overwrites distro-managed files:
 - **Unknown install:** download nothing automatically; use the release page.
 
 Every download is HTTPS and must match the release's `SHA256SUMS`. Applying an
-update refuses to run while a daemon is reachable, so stop it first:
-`hyprmcsr -h <profile> daemon stop`. A long-lived old daemon does not gain new
-RPC methods.
+update refuses to run while a **session** is running; end it first with
+`hyprmcsr -h <profile> session stop`. An idle daemon does not block the update:
+it restarts itself once the new binary is in place. A manual stop is only needed
+when the daemon was started from a different binary.
 
 See [Updating hyprmcsr](./017-updates.md) for all options, the JSON fields and
 rollback instructions.
