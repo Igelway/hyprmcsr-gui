@@ -1,5 +1,5 @@
-//! A headless output exactly the size of a mode, used by `viewer.source =
-//! "virtual"`.
+//! A headless output exactly the size of a mode, used by
+//! `modeSwitch.*.virtualOutput`.
 //!
 //! A boat-eye window is 384x16384: only a 1080-row band of it is ever on a
 //! monitor, and capturing the *window* through the compositor stops at the
@@ -175,19 +175,14 @@ pub fn next_position(monitors: &[Monitor]) -> f64 {
         + GAP
 }
 
-/// Refresh rate for the virtual output: the explicit setting, else the monitor
-/// the viewer is shown on, else the monitor the game was on, else 60.
-pub fn refresh_for(
-    hypr: &Hyprland,
-    viewer_monitor: Option<&str>,
-    capture: Option<&str>,
-    explicit: Option<f64>,
-) -> f64 {
+/// Refresh rate for the virtual output: the mode's `virtualRefresh`, else the
+/// monitor the game was on, else 60.
+pub fn refresh_for(hypr: &Hyprland, origin: Option<&str>, explicit: Option<f64>) -> f64 {
     if let Some(rate) = explicit.filter(|rate| *rate > 1.0) {
         return rate;
     }
     let monitors = hypr.monitors().unwrap_or_default();
-    for name in [viewer_monitor, capture].into_iter().flatten() {
+    for name in [origin].into_iter().flatten() {
         if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == name) {
             if monitor.refresh_rate > 1.0 {
                 return monitor.refresh_rate;
@@ -256,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_prefers_explicit_then_viewer_then_capture() {
+    fn rate_prefers_explicit_then_the_game_monitor() {
         struct Fake;
         impl crate::hyprland::HyprctlRunner for Fake {
             fn run(&self, args: &[String]) -> Result<String> {
@@ -269,16 +264,10 @@ mod tests {
             }
         }
         let hypr = Hyprland::with_runner(crate::hyprland::IpcMode::Lua, Box::new(Fake));
-        assert_eq!(
-            refresh_for(&hypr, Some("DP-2"), Some("DP-9"), Some(120.0)),
-            120.0
-        );
-        assert_eq!(refresh_for(&hypr, Some("DP-2"), Some("DP-9"), None), 60.0);
-        assert_eq!(refresh_for(&hypr, None, Some("DP-9"), None), 144.0);
-        assert_eq!(
-            refresh_for(&hypr, Some("missing"), Some("DP-9"), None),
-            144.0
-        );
-        assert_eq!(refresh_for(&hypr, None, None, None), 60.0);
+        assert_eq!(refresh_for(&hypr, Some("DP-2"), Some(120.0)), 120.0);
+        assert_eq!(refresh_for(&hypr, Some("DP-2"), None), 60.0);
+        assert_eq!(refresh_for(&hypr, Some("DP-9"), None), 144.0);
+        assert_eq!(refresh_for(&hypr, Some("missing"), None), 60.0);
+        assert_eq!(refresh_for(&hypr, None, None), 60.0);
     }
 }

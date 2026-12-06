@@ -560,98 +560,20 @@ pub struct ModeConfig {
     pub on_enter: Vec<Command>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_exit: Vec<Command>,
-    /// Optional live viewer shown while this mode is active.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub viewer: Option<ViewerConfig>,
     /// Optional projector layout (`projector.layouts.<name>`) shown while this
     /// mode is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projector: Option<String>,
-    /// Move the game window to the headless output for this mode without
-    /// starting a viewer window (the projector can show it instead).
+    /// Move the game window to the headless output for this mode, so the whole
+    /// window (including what a monitor cannot show) is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_output: Option<bool>,
-    #[serde(default, flatten)]
-    pub extra: BTreeMap<String, Value>,
-}
-
-/// Where the viewer takes its pixels from.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ViewerSource {
-    /// Capture the monitor the game window is on (the visible band of a tall
-    /// window).
-    #[default]
-    Monitor,
-    /// Move the game onto a headless output exactly the size of the mode and
-    /// capture that. The capture then contains the whole window, including the
-    /// F3 HUD thousands of pixels outside the monitor's visible band.
-    Virtual,
-}
-
-impl ViewerSource {
-    /// Whether this is the default, used to keep it out of serialized profiles.
-    pub fn is_monitor(&self) -> bool {
-        *self == ViewerSource::Monitor
-    }
-
-    pub fn is_virtual(&self) -> bool {
-        *self == ViewerSource::Virtual
-    }
-}
-
-/// A low-latency view of the game (monitor capture via wlr-screencopy),
-/// started when a mode is entered and stopped when it is left. It centres a
-/// crop of the capture monitor, magnifies it with nearest-neighbour scaling
-/// and shows an optional overlay image. Nothing here is specific to one mode.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ViewerConfig {
-    /// Where to capture from. `monitor` (default) captures the monitor the game
-    /// window is on; `virtual` puts the game on a headless output exactly the
-    /// size of the mode and captures that, so the whole window is available.
-    #[serde(default, skip_serializing_if = "ViewerSource::is_monitor")]
-    pub source: ViewerSource,
-    /// Refresh rate of the virtual output, e.g. `144`. Default: the refresh
-    /// rate of the monitor the viewer is shown on.
+    /// Refresh rate of the headless output, e.g. `144`. Default: the refresh
+    /// rate of the monitor the game was on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_refresh: Option<f64>,
-    /// Output name (e.g. `DP-2`) or index of the monitor to show the viewer on.
-    /// `secondary` picks the monitor the game is not on (the Monitors tab's
-    /// secondary output when it is connected), `primary` the Monitors tab's
-    /// primary output (where the game runs). Without it the viewer opens as a
-    /// normal window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub monitor: Option<String>,
-    /// Output to capture (e.g. `DP-9`), the monitor the game window is centred
-    /// on. Default: the monitor of the game window at mode switch time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capture: Option<String>,
-    /// Horizontal and vertical magnification, default `[1, 1]`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zoom: Option<[f64; 2]>,
-    /// Visible area in captured pixels, e.g. `[60, 540]` for Boat Eye: the
-    /// magnification then follows from the window size (`window / crop`), so
-    /// shrinking or moving the viewer keeps the same field of view. Wins over
-    /// `zoom`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crop: Option<[u32; 2]>,
-    /// Window size on the monitor: `WxH` in pixels (e.g. `"960x540"`),
-    /// `P%xP%` of the monitor (e.g. `"50%x50%"`), or a single percentage for
-    /// both axes. Unset: the whole monitor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<String>,
-    /// Offset of the window's top-left corner from the monitor's top-left
-    /// corner, in pixels. Default `[0, 0]`. Clamped to the monitor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub position: Option<[i32; 2]>,
-    /// Overlay drawn over the whole viewer. Unset: the generated measuring
-    /// ruler; `none`: no overlay; otherwise a PNG path (`~` is expanded).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overlay: Option<String>,
-    /// Frame rate cap, default 288.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fps: Option<u32>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// The projector: one fullscreen viewer window at the bottom of the stack that
@@ -1336,9 +1258,6 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
         for cmd in mode.on_enter.iter().chain(mode.on_exit.iter()) {
             validate_command(cmd)?;
         }
-        if let Some(viewer) = &mode.viewer {
-            validate_viewer(name, viewer)?;
-        }
     }
     for cmd in profile
         .on_start
@@ -1369,17 +1288,9 @@ fn virtual_output_warning(profile: &Profile) -> Option<String> {
     let virtual_output = profile.mode_switch.default.virtual_output == Some(true)
         || profile
             .mode_switch
-            .default
-            .viewer
-            .as_ref()
-            .is_some_and(|viewer| viewer.source.is_virtual())
-        || profile.mode_switch.modes.values().any(|config| {
-            config.virtual_output == Some(true)
-                || config
-                    .viewer
-                    .as_ref()
-                    .is_some_and(|viewer| viewer.source.is_virtual())
-        });
+            .modes
+            .values()
+            .any(|config| config.virtual_output == Some(true));
     if !virtual_output {
         return None;
     }
@@ -1481,6 +1392,13 @@ fn validate_projector_mode(profile: &Profile, path: &str, config: &ModeConfig) -
         .size
         .clone()
         .or_else(|| profile.mode_switch.default.size.clone());
+    if let Some(rate) = config.virtual_refresh {
+        if !(rate.is_finite() && rate > 1.0) {
+            return Err(Error::Config(format!(
+                "{path}.virtualRefresh must be a number > 1"
+            )));
+        }
+    }
     if config.virtual_output == Some(true) {
         match size.as_deref().map(str::trim) {
             Some("fullscreen") => {
@@ -1687,55 +1605,6 @@ fn validate_monitor_position(field: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_viewer(mode: &str, viewer: &ViewerConfig) -> Result<()> {
-    if let Some([x, y]) = viewer.zoom {
-        if !(x.is_finite() && y.is_finite() && x >= 1.0 && y >= 1.0) {
-            return Err(Error::Config(format!(
-                "modeSwitch.modes.{mode}.viewer.zoom must be two numbers >= 1"
-            )));
-        }
-    }
-    if viewer.fps == Some(0) {
-        return Err(Error::Config(format!(
-            "modeSwitch.modes.{mode}.viewer.fps must be positive"
-        )));
-    }
-    if let Some([w, h]) = viewer.crop {
-        if w == 0 || h == 0 {
-            return Err(Error::Config(format!(
-                "modeSwitch.modes.{mode}.viewer.crop must be two positive pixel sizes"
-            )));
-        }
-    }
-    if let Some(size) = viewer.size.as_deref().map(str::trim) {
-        if !size.is_empty() && crate::viewer::parse_window_size(size).is_none() {
-            return Err(Error::Config(format!(
-                "modeSwitch.modes.{mode}.viewer.size must be \"WxH\" (e.g. \"960x540\"), \
-                 \"P%xP%\" or a percentage, got {size:?}"
-            )));
-        }
-    }
-    if viewer
-        .monitor
-        .as_deref()
-        .is_some_and(|m| m.trim().is_empty())
-    {
-        return Err(Error::Config(format!(
-            "modeSwitch.modes.{mode}.viewer.monitor must not be empty"
-        )));
-    }
-    if viewer
-        .capture
-        .as_deref()
-        .is_some_and(|c| c.trim().is_empty())
-    {
-        return Err(Error::Config(format!(
-            "modeSwitch.modes.{mode}.viewer.capture must not be empty"
-        )));
-    }
-    Ok(())
-}
-
 pub fn validate_size(size: &str) -> Result<()> {
     if size == "fullscreen" {
         return Ok(());
@@ -1836,50 +1705,6 @@ mod tests {
         assert_eq!(value["modeSwitch"]["modes"]["tall"]["futureMode"], "x");
         assert_eq!(value["minecraft"]["futureMc"], 2);
         assert_eq!(value["minecraft"]["prismLauncher"]["futurePrism"], true);
-    }
-
-    #[test]
-    fn virtual_viewer_source_roundtrips_and_defaults_to_monitor() {
-        let raw = r#"{
-          "modeSwitch": {
-            "default": {
-              "viewer": {
-                "monitor": "DP-2",
-                "source": "virtual",
-                "virtualRefresh": 144,
-                "zoom": [2, 2]
-              }
-            }
-          }
-        }"#;
-        let value = roundtrip(raw);
-        let viewer = &value["modeSwitch"]["default"]["viewer"];
-        assert_eq!(viewer["source"], "virtual");
-        assert_eq!(viewer["virtualRefresh"].as_f64(), Some(144.0));
-
-        let parsed: Profile = serde_json::from_str(raw).unwrap();
-        let config = parsed.mode_switch.default.viewer.clone().unwrap();
-        assert!(config.source.is_virtual());
-        assert_eq!(config.virtual_refresh, Some(144.0));
-
-        // The default source is not written, so old profiles stay unchanged.
-        let value = roundtrip(r#"{"modeSwitch": {"default": {"viewer": {"zoom": [2, 2]}}}}"#);
-        assert!(
-            value["modeSwitch"]["default"]["viewer"]
-                .get("source")
-                .is_none()
-        );
-        let parsed: Profile =
-            serde_json::from_str(r#"{"modeSwitch": {"default": {"viewer": {}}}}"#).unwrap();
-        assert!(
-            parsed
-                .mode_switch
-                .default
-                .viewer
-                .unwrap()
-                .source
-                .is_monitor()
-        );
     }
 
     #[test]
@@ -2319,24 +2144,20 @@ mod tests {
 
     #[test]
     fn virtual_output_warns_about_the_recording_path() {
-        fn virtual_mode(virtual_output: bool) -> Profile {
+        fn virtual_mode() -> Profile {
             let mut profile = Profile::default();
             profile.mode_switch.modes.insert(
                 "boat".into(),
                 ModeConfig {
                     size: Some("384x16384".into()),
-                    virtual_output: virtual_output.then_some(true),
-                    viewer: (!virtual_output).then(|| ViewerConfig {
-                        source: ViewerSource::Virtual,
-                        ..Default::default()
-                    }),
+                    virtual_output: Some(true),
                     ..Default::default()
                 },
             );
             profile
         }
 
-        // Neither virtual flag nor `viewer.source` set: no warning.
+        // No virtual output: no warning.
         let profile = Profile::default();
         assert!(
             !validate_profile(&profile)
@@ -2346,18 +2167,16 @@ mod tests {
         );
 
         // No managed wrapper: hyprmcsr cannot know what the launcher starts.
-        for profile in [virtual_mode(true), virtual_mode(false)] {
-            let warnings = validate_profile(&profile).unwrap();
-            assert!(
-                warnings
-                    .iter()
-                    .any(|w| w.contains("cannot check") && w.contains("obs-gamecapture")),
-                "{warnings:?}"
-            );
-        }
+        let warnings = validate_profile(&virtual_mode()).unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("cannot check") && w.contains("obs-gamecapture")),
+            "{warnings:?}"
+        );
 
         // Managed wrapper without vkcapture: say so.
-        let mut profile = virtual_mode(true);
+        let mut profile = virtual_mode();
         profile.minecraft.prism_launcher = Some(PrismLauncher {
             auto_replace_wrapper_command: Some(AutoReplaceWrapper {
                 enabled: Some(true),
@@ -2392,7 +2211,7 @@ mod tests {
         );
 
         // ... and so is the deprecated one.
-        let mut profile = virtual_mode(true);
+        let mut profile = virtual_mode();
         profile.minecraft.prism_wrapper_command = Some(DeprecatedWrapperCommand {
             auto_replace: Some(true),
             inner_command: Some("obs-gamecapture".into()),
@@ -2406,7 +2225,7 @@ mod tests {
         );
 
         // MCSR: only `manageWrapper` makes the wrapper known to hyprmcsr.
-        let mut profile = virtual_mode(true);
+        let mut profile = virtual_mode();
         profile.minecraft.launcher = Some("mcsr".into());
         profile.minecraft.mcsr_launcher = Some(McsrLauncher {
             base_dir: Some("/tmp/mcsr".into()),
@@ -2458,6 +2277,53 @@ mod tests {
                 .projector_layout("boat-eye")
                 .map(|(_, layout)| layout.len()),
             Some(2)
+        );
+    }
+
+    #[test]
+    fn an_old_viewer_block_is_just_an_unknown_key() {
+        let raw = r#"{
+          "modeSwitch": {"modes": {"boat": {"size": "384x16384", "viewer": {"zoom": [32, 2]}}}}
+        }"#;
+        let profile: Profile = serde_json::from_str(raw).unwrap();
+        let mode = profile.mode_switch.modes.get("boat").unwrap();
+        assert!(mode.extra.contains_key("viewer"));
+        assert!(mode.projector.is_none());
+        assert!(mode.virtual_output.is_none());
+        validate_profile(&profile).unwrap();
+        // It survives a save, untouched and with no special handling.
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(text.contains(r#""viewer":{"zoom":[32,2]}"#), "{text}");
+    }
+
+    #[test]
+    fn virtual_refresh_round_trips_on_the_mode() {
+        let mut profile = projector_profile();
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .virtual_refresh = Some(144.0);
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(text.contains(r#""virtualRefresh":144"#), "{text}");
+        let back: Profile = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            back.mode_switch.modes["boat-eye"].virtual_refresh,
+            Some(144.0)
+        );
+        validate_profile(&back).unwrap();
+
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .virtual_refresh = Some(0.5);
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(
+            err.contains("modeSwitch.modes.boat-eye.virtualRefresh"),
+            "{err}"
         );
     }
 }

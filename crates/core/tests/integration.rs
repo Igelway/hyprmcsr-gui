@@ -6,9 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use hyprmcsr_core::commands::ChildEnv;
-use hyprmcsr_core::config::{
-    self, McsrLauncher, ModeConfig, Profile, Sensitivity, ViewerConfig, ViewerSource,
-};
+use hyprmcsr_core::config::{self, McsrLauncher, ModeConfig, Profile, Sensitivity};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::modes;
 use hyprmcsr_core::observer::Engine;
@@ -307,15 +305,11 @@ fn fullscreen_mode_still_uses_logical_size() {
 }
 
 #[test]
-fn virtual_viewer_moves_the_game_onto_a_headless_output() {
+fn a_virtual_mode_moves_the_game_onto_a_headless_output() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = fixture(|profile| {
         profile.mode_switch.default.size = Some("384x16384".into());
-        profile.mode_switch.default.viewer = Some(ViewerConfig {
-            source: ViewerSource::Virtual,
-            zoom: Some([2.0, 2.0]),
-            ..Default::default()
-        });
+        profile.mode_switch.default.virtual_output = Some(true);
     });
 
     let store = StateStore::from_paths(&fixture.paths);
@@ -357,18 +351,14 @@ fn virtual_viewer_moves_the_game_onto_a_headless_output() {
 }
 
 #[test]
-fn leaving_a_virtual_viewer_moves_the_game_back() {
+fn leaving_a_virtual_mode_moves_the_game_back() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = fixture(|profile| {
         profile.mode_switch.modes.insert(
             "boat".into(),
             ModeConfig {
                 size: Some("384x16384".into()),
-                viewer: Some(ViewerConfig {
-                    source: ViewerSource::Virtual,
-                    zoom: Some([2.0, 2.0]),
-                    ..Default::default()
-                }),
+                virtual_output: Some(true),
                 ..Default::default()
             },
         );
