@@ -44,6 +44,7 @@ pub enum Message {
     CheckUpdates,
     UpdateChecked(Result<hyprmcsr_core::update::CheckReport, String>),
     DismissUpdate,
+    DismissVersion,
 }
 
 impl Main {
@@ -305,6 +306,10 @@ impl Main {
                 shared.update_dismissed = true;
                 Task::none()
             }
+            Message::DismissVersion => {
+                shared.version_dismissed = true;
+                Task::none()
+            }
         }
     }
 }
@@ -536,6 +541,31 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     );
 
     let mut stack = column![header, profile_row].spacing(14);
+
+    if shared.gui_outdated && !shared.version_dismissed {
+        stack = stack.push(
+            container(
+                column![
+                    row![
+                        text("hyprmcsr was updated on disk").size(16),
+                        space::horizontal(),
+                        button(text("×"))
+                            .on_press(Message::DismissVersion)
+                            .style(style::secondary_button),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(
+                        "Restart this window to use the new build; the daemon restarts itself when no session is running."
+                    )
+                    .size(13),
+                ]
+                .spacing(6),
+            )
+            .padding(12)
+            .width(Fill)
+            .style(style::banner_notice),
+        );
+    }
 
     if !shared.update_dismissed {
         if let Some(report) = &shared.update_report {

@@ -81,7 +81,8 @@ minisign/GPG signatures are not part of the contract yet. If signatures are
 added later, `SHA256SUMS` stays the primary checksum source.
 
 The AppImage path is a plain atomic rename, not zsync/AppImageUpdate. Updates
-refuse to run while a per-profile daemon is reachable. The check result is
+refuse to run while a session is running; idle daemons restart themselves once
+the binary is replaced. The check result is
 cached for ten minutes to respect the GitHub API rate limit; `--refresh`
 bypasses the cache. See [`docs/manual/017-updates.md`](manual/017-updates.md)
 for the user-facing behaviour and rollback.

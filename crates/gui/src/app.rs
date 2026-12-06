@@ -8,6 +8,7 @@ use crate::data::{self, JarsInfo, ProfileEntry, Status};
 use crate::main_screen;
 use crate::notice::{Level, Notices, Origin, Place};
 use crate::settings::{self, SettingsTab};
+use hyprmcsr_core::binary_watch::{self, BinaryWatch};
 use hyprmcsr_core::protocol::Request;
 
 pub const APP_ID: &str = "hyprmcsr";
@@ -30,6 +31,12 @@ pub struct Shared {
     pub update_checking: bool,
     pub update_report: Option<hyprmcsr_core::update::CheckReport>,
     pub update_dismissed: bool,
+    /// Watches this GUI's own executable so a rebuild on disk is noticed.
+    /// Created once at startup; `None` when the binary cannot be stamped.
+    pub binary_watch: Option<BinaryWatch>,
+    /// Set once the watched binary was replaced; never reset.
+    pub gui_outdated: bool,
+    pub version_dismissed: bool,
 }
 
 impl Shared {
@@ -258,6 +265,7 @@ impl App {
             shared: Shared {
                 gui,
                 profile,
+                binary_watch: binary_watch::watched_path().and_then(BinaryWatch::new),
                 ..Shared::default()
             },
             settings: settings::Settings::new(),
@@ -390,6 +398,11 @@ impl App {
                     .is_some_and(|deadline| now >= deadline)
                 {
                     self.shared.minecraft_starting = None;
+                }
+                if !self.shared.gui_outdated {
+                    if let Some(watch) = self.shared.binary_watch.as_mut() {
+                        self.shared.gui_outdated = watch.poll(now);
+                    }
                 }
                 if self.shared.busy {
                     return Task::none();

@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::deps::find_command;
 use crate::error::{Error, Result};
+use crate::protocol::{DaemonStatus, Request, SessionStatus};
 
 mod http;
 mod install;
@@ -303,7 +304,7 @@ fn apply_git(
         version: target_version.to_string(),
         changed: true,
         message: format!(
-            "Checked out {} in {}. Rebuild with `cargo build --release` and restart the daemon.",
+            "Checked out {} in {}. Rebuild with `cargo build --release`; idle daemons restart themselves.",
             target.tag_name,
             repo.display()
         ),
@@ -490,7 +491,7 @@ fn recommendation(
     }
     match kind {
         InstallKind::GitCheckout { repo } => format!(
-            "Run `hyprmcsr update` to fetch and check out {} in {}, then rebuild and restart the daemon.",
+            "Run `hyprmcsr update` to fetch and check out {} in {}, then rebuild with `cargo build --release`; idle daemons restart themselves.",
             target.tag_name,
             repo.display()
         ),
@@ -584,27 +585,53 @@ fn env_flag(name: &str) -> bool {
 }
 
 fn ensure_no_running_sessions() -> Result<()> {
-    let running = running_daemons();
-    if running.is_empty() {
+    // An idle daemon does not block an update: once the binary is replaced it
+    // notices the change and restarts itself (see `binary_watch`). Only an
+    // actually running session keeps the old binary in use.
+    let busy = busy_profiles(daemon_sessions());
+    if busy.is_empty() {
         return Ok(());
     }
     Err(Error::Update(format!(
-        "cannot update while a hyprmcsr daemon is running (profile(s): {}); stop it first with `hyprmcsr -h <profile> daemon stop`",
-        running.join(", ")
+        "cannot update while a hyprmcsr session is running (profile(s): {}); end the session first",
+        busy.join(", ")
     )))
 }
 
-fn running_daemons() -> Vec<String> {
+/// Profiles that must block an update. A daemon that does not answer counts as
+/// busy because its session state is unknown.
+fn busy_profiles(
+    sessions: impl IntoIterator<Item = (String, Option<SessionStatus>)>,
+) -> Vec<String> {
+    sessions
+        .into_iter()
+        .filter(|(_, status)| !matches!(status, Some(SessionStatus::Stopped)))
+        .map(|(profile, _)| profile)
+        .collect()
+}
+
+/// Queries every reachable per-profile daemon for its session state.
+fn daemon_sessions() -> Vec<(String, Option<SessionStatus>)> {
     let env = crate::paths::Env::from_process();
     let Ok(profiles) = crate::paths::list_profiles(&env) else {
         return Vec::new();
     };
     profiles
         .into_iter()
-        .filter(|profile| {
-            crate::paths::Paths::discover(Some(profile), env.clone())
-                .ok()
-                .is_some_and(|paths| crate::client::is_running(&paths.socket_path()))
+        .filter_map(|profile| {
+            let paths = crate::paths::Paths::discover(Some(&profile), env.clone()).ok()?;
+            let socket = paths.socket_path();
+            if !crate::client::is_running(&socket) {
+                return None;
+            }
+            let status = crate::client::request::<DaemonStatus>(
+                &socket,
+                &Request::DaemonStatus {},
+                Duration::from_secs(2),
+            )
+            .ok()
+            .map(|report| report.session.status);
+            Some((profile, status))
         })
         .collect()
 }
@@ -881,6 +908,25 @@ mod tests {
         assert_eq!(value["install_kind"]["kind"], "git");
         assert!(value["current"].is_string());
         assert_eq!(value["checksum_asset"], true);
+    }
+
+    #[test]
+    fn only_a_running_session_blocks_an_update() {
+        let sessions = vec![
+            ("idle".to_string(), Some(SessionStatus::Stopped)),
+            ("running".to_string(), Some(SessionStatus::Running)),
+            ("starting".to_string(), Some(SessionStatus::Starting)),
+            ("stopping".to_string(), Some(SessionStatus::Stopping)),
+            ("silent".to_string(), None),
+        ];
+        assert_eq!(
+            busy_profiles(sessions),
+            vec!["running", "starting", "stopping", "silent"]
+        );
+        assert!(
+            busy_profiles([("idle".to_string(), Some(SessionStatus::Stopped))]).is_empty(),
+            "an idle daemon must not block the update"
+        );
     }
 
     #[test]

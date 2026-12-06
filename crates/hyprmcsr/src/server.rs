@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -10,8 +10,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
+use tokio::time::MissedTickBehavior;
 use tracing::{debug, info, warn};
 
+use hyprmcsr_core::binary_watch::{self, BinaryWatch};
 use hyprmcsr_core::config::{self, Profile};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::observer::{Engine, ObserverHandle, spawn_observer};
@@ -191,7 +193,21 @@ fn parse_request(value: Value) -> std::result::Result<Request, RpcError> {
     wire.into_request()
 }
 
-pub async fn serve(paths: Paths) -> Result<()> {
+/// How a daemon run ended. `Restart` means the executable on disk was
+/// replaced while no session was active; the caller `exec`s it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exit {
+    Stopped,
+    Restart(PathBuf),
+}
+
+/// A session may only be interrupted by the self-restart when it is fully
+/// stopped and no foreground client holds the lease.
+fn may_restart(status: SessionStatus, lease_held: bool) -> bool {
+    status == SessionStatus::Stopped && !lease_held
+}
+
+pub async fn serve(paths: Paths) -> Result<Exit> {
     let socket = paths.socket_path();
     if let Some(parent) = socket.parent() {
         fs::create_dir_all(parent).map_err(|source| Error::Write {
@@ -260,7 +276,17 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let observer = start_observer_thread(&shared);
     info!(socket = %socket.display(), pid, "daemon listening");
 
-    loop {
+    // `watched_path` is resolved once here: after a replacement Linux reports
+    // the old executable as "(deleted)" and the path would drift.
+    let mut watch = binary_watch::watched_path().and_then(BinaryWatch::new);
+    if watch.is_none() {
+        debug!("binary watch disabled: cannot stamp the executable");
+    }
+    let mut restart_pending = false;
+    let mut ticker = tokio::time::interval(binary_watch::SETTLE);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let exit = loop {
         tokio::select! {
             accepted = listener.accept() => {
                 match accepted {
@@ -276,12 +302,40 @@ pub async fn serve(paths: Paths) -> Result<()> {
                     Err(err) => warn!(%err, "accept failed"),
                 }
             }
-            _ = shared.shutdown.notified() => break,
+            _ = shared.shutdown.notified() => break Exit::Stopped,
+            _ = ticker.tick() => {
+                if let Some(watch) = watch.as_mut() {
+                    if watch.poll(Instant::now()) {
+                        if !restart_pending {
+                            restart_pending = true;
+                            info!(
+                                path = %watch.path().display(),
+                                "daemon binary changed, restarting when idle"
+                            );
+                        }
+                        // Starting, Running and Stopping all keep the old
+                        // binary until the session really is over.
+                        let idle = may_restart(
+                            lock(&shared.session).status,
+                            lock(&shared.lease).is_some(),
+                        );
+                        if idle {
+                            let binary = watch.path().to_path_buf();
+                            shared.emit("event.daemon", json!({ "state": "restarting" }));
+                            break Exit::Restart(binary);
+                        }
+                    }
+                }
+            }
         }
-    }
+    };
 
+    // A client may spawn a second daemon in the short gap between this socket
+    // being removed and the exec below. That is fine: the daemon lock
+    // (`try_lock_exclusive`) lets exactly one win and the loser exits with
+    // "another daemon is already running". Do not add more locking.
     shutdown(&shared, observer, pid, &socket).await;
-    Ok(())
+    Ok(exit)
 }
 
 async fn shutdown(shared: &Shared, observer: ObserverHandle, pid: u32, socket: &Path) {
@@ -1028,13 +1082,13 @@ fn simple_hash(raw: &str) -> u64 {
     hasher.finish()
 }
 
-pub async fn serve_default() -> Result<()> {
+pub async fn serve_default() -> Result<Exit> {
     let env = paths::Env::from_process();
     let paths = Paths::discover(None, env)?;
     serve(paths).await
 }
 
-pub fn spawn_blocking_server(paths: Paths) -> Result<()> {
+pub fn spawn_blocking_server(paths: Paths) -> Result<Exit> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -1051,6 +1105,20 @@ mod tests {
     fn hash_is_stable() {
         assert_eq!(simple_hash("abc"), simple_hash("abc"));
         assert_ne!(simple_hash("abc"), simple_hash("abd"));
+    }
+
+    #[test]
+    fn restart_waits_for_a_stopped_session_without_a_lease() {
+        assert!(may_restart(SessionStatus::Stopped, false));
+        assert!(!may_restart(SessionStatus::Stopped, true));
+        for status in [
+            SessionStatus::Starting,
+            SessionStatus::Running,
+            SessionStatus::Stopping,
+        ] {
+            assert!(!may_restart(status, false), "{status} must not restart");
+            assert!(!may_restart(status, true), "{status} must not restart");
+        }
     }
 
     fn test_engine(dir: &Path) -> Arc<Mutex<Engine>> {

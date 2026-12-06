@@ -98,8 +98,9 @@ The GUI finds the `hyprmcsr` CLI in `PATH` (or `HYPRMCSR_BIN`) so it can
 auto-start the daemon. During development it prefers the workspace-built
 `target/debug|release/hyprmcsr` over an older installed binary.
 
-After upgrading, restart any running per-profile daemon (`hyprmcsr -h <profile>
-daemon stop`); a long-lived old daemon does not gain new RPC methods.
+A daemon notices when its executable was replaced and restarts itself as soon
+as no session is running; a manual stop (`hyprmcsr -h <profile> daemon stop`)
+is only needed to end the daemon itself.
 
 ## Releasing
 

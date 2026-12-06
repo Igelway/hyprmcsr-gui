@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -420,8 +421,27 @@ fn serve_daemon() -> std::result::Result<i32, Box<dyn std::error::Error>> {
         .with_target(false)
         .try_init();
     let paths = paths()?;
-    hyprmcsr::server::spawn_blocking_server(paths)?;
-    Ok(0)
+    let exit = hyprmcsr::server::spawn_blocking_server(paths)?;
+    match exit {
+        hyprmcsr::server::Exit::Stopped => Ok(0),
+        hyprmcsr::server::Exit::Restart(binary) => {
+            let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+            // The runtime and the daemon lock are dropped by now. `exec` keeps
+            // the pid, the socket path and the environment (HYPRMCSR_PROFILE,
+            // PATH of the caller). It only returns on error.
+            let error = Command::new(&binary).args(&args).exec();
+            tracing::error!(
+                path = %binary.display(),
+                %error,
+                "cannot exec the new daemon binary"
+            );
+            eprintln!(
+                "hyprmcsr: cannot restart the daemon from {}: {error}",
+                binary.display()
+            );
+            Ok(1)
+        }
+    }
 }
 
 fn rpc<T: DeserializeOwned>(

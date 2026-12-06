@@ -16,9 +16,16 @@
 - The daemon is the only writer of mode/binds/session state. CLI/GUI never
   parse shell output and never touch state files directly.
 
-The daemon is long-lived. After upgrading `hyprmcsr`, stop the old daemon for
-each profile (`hyprmcsr -h <profile> daemon stop`) so a daemon with the current
-RPC methods is started; otherwise new calls fail with `-32601 unknown method`.
+The daemon is long-lived and watches the executable it was started from
+(`$APPIMAGE`, otherwise the executable path resolved once at startup). Once a
+replacement has been stable for two seconds it emits `event.daemon` with
+`{"state": "restarting"}` and `exec`s the new binary in place: same pid, same
+arguments, same environment. A running session keeps the old binary; the daemon
+restarts as soon as the session is `Stopped` and no lease is held. A manual
+`hyprmcsr -h <profile> daemon stop` after an upgrade is therefore no longer
+needed (it still ends the daemon itself). The GUI compares the daemon's
+`version`/`commit` with its own build and shows a dismissible banner when they
+differ.
 When the GUI runs from a Cargo target directory it prefers the workspace-built
 CLI (`target/debug|release/hyprmcsr`) over an older `PATH` install;
 `HYPRMCSR_BIN` still overrides both.
@@ -97,6 +104,7 @@ inspection of other profiles.
 | `event.mode` | `{previous, mode, forced}` |
 | `event.binds` | `{enabled, reason}` |
 | `event.session` | `{state: "stopped"|"starting"|"running"|"stopping"}` |
+| `event.daemon` | `{state: "restarting"}` (the executable was replaced and the session is idle) |
 | `event.log` | `{source, line}` |
 | `event.error` | `{kind, message, details}` |
 
@@ -186,6 +194,11 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      Minecraft is not detected and the profile has launcher configuration.
    - Shows state, world, screen, mode, binds and observer, plus error/notice
      banners. Profile editing stays locked while `session.status == "running"`.
+   - Watches its own executable on disk (`binary_watch`) on every two-second
+     tick. When a rebuild or update replaced it, a dismissible **hyprmcsr was
+     updated on disk** banner asks to restart the window; it stays visible
+     across profile switches. The daemon restarts itself, so no daemon version
+     is compared.
 2. **Profile tab**
    - Profile list with select, create (name field), duplicate, set default and
      delete. Delete asks for confirmation.

@@ -186,7 +186,7 @@ fn lease_close_destroys_session_when_auto_destroy_is_on() {
         .expect("daemon result");
 }
 
-type DaemonHandle = std::thread::JoinHandle<hyprmcsr_core::Result<()>>;
+type DaemonHandle = std::thread::JoinHandle<hyprmcsr_core::Result<hyprmcsr::server::Exit>>;
 
 fn start_daemon(paths: &Paths) -> (std::path::PathBuf, DaemonHandle) {
     let socket = paths.socket_path();
@@ -205,10 +205,11 @@ fn start_daemon(paths: &Paths) -> (std::path::PathBuf, DaemonHandle) {
 
 fn stop_daemon(socket: &Path, handle: DaemonHandle) {
     hyprmcsr_core::client::stop(socket, Duration::from_secs(10)).expect("daemon stop");
-    handle
+    let exit = handle
         .join()
         .expect("daemon thread")
         .expect("daemon result");
+    assert_eq!(exit, hyprmcsr::server::Exit::Stopped);
 }
 
 /// Sends one raw request line and returns the first response (notifications are

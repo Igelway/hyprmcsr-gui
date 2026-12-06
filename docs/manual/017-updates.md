@@ -62,7 +62,8 @@ The existing fetch-and-checkout flow is kept:
 1. Refuse if the worktree has local changes.
 2. `git fetch --tags origin`.
 3. Check out the release tag.
-4. Tell you to rebuild with `cargo build --release` and restart the daemon.
+4. Tell you to rebuild with `cargo build --release`; idle daemons restart
+   themselves once the new binary is in place.
 
 An installed binary that is not inside a checkout is never treated as source.
 
@@ -116,10 +117,11 @@ manually. It does not overwrite the file.
 - No telemetry is sent. The only network requests are the GitHub release/API
   reads and the selected asset download.
 - Secrets (tokens) are read from the environment and never logged or committed.
-- Applying an update refuses to run while any per-profile hyprmcsr daemon is
-  reachable. Stop it first:
-  `hyprmcsr -h <profile> daemon stop`. A running Minecraft session keeps using
-  the old binary until the session/daemon is restarted.
+- Applying an update refuses to run while a hyprmcsr **session** is running;
+  idle daemons are fine. End the session first
+  (`hyprmcsr -h <profile> session stop`). Once the binary is replaced an idle
+  daemon restarts itself; a running Minecraft session keeps using the old
+  binary until the session is stopped.
 - Offline or rate-limited checks report the network error and leave the install
   unchanged.
 

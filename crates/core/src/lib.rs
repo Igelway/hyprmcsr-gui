@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod binary_watch;
 pub mod binds;
 pub mod client;
 pub mod commands;

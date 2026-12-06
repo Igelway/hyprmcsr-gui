@@ -14,13 +14,14 @@ hyprmcsr config validate
   backend, Java, `pactl` and `git` are optional.
 - `config validate` reports invalid fields and deprecated keys.
 
-After upgrading, stop the old per-profile daemon:
+The daemon restarts itself when it notices that its executable was replaced, as
+soon as no session is running. If new RPC methods still fail with `-32601
+unknown method`, the daemon was started from a different binary; stop it
+explicitly:
 
 ```bash
 hyprmcsr -h <profile> daemon stop
 ```
-
-Otherwise new RPC methods can fail with `-32601 unknown method`.
 
 ## Minecraft window not found
 
