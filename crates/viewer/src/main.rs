@@ -7,6 +7,7 @@
 
 mod capture;
 mod control;
+mod eyezoom;
 mod gfx;
 
 use std::ffi::CString;
@@ -221,7 +222,7 @@ impl App {
                     uv: Rect::texture_rect(&plan.regions[region].rect, &pane.rect()),
                     dst: pane.dst,
                     size: pane.size(),
-                    overlay: gfx.pane_overlay(pane.overlay.as_deref()),
+                    overlay: gfx.pane_overlay(pane),
                 }
             })
             .collect()

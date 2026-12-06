@@ -10,7 +10,8 @@ use glutin::context::PossiblyCurrentContext;
 use glutin::surface::{GlSurface, Surface, WindowSurface};
 
 use crate::capture::Frame;
-use crate::control::viewport;
+use crate::control::{Pane, viewport};
+use crate::eyezoom;
 
 pub struct DrawPane {
     /// Index into the capture regions (`Frame::region`).
@@ -39,6 +40,9 @@ pub struct Gfx {
     u_rect: i32,
     textures: Vec<Option<Tex>>,
     ruler: Option<u32>,
+    /// Generated EyeZoom rulers, keyed by target size, source width and
+    /// `overlayWidth`; regenerated when any of those changes.
+    eyezooms: HashMap<(u32, u32, u32, u32), u32>,
     pngs: HashMap<String, u32>,
 }
 
@@ -275,6 +279,7 @@ impl Gfx {
             u_rect,
             textures: Vec::new(),
             ruler: None,
+            eyezooms: HashMap::new(),
             pngs: HashMap::new(),
         }
     }
@@ -371,11 +376,13 @@ impl Gfx {
     }
 
     /// A control-file pane's `overlay`: absent/`"none"` draws nothing,
-    /// `"ruler"` the generated ruler, anything else a PNG path.
-    pub fn pane_overlay(&mut self, spec: Option<&str>) -> u32 {
-        match spec.map(str::trim) {
+    /// `"ruler"` the fixed generated ruler, `"eyezoom"` the per-pane
+    /// Toolscreen ruler, anything else a PNG path.
+    pub fn pane_overlay(&mut self, pane: &Pane) -> u32 {
+        match pane.overlay.as_deref().map(str::trim) {
             None | Some("") | Some("none") => 0,
             Some("ruler") => self.ruler(),
+            Some("eyezoom") => self.eyezoom(pane),
             Some(path) => self.png(path),
         }
     }
@@ -385,6 +392,23 @@ impl Gfx {
             self.ruler = Some(generated_overlay());
         }
         self.ruler.unwrap_or(0)
+    }
+
+    fn eyezoom(&mut self, pane: &Pane) -> u32 {
+        let size = pane.size();
+        let key = (
+            size[0].max(1) as u32,
+            size[1].max(1) as u32,
+            pane.src[2].max(1) as u32,
+            pane.overlay_width().max(1) as u32,
+        );
+        if let Some(id) = self.eyezooms.get(&key) {
+            return *id;
+        }
+        let pixels = eyezoom::render(size, pane.src[2], pane.overlay_width());
+        let id = upload_texture(key.0, key.1, gl::RGBA, &pixels);
+        self.eyezooms.insert(key, id);
+        id
     }
 
     fn png(&mut self, path: &str) -> u32 {

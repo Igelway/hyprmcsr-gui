@@ -62,7 +62,6 @@ pub fn viewport(win_h: i32, dst: [i32; 2], size: [i32; 2]) -> (i32, i32, i32, i3
 /// `floor(u * region_w)`. Inside the region the pane origin is a whole number
 /// of texels, so the sampled source column is exactly this function — the
 /// generated EyeZoom ruler uses it to line every box up with one source column.
-#[allow(dead_code)] // the generated EyeZoom ruler uses it (next commit)
 pub fn source_column(x: i32, src_w: i32, dst_w: i32) -> i32 {
     if src_w <= 0 || dst_w <= 0 {
         return 0;
@@ -113,7 +112,6 @@ impl Pane {
         }
     }
 
-    #[allow(dead_code)] // the generated EyeZoom ruler uses it (next commit)
     pub fn overlay_width(&self) -> i32 {
         self.overlay_width.unwrap_or(12).max(1)
     }
