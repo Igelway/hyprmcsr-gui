@@ -13,20 +13,43 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 use crate::commands::{ChildEnv, spawn_detached};
-use crate::config::{Profile, ViewerConfig};
+use crate::config::{Profile, ProjectorConfig, ViewerConfig};
 use crate::error::Result;
 use crate::hyprland::{Hyprland, Monitor, WindowPlacement};
 use crate::paths::{Env, expand_tilde};
+use crate::projector::ControlFile;
 use crate::state::StateStore;
 
-pub const PID_FILE: &str = "viewer.pid";
-pub const LOG_FILE: &str = "viewer.log";
-pub const ARGS_FILE: &str = "viewer.args";
-/// `1` while a viewer mode is active, `0` while the viewer shows black.
-pub const VISIBLE_FILE: &str = "viewer.visible";
-/// Window class (`app_id`) of the viewer window, as the viewer sets it.
-pub const WINDOW_CLASS: &str = "hyprmcsr-viewer";
+/// One viewer process: its state files (`<name>.pid`, `.args`, `.log`,
+/// `.visible`) and its window class. The mode viewer and the projector run side
+/// by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instance {
+    name: &'static str,
+    class: &'static str,
+}
+
+/// The per-mode viewer (`modeSwitch.*.viewer`).
+pub const MAIN: Instance = Instance {
+    name: "viewer",
+    class: "hyprmcsr-viewer",
+};
+/// The projector (`projector`): one window with panes, driven by a control file.
+pub const PROJECTOR: Instance = Instance {
+    name: "projector",
+    class: "hyprmcsr-projector",
+};
 const BINARY: &str = "hyprmcsr-viewer";
+
+impl Instance {
+    pub fn class(&self) -> &'static str {
+        self.class
+    }
+
+    fn file(&self, kind: &str) -> String {
+        format!("{}.{kind}", self.name)
+    }
+}
 
 /// The viewer of a mode, falling back to `modeSwitch.default.viewer`.
 pub fn resolved<'a>(profile: &'a Profile, mode: &str) -> Option<&'a ViewerConfig> {
@@ -95,9 +118,9 @@ fn is_viewer(pid: i32) -> bool {
 }
 
 /// Stops a running viewer, if any. Only kills a process that is really a viewer.
-pub fn stop(store: &StateStore) -> Result<()> {
+pub fn stop(instance: Instance, store: &StateStore) -> Result<()> {
     if let Some(pid) = store
-        .read(PID_FILE)?
+        .read(&instance.file("pid"))?
         .and_then(|text| text.trim().parse::<i32>().ok())
     {
         if is_viewer(pid) {
@@ -106,15 +129,15 @@ pub fn stop(store: &StateStore) -> Result<()> {
             info!(pid, "viewer stopped");
         }
     }
-    store.remove(PID_FILE)?;
-    store.remove(ARGS_FILE)?;
-    store.remove(VISIBLE_FILE)
+    store.remove(&instance.file("pid"))?;
+    store.remove(&instance.file("args"))?;
+    store.remove(&instance.file("visible"))
 }
 
 /// Whether a viewer process is still running for this state directory.
-pub fn running(store: &StateStore) -> bool {
+pub fn running(instance: Instance, store: &StateStore) -> bool {
     store
-        .read(PID_FILE)
+        .read(&instance.file("pid"))
         .ok()
         .flatten()
         .and_then(|text| text.trim().parse::<i32>().ok())
@@ -122,9 +145,9 @@ pub fn running(store: &StateStore) -> bool {
 }
 
 /// Whether the running viewer was started with exactly these arguments.
-pub fn args_match(store: &StateStore, wanted: &[String]) -> bool {
+pub fn args_match(instance: Instance, store: &StateStore, wanted: &[String]) -> bool {
     store
-        .read(ARGS_FILE)
+        .read(&instance.file("args"))
         .ok()
         .flatten()
         .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
@@ -160,7 +183,11 @@ fn secondary_monitor(profile: &Profile, hypr: &Hyprland, capture: Option<&str>) 
         .monitors()
         .ok()?
         .into_iter()
-        .filter(|monitor| !monitor.disabled && Some(monitor.name.as_str()) != capture)
+        .filter(|monitor| {
+            !monitor.disabled
+                && !is_headless(&monitor.name)
+                && Some(monitor.name.as_str()) != capture
+        })
         .collect();
     let configured = profile.monitors.as_ref().map(|m| m.secondary().to_string());
     if let Some(configured) = configured {
@@ -171,12 +198,18 @@ fn secondary_monitor(profile: &Profile, hypr: &Hyprland, capture: Option<&str>) 
     monitors.into_iter().next().map(|monitor| monitor.name)
 }
 
+/// Headless outputs (the virtual output, `HEADLESS-n`) are never a place to
+/// show a viewer: nobody looks at them.
+pub fn is_headless(name: &str) -> bool {
+    name.trim().to_ascii_uppercase().starts_with("HEADLESS-")
+}
+
 fn primary_monitor(profile: &Profile, hypr: &Hyprland, capture: Option<&str>) -> Option<String> {
     let monitors: Vec<_> = hypr
         .monitors()
         .ok()?
         .into_iter()
-        .filter(|monitor| !monitor.disabled)
+        .filter(|monitor| !monitor.disabled && !is_headless(&monitor.name))
         .collect();
     let configured = profile.monitors.as_ref().map(|m| m.primary().to_string());
     if let Some(configured) = configured {
@@ -251,19 +284,19 @@ pub fn window_rect(monitor: &Monitor, config: &ViewerConfig) -> (i32, i32, u32, 
 }
 
 /// The viewer's window address, if the window is mapped.
-pub fn window_address(hypr: &Hyprland) -> Result<Option<String>> {
+pub fn window_address(instance: Instance, hypr: &Hyprland) -> Result<Option<String>> {
     Ok(hypr
         .clients()?
         .into_iter()
-        .find(|client| client.class.as_deref() == Some(WINDOW_CLASS))
+        .find(|client| client.class.as_deref() == Some(instance.class))
         .map(|client| client.address))
 }
 
 /// Shows the captured image (`true`) or black (`false`). The viewer window stays
 /// mapped at its size, so switching never maps a new toplevel: no focus steal,
 /// no cursor warp, no animation. The viewer polls the file every frame.
-pub fn set_visible(store: &StateStore, visible: bool) -> Result<()> {
-    store.write(VISIBLE_FILE, if visible { "1" } else { "0" })
+pub fn set_visible(instance: Instance, store: &StateStore, visible: bool) -> Result<()> {
+    store.write(&instance.file("visible"), if visible { "1" } else { "0" })
 }
 
 /// Hyprland's window animations are for humans, not for a view that has to be
@@ -298,8 +331,8 @@ pub fn preload_config(profile: &Profile) -> Option<&ViewerConfig> {
 /// Keeps the viewer out of the focus stack. With `follow_mouse` a permanently
 /// mapped overlay on another monitor would otherwise take the keyboard away as
 /// soon as the pointer crosses it.
-pub fn install_focus_rule(hypr: &Hyprland) -> Result<()> {
-    hypr.add_no_focus_rule("hyprmcsr-viewer", WINDOW_CLASS)
+pub fn install_focus_rule(instance: Instance, hypr: &Hyprland) -> Result<()> {
+    hypr.add_no_focus_rule(instance.class, instance.class)
 }
 
 /// Turns the freshly mapped (fullscreen, at the right output) viewer window into
@@ -341,6 +374,7 @@ pub fn prepare_window(hypr: &Hyprland, address: &str, config: &ViewerConfig) {
 /// Starts the viewer ahead of the first mode switch. From then on it stays
 /// mapped on its monitor and only toggles between image and black.
 pub fn preload(
+    instance: Instance,
     config: &ViewerConfig,
     capture_monitor: Option<&str>,
     game_window: &str,
@@ -348,20 +382,24 @@ pub fn preload(
     env_base: &ChildEnv,
     env: &Env,
 ) {
-    if let Err(err) = install_focus_rule(&Hyprland::process()) {
+    if let Err(err) = install_focus_rule(instance, &Hyprland::process()) {
         warn!(%err, "could not add the viewer no-focus rule");
     }
-    start(config, capture_monitor, store, env_base, env);
-    let game_window = game_window.to_string();
-    let viewer_config = config.clone();
+    start(instance, config, capture_monitor, store, env_base, env);
+    prepare_later(instance, config.clone(), game_window.to_string());
+}
+
+/// Waits for the freshly started viewer window and turns it into a floating
+/// panel at the bottom of the stack, then hands the keyboard back to the game.
+fn prepare_later(instance: Instance, config: ViewerConfig, game_window: String) {
     std::thread::spawn(move || {
         let hypr = Hyprland::process();
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(100));
-            let Some(address) = window_address(&hypr).ok().flatten() else {
+            let Some(address) = window_address(instance, &hypr).ok().flatten() else {
                 continue;
             };
-            prepare_window(&hypr, &address, &viewer_config);
+            prepare_window(&hypr, &address, &config);
             if let Err(err) = hypr.focus_window(&game_window) {
                 warn!(%err, "could not hand focus back to the game window");
             }
@@ -372,15 +410,19 @@ pub fn preload(
 
 /// The full argument list, including the state file that drives visibility.
 pub fn launch_args(
+    instance: Instance,
     config: &ViewerConfig,
     capture_monitor: Option<&str>,
     store: &StateStore,
     env: &Env,
 ) -> Vec<String> {
     let mut args = args(config, capture_monitor, env);
+    if instance.class != MAIN.class {
+        args.extend(["--class".to_string(), instance.class.to_string()]);
+    }
     args.extend([
         "--visible-file".to_string(),
-        store.path(VISIBLE_FILE).display().to_string(),
+        store.path(&instance.file("visible")).display().to_string(),
     ]);
     args
 }
@@ -390,22 +432,23 @@ pub fn launch_args(
 /// that cannot start is logged, never an error: the mode switch itself must not
 /// fail because of it.
 pub fn start(
+    instance: Instance,
     config: &ViewerConfig,
     capture_monitor: Option<&str>,
     store: &StateStore,
     env_base: &ChildEnv,
     env: &Env,
 ) {
-    if let Err(err) = stop(store) {
+    if let Err(err) = stop(instance, store) {
         warn!(%err, "could not stop previous viewer");
     }
     // A fresh viewer starts black; the mode switch that starts it sets this to
     // `1` right away.
-    if let Err(err) = set_visible(store, false) {
+    if let Err(err) = set_visible(instance, store, false) {
         warn!(%err, "could not reset viewer visibility");
     }
-    let args = launch_args(config, capture_monitor, store, env);
-    let log = store.path(LOG_FILE);
+    let args = launch_args(instance, config, capture_monitor, store, env);
+    let log = store.path(&instance.file("log"));
     match spawn_detached(
         &binary().display().to_string(),
         &args,
@@ -416,17 +459,122 @@ pub fn start(
     ) {
         Ok(child) => {
             info!(pid = child.pid, "viewer started");
-            if let Err(err) = store.write(PID_FILE, &child.pid.to_string()) {
+            if let Err(err) = store.write(&instance.file("pid"), &child.pid.to_string()) {
                 warn!(%err, "could not record viewer pid");
             }
-            if let Err(err) =
-                store.write(ARGS_FILE, &serde_json::to_string(&args).unwrap_or_default())
-            {
+            if let Err(err) = store.write(
+                &instance.file("args"),
+                &serde_json::to_string(&args).unwrap_or_default(),
+            ) {
                 warn!(%err, "could not record viewer arguments");
             }
         }
         Err(err) => warn!(%err, "could not start viewer"),
     }
+}
+
+// ---------- projector ----------
+
+/// Command-line arguments for the projector. They never depend on the mode, so
+/// the process is started once per session and only its control file changes.
+pub fn projector_args(
+    projector: &ProjectorConfig,
+    monitor: &str,
+    store: &StateStore,
+) -> Vec<String> {
+    let mut args = vec![
+        "--monitor".to_string(),
+        monitor.to_string(),
+        "--class".to_string(),
+        PROJECTOR.class().to_string(),
+        "--control".to_string(),
+        store.path(&PROJECTOR.file("json")).display().to_string(),
+    ];
+    if let Some(fps) = projector.fps {
+        args.extend(["--fps".to_string(), fps.to_string()]);
+    }
+    args
+}
+
+/// A `ViewerConfig` that only says where the projector window goes: the whole
+/// monitor, no overlay, pushed to the back by [`prepare_window`].
+fn projector_panel(monitor: &str) -> ViewerConfig {
+    ViewerConfig {
+        monitor: Some(monitor.to_string()),
+        ..Default::default()
+    }
+}
+
+/// Writes the control file the running projector polls. Atomic like every state
+/// file, so the viewer never reads half a file.
+pub fn write_control(store: &StateStore, control: &ControlFile) -> Result<()> {
+    store.write(&PROJECTOR.file("json"), &control.to_json())
+}
+
+/// The monitor the projector is shown on (decision: `primary` prefers the
+/// Monitors tab's primary output, then the game's physical monitor, then the
+/// first enabled non-headless output). Headless outputs are never a projector
+/// monitor.
+pub fn resolve_projector_monitor(
+    projector: &ProjectorConfig,
+    profile: &Profile,
+    hypr: &Hyprland,
+    game_monitor: Option<&str>,
+) -> Option<String> {
+    match projector.monitor() {
+        SECONDARY_MONITOR => secondary_monitor(profile, hypr, game_monitor),
+        PRIMARY_MONITOR => primary_monitor(profile, hypr, game_monitor),
+        name if is_headless(name) => None,
+        name => Some(name.to_string()),
+    }
+}
+
+/// Starts the projector once, when the game window is found: initial black
+/// control file, then the window (mapped once and never re-mapped).
+pub fn preload_projector(
+    profile: &Profile,
+    monitor: &str,
+    game_window: &str,
+    store: &StateStore,
+    env_base: &ChildEnv,
+) {
+    let Some(projector) = profile.projector.as_ref() else {
+        return;
+    };
+    if let Err(err) = write_control(store, &ControlFile::hidden()) {
+        warn!(%err, "could not write the initial projector state");
+    }
+    if let Err(err) = install_focus_rule(PROJECTOR, &Hyprland::process()) {
+        warn!(%err, "could not add the projector no-focus rule");
+    }
+    if let Err(err) = stop(PROJECTOR, store) {
+        warn!(%err, "could not stop the previous projector");
+    }
+    let args = projector_args(projector, monitor, store);
+    let log = store.path(&PROJECTOR.file("log"));
+    match spawn_detached(
+        &binary().display().to_string(),
+        &args,
+        env_base,
+        None,
+        Some(&log as &Path),
+        true,
+    ) {
+        Ok(child) => {
+            info!(pid = child.pid, monitor, "projector started");
+            if let Err(err) = store.write(&PROJECTOR.file("pid"), &child.pid.to_string()) {
+                warn!(%err, "could not record the projector pid");
+            }
+            if let Err(err) = store.write(
+                &PROJECTOR.file("args"),
+                &serde_json::to_string(&args).unwrap_or_default(),
+            ) {
+                warn!(%err, "could not record the projector arguments");
+            }
+        }
+        Err(err) => warn!(%err, "could not start the projector"),
+    }
+    prepare_later(PROJECTOR, projector_panel(monitor), game_window.to_string());
 }
 
 #[cfg(test)]
@@ -718,6 +866,80 @@ mod tests {
         profile.mode_switch.modes.remove("tall");
         profile.mode_switch.default.viewer = Some(ViewerConfig::default());
         assert!(preload_config(&profile).is_some());
+    }
+
+    #[test]
+    fn projector_args_carry_their_class_and_control_file() {
+        let store = StateStore::new("/run/hyprmcsr");
+        let projector = crate::config::ProjectorConfig {
+            fps: Some(144),
+            ..Default::default()
+        };
+        assert_eq!(
+            projector_args(&projector, "DP-9", &store),
+            [
+                "--monitor",
+                "DP-9",
+                "--class",
+                "hyprmcsr-projector",
+                "--control",
+                "/run/hyprmcsr/projector.json",
+                "--fps",
+                "144"
+            ]
+        );
+        // The default is uncapped; no mode-dependent argument is ever added.
+        assert_eq!(
+            projector_args(&crate::config::ProjectorConfig::default(), "DP-9", &store).len(),
+            6
+        );
+    }
+
+    #[test]
+    fn the_projector_never_resolves_to_a_headless_output() {
+        struct Fake(&'static str);
+        impl crate::hyprland::HyprctlRunner for Fake {
+            fn run(&self, _args: &[String]) -> Result<String> {
+                Ok(self.0.to_string())
+            }
+        }
+        let monitors = r#"[
+            {"id":"0","name":"DP-2","width":1920,"height":1080,"scale":1,"refreshRate":60,"disabled":false},
+            {"id":"2","name":"DP-4","width":2560,"height":1440,"scale":1,"refreshRate":120,"disabled":false},
+            {"id":"3","name":"HEADLESS-1","x":3000,"width":384,"height":16384,"scale":1,"refreshRate":60,"disabled":false}
+        ]"#;
+        let hypr = Hyprland::with_runner(crate::hyprland::IpcMode::Lua, Box::new(Fake(monitors)));
+        let projector = crate::config::ProjectorConfig::default();
+
+        // Default (`primary`): the game's physical monitor.
+        assert_eq!(
+            resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("DP-2")),
+            Some("DP-2".to_string())
+        );
+        // ... but never a headless one: the first enabled physical output.
+        assert_eq!(
+            resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("HEADLESS-1")),
+            Some("DP-2".to_string())
+        );
+        // `secondary` skips the game's monitor and all headless outputs.
+        let projector = crate::config::ProjectorConfig {
+            monitor: Some(SECONDARY_MONITOR.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("DP-2")),
+            Some("DP-4".to_string())
+        );
+        // A concrete headless name is refused.
+        let projector = crate::config::ProjectorConfig {
+            monitor: Some("HEADLESS-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("DP-2")),
+            None
+        );
+        assert!(is_headless("HEADLESS-2") && !is_headless("DP-2"));
     }
 
     #[test]

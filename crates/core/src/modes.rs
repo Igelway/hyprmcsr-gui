@@ -5,8 +5,9 @@ use tracing::{info, warn};
 use crate::commands::{ChildEnv, RunMode, run_commands};
 use crate::config::{Profile, validate_size};
 use crate::error::{Error, Result};
-use crate::hyprland::{Hyprland, WindowPlacement};
+use crate::hyprland::{Hyprland, Monitor, WindowPlacement};
 use crate::paths::Env;
+use crate::projector::{self, ControlFile, Geometry};
 use crate::state::StateStore;
 use crate::state_machine::{binds_allowed_reason, read_live, wall_lock_from_env};
 use crate::viewer;
@@ -15,6 +16,13 @@ use crate::virtual_output;
 /// GL max texture size. Minecraft renders into a framebuffer of the window
 /// size in physical pixels, so a mode that needs more than this crashes.
 const MAX_PHYSICAL_SIZE: f64 = 16384.0;
+
+/// A mode that puts the game on the headless output: the `virtualOutput` flag
+/// or the older `viewer.source: "virtual"`.
+fn is_virtual(profile: &Profile, mode: &str) -> bool {
+    profile.virtual_output(mode)
+        || viewer::resolved(profile, mode).is_some_and(|config| config.source.is_virtual())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeOutcome {
@@ -139,10 +147,8 @@ fn switch_impl(
     // A virtual viewer puts the game on a headless output the size of the mode.
     // Move first, then measure: the resize and its scale must use the monitor
     // the window ends up on, not the one it came from.
-    let previous_virtual = !previous.is_empty()
-        && viewer::resolved(profile, &previous).is_some_and(|c| c.source.is_virtual());
-    let target_virtual = size != "fullscreen"
-        && viewer::resolved(profile, &next).is_some_and(|c| c.source.is_virtual());
+    let previous_virtual = !previous.is_empty() && is_virtual(profile, &previous);
+    let target_virtual = size != "fullscreen" && is_virtual(profile, &next);
     let virtual_size = if target_virtual {
         let (w, h) = parse_dimensions(size)?;
         Some((w, h))
@@ -251,7 +257,7 @@ fn switch_impl(
         {
             // The viewer stays mapped and switches to black; mapping it again on
             // the next switch would steal focus and warp the cursor.
-            if let Err(err) = viewer::set_visible(store, false) {
+            if let Err(err) = viewer::set_visible(viewer::MAIN, store, false) {
                 warn!(%err, "could not hide the viewer");
             }
         }
@@ -286,6 +292,33 @@ fn switch_impl(
         }
     }
 
+    // The projector window was mapped once at preload and is never touched
+    // here: entering a mode only rewrites its control file.
+    if profile.projector.is_some() {
+        let game_monitor = if target_virtual {
+            virtual_output::last_monitor_name(hypr, store)
+                .ok()
+                .flatten()
+        } else {
+            client.monitor.as_deref().and_then(|monitor_id| {
+                hypr.monitor_by_id_or_name(monitor_id)
+                    .ok()
+                    .flatten()
+                    .map(|monitor| monitor.name)
+            })
+        };
+        update_projector(
+            profile,
+            &next,
+            hypr,
+            store,
+            size,
+            target_virtual,
+            game_monitor.as_deref(),
+            &monitor,
+        );
+    }
+
     hook_env.insert("CURRENT_MODE", &next);
     let commands = hooks(profile, &next, true);
     let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
@@ -307,34 +340,37 @@ fn switch_impl(
         };
         let config = viewer::resolve_config(config, profile, hypr, capture_monitor.as_deref());
         let wanted = viewer::launch_args(
+            viewer::MAIN,
             &config,
             capture_monitor.as_deref(),
             store,
             &Env::from_process(),
         );
-        if viewer::running(store) && viewer::args_match(store, &wanted) {
-            if let Err(err) = viewer::set_visible(store, true) {
+        if viewer::running(viewer::MAIN, store) && viewer::args_match(viewer::MAIN, store, &wanted)
+        {
+            if let Err(err) = viewer::set_visible(viewer::MAIN, store, true) {
                 warn!(%err, "could not show the viewer");
             }
         } else {
-            if let Err(err) = viewer::install_focus_rule(hypr) {
+            if let Err(err) = viewer::install_focus_rule(viewer::MAIN, hypr) {
                 warn!(%err, "could not add the viewer no-focus rule");
             }
             viewer::start(
+                viewer::MAIN,
                 &config,
                 capture_monitor.as_deref(),
                 store,
                 &hook_env,
                 &Env::from_process(),
             );
-            if let Err(err) = viewer::set_visible(store, true) {
+            if let Err(err) = viewer::set_visible(viewer::MAIN, store, true) {
                 warn!(%err, "could not show the viewer");
             }
             // Hyprland focuses a new toplevel when it maps, so a freshly started
             // viewer takes the keyboard from the game until we hand it back.
             // Only a viewer that actually started can steal focus.
-            if viewer::running(store) {
-                refocus_after_viewer(window_address.clone(), config.clone());
+            if viewer::running(viewer::MAIN, store) {
+                refocus_after_viewer(viewer::MAIN, window_address.clone(), config.clone());
             }
         }
     }
@@ -464,11 +500,98 @@ pub fn hooks(profile: &Profile, mode: &str, entering: bool) -> Vec<crate::config
     }
 }
 
+/// Writes the projector's control file for the mode just entered: the layout's
+/// panes with the capture geometry of this mode, or black when the mode has no
+/// layout. Never starts or re-maps the projector (decision: only the preload
+/// does that), so a crashed projector stays absent for the rest of the session.
+#[allow(clippy::too_many_arguments)]
+fn update_projector(
+    profile: &Profile,
+    mode: &str,
+    hypr: &Hyprland,
+    store: &StateStore,
+    size: &str,
+    virtual_mode: bool,
+    game_monitor: Option<&str>,
+    game_output: &Monitor,
+) {
+    let Some(projector_config) = profile.projector.as_ref() else {
+        return;
+    };
+    let Some((layout_name, layout)) = profile.projector_layout(mode) else {
+        if let Err(err) = viewer::write_control(store, &ControlFile::hidden()) {
+            warn!(%err, "could not hide the projector");
+        }
+        return;
+    };
+    if !viewer::running(viewer::PROJECTOR, store) {
+        warn!(
+            mode,
+            "projector is not running; there will be no projector this session"
+        );
+    }
+    let Some(monitor_name) =
+        viewer::resolve_projector_monitor(projector_config, profile, hypr, game_monitor)
+    else {
+        warn!(mode, "no monitor to show the projector on");
+        return;
+    };
+    let Some(monitor) = hypr.monitor_by_id_or_name(&monitor_name).ok().flatten() else {
+        warn!(monitor = %monitor_name, "projector monitor not found");
+        return;
+    };
+    let output_size = (
+        game_output.width.round().max(1.0) as u32,
+        game_output.height.round().max(1.0) as u32,
+    );
+    // The window fills the output in `fullscreen`, is anchored at its corner on
+    // a virtual output and is centred on a monitor otherwise.
+    let window = if size == "fullscreen" {
+        output_size
+    } else {
+        match parse_dimensions(size) {
+            Ok(window) => window,
+            Err(err) => {
+                warn!(%err, "projector: invalid mode size");
+                return;
+            }
+        }
+    };
+    let origin = if virtual_mode || size == "fullscreen" {
+        (0, 0)
+    } else {
+        (
+            (output_size.0 as i64 - window.0 as i64) / 2,
+            (output_size.1 as i64 - window.1 as i64) / 2,
+        )
+    };
+    let geometry = Geometry {
+        window,
+        capture: output_size,
+        origin,
+        projector: (
+            monitor.width.round().max(1.0) as u32,
+            monitor.height.round().max(1.0) as u32,
+        ),
+    };
+    let (control, warnings) = projector::control(layout_name, layout, &geometry, &game_output.name);
+    for warning in warnings {
+        warn!("{warning}");
+    }
+    if let Err(err) = viewer::write_control(store, &control) {
+        warn!(%err, "could not write the projector state");
+    }
+}
+
 /// Hands the keyboard back to the game once the viewer window is mapped. The
 /// viewer runs as a separate process, so we poll briefly for its window; the
 /// mode switch already focused the game, but that was before the viewer existed
 /// and Hyprland focuses a new toplevel when it maps.
-fn refocus_after_viewer(game_window: String, viewer_config: crate::config::ViewerConfig) {
+fn refocus_after_viewer(
+    instance: viewer::Instance,
+    game_window: String,
+    viewer_config: crate::config::ViewerConfig,
+) {
     std::thread::spawn(move || {
         let hypr = Hyprland::process();
         for _ in 0..20 {
@@ -478,7 +601,7 @@ fn refocus_after_viewer(game_window: String, viewer_config: crate::config::Viewe
             };
             let Some(address) = clients
                 .iter()
-                .find(|client| client.class.as_deref() == Some(viewer::WINDOW_CLASS))
+                .find(|client| client.class.as_deref() == Some(instance.class()))
                 .map(|client| client.address.clone())
             else {
                 continue;

@@ -187,6 +187,7 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
         if let Ok(snapshot) = store.snapshot() {
             let env_base = ChildEnv::from_state(paths, &snapshot);
             viewer::preload(
+                viewer::MAIN,
                 &config,
                 capture.as_deref(),
                 &window.address,
@@ -194,6 +195,34 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
                 &env_base,
                 &Env::from_process(),
             );
+        }
+    }
+
+    // The projector is started once, when the game window appears, and never
+    // re-mapped afterwards: a mode switch only rewrites its control file.
+    if let Some(window) = found.as_ref().filter(|_| profile.wants_projector()) {
+        let physical = hypr
+            .monitor_for_window(&window.address)
+            .ok()
+            .flatten()
+            .map(|monitor| monitor.name);
+        let monitor = profile.projector.as_ref().and_then(|projector| {
+            viewer::resolve_projector_monitor(projector, profile, hypr, physical.as_deref())
+        });
+        match monitor {
+            Some(monitor) => {
+                if let Ok(snapshot) = store.snapshot() {
+                    let env_base = ChildEnv::from_state(paths, &snapshot);
+                    viewer::preload_projector(
+                        profile,
+                        &monitor,
+                        &window.address,
+                        &store,
+                        &env_base,
+                    );
+                }
+            }
+            None => warn!("no monitor to show the projector on"),
         }
     }
 

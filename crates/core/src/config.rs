@@ -92,20 +92,17 @@ impl Profile {
             .unwrap_or(true)
     }
 
-    /// The projector layout a mode selects, falling back to
-    /// `modeSwitch.default.projector` (like `viewer`).
-    pub fn projector_layout(&self, mode: &str) -> Option<&[ProjectorPane]> {
+    /// The projector layout a mode selects and its name (for warnings),
+    /// falling back to `modeSwitch.default.projector` (like `viewer`).
+    pub fn projector_layout(&self, mode: &str) -> Option<(&str, &[ProjectorPane])> {
         let name = self
             .mode_switch
             .modes
             .get(mode)
             .and_then(|config| config.projector.as_deref())
             .or(self.mode_switch.default.projector.as_deref())?;
-        self.projector
-            .as_ref()?
-            .layouts
-            .get(name)
-            .map(Vec::as_slice)
+        let layout = self.projector.as_ref()?.layouts.get(name)?;
+        Some((name, layout.as_slice()))
     }
 
     /// Whether any mode (or the default) names a layout. A `projector` block
@@ -2173,7 +2170,8 @@ mod tests {
         assert!(text.contains(r#""virtualOutput":true"#), "{text}");
         assert!(text.contains(r#""cursor":true"#), "{text}");
         assert_eq!(
-            back.projector_layout("boat-eye").map(|layout| layout.len()),
+            back.projector_layout("boat-eye")
+                .map(|(_, layout)| layout.len()),
             Some(2)
         );
         assert!(back.wants_projector());
@@ -2286,7 +2284,7 @@ mod tests {
         assert_eq!(
             profile
                 .projector_layout("normal")
-                .map(|layout| layout.len()),
+                .map(|(_, layout)| layout.len()),
             Some(2)
         );
         // The mode's own layout wins.
@@ -2299,7 +2297,7 @@ mod tests {
         assert_eq!(
             profile
                 .projector_layout("boat-eye")
-                .map(|layout| layout.len()),
+                .map(|(_, layout)| layout.len()),
             Some(2)
         );
     }
