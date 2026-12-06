@@ -6,8 +6,9 @@
 
 use crate::control::source_column;
 
-/// Toolscreen's box height: `fontSize * 1.2` with the default font size 42.
-const BOX_HEIGHT: i32 = 50;
+/// Toolscreen's box height at 1080p: `fontSize * 1.2` with font size 42.
+#[cfg(test)]
+const BOX_HEIGHT_1080: i32 = 50;
 /// Toolscreen fits the labels to `0.82 * min(column width, box height)`.
 const LABEL_FIT: f32 = 0.82;
 const GRID_1: [u8; 3] = [255, 182, 193]; // pink, even columns
@@ -66,7 +67,9 @@ pub struct RulerBox {
 /// The ruler boxes for a pane of `size` pixels showing `src_w` source columns.
 /// A box covers exactly the screen columns whose sampled source column is its
 /// `index` (see [`source_column`]), so it sits on one magnified source pixel.
-pub fn boxes(size: [i32; 2], src_w: i32, overlay_width: i32) -> Vec<RulerBox> {
+/// `box_height` is the control file's `overlayBoxHeight` (`50 * monitorH /
+/// 1080`); it never exceeds the pane height.
+pub fn boxes(size: [i32; 2], src_w: i32, overlay_width: i32, box_height: i32) -> Vec<RulerBox> {
     let (dst_w, dst_h) = (size[0], size[1]);
     if dst_w <= 0 || dst_h <= 0 || src_w < 2 {
         return Vec::new();
@@ -89,7 +92,7 @@ pub fn boxes(size: [i32; 2], src_w: i32, overlay_width: i32) -> Vec<RulerBox> {
         }
     }
 
-    let h = BOX_HEIGHT.min(dst_h);
+    let h = box_height.max(1).min(dst_h);
     let y = (dst_h - h) / 2;
     (first..=last)
         .filter_map(|index| {
@@ -142,11 +145,11 @@ pub fn glyph_scale(min_box_w: i32, box_h: i32, max_label: u32) -> (f32, f32) {
 }
 
 /// Renders the overlay as straight (unpremultiplied) RGBA, `size` pixels big.
-pub fn render(size: [i32; 2], src_w: i32, overlay_width: i32) -> Vec<u8> {
+pub fn render(size: [i32; 2], src_w: i32, overlay_width: i32, box_height: i32) -> Vec<u8> {
     let w = size[0].max(1);
     let h = size[1].max(1);
     let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
-    let boxes = boxes(size, src_w, overlay_width);
+    let boxes = boxes(size, src_w, overlay_width, box_height);
     for b in &boxes {
         fill(&mut pixels, w, h, (b.x, b.y, b.right, b.y + b.h), b.color);
     }
@@ -218,7 +221,7 @@ mod tests {
 
     #[test]
     fn the_eyezoom_panel_gets_one_box_per_labelled_column() {
-        let boxes = boxes([616, 810], 30, 12);
+        let boxes = boxes([616, 810], 30, 12, BOX_HEIGHT_1080);
         assert_eq!(boxes.len(), 24);
         assert_eq!(boxes[0].index, 3);
         assert_eq!(boxes[23].index, 26);
@@ -242,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_narrow_strip_uses_fewer_boxes() {
-        let boxes = boxes([120, 40], 30, 4);
+        let boxes = boxes([120, 40], 30, 4, BOX_HEIGHT_1080);
         assert_eq!(boxes.len(), 8);
         assert_eq!(boxes.first().unwrap().index, 11);
         assert_eq!(boxes.last().unwrap().index, 18);
@@ -252,9 +255,23 @@ mod tests {
     }
 
     #[test]
+    fn the_box_height_follows_the_monitor() {
+        // 50 px at 1080p, rounded from `50 * monitorH / 1080`.
+        let full_hd = boxes([616, 810], 30, 12, 50);
+        assert_eq!((full_hd[0].h, full_hd[0].y), (50, 380));
+        let qhd = boxes([872, 1080], 30, 12, 67);
+        assert_eq!((qhd[0].h, qhd[0].y), (67, 506));
+        // Never taller than the pane, never zero.
+        let tall_box = boxes([616, 40], 30, 12, 67);
+        assert_eq!((tall_box[0].h, tall_box[0].y), (40, 0));
+        let zero = boxes([616, 810], 30, 12, 0);
+        assert_eq!(zero[0].h, 1);
+    }
+
+    #[test]
     fn the_centre_line_is_two_white_pixels_in_the_rendered_overlay() {
         let size = [616, 810];
-        let pixels = render(size, 30, 12);
+        let pixels = render(size, 30, 12, BOX_HEIGHT_1080);
         let pixel = |x: i32, y: i32| {
             let at = ((y * size[0] + x) * 4) as usize;
             &pixels[at..at + 4]

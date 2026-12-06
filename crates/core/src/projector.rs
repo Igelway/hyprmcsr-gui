@@ -60,6 +60,9 @@ pub struct ControlPane {
     pub overlay: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay_width: Option<u32>,
+    /// EyeZoom box height in projector pixels (`50 * monitorH / 1080`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_box_height: Option<u32>,
 }
 
 /// Where the game window sits inside the capture output.
@@ -120,6 +123,12 @@ fn eyezoom_panel(geometry: &Geometry) -> Rect {
         w: (viewport_x - 2 * margin_x).max(1),
         h: (screen_h - 2 * margin_y).max(1),
     }
+}
+
+/// Toolscreen's ruler box height at this monitor height: `fontSize * 1.2`
+/// (50 px at 1080p, font size 42).
+fn overlay_box_height(monitor_h: u32) -> u32 {
+    ((50.0 * monitor_h as f64 / 1080.0).round() as u32).max(1)
 }
 
 /// The pane's target size: an explicit `size`, otherwise `src * scale`.
@@ -276,6 +285,7 @@ pub fn control(
         } else {
             (Some(scale), None)
         };
+        let overlay_is_eyezoom = pane.overlay.as_deref().map(str::trim) == Some("eyezoom");
         panes.push(ControlPane {
             name,
             src: [
@@ -290,6 +300,8 @@ pub fn control(
             cursor: pane.cursor(),
             overlay: pane.overlay.clone(),
             overlay_width: pane.overlay_width,
+            overlay_box_height: overlay_is_eyezoom
+                .then(|| overlay_box_height(geometry.projector.1)),
         });
     }
     (
@@ -316,7 +328,7 @@ mod tests {
         vec![
             pane(r#"{"name": "game", "src": "band", "dst": "center", "cursor": true}"#),
             pane(
-                r#"{"name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "ruler"}"#,
+                r#"{"name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "eyezoom"}"#,
             ),
         ]
     }
@@ -355,6 +367,7 @@ mod tests {
                 cursor: true,
                 overlay: None,
                 overlay_width: None,
+                overlay_box_height: None,
             }
         );
         assert_eq!(
@@ -366,8 +379,9 @@ mod tests {
                 scale: Some([12, 2]),
                 size: None,
                 cursor: false,
-                overlay: Some("ruler".into()),
+                overlay: Some("eyezoom".into()),
                 overlay_width: None,
+                overlay_box_height: Some(50),
             }
         );
     }

@@ -2069,7 +2069,7 @@ mod tests {
                 "layouts": {
                   "boat-eye": [
                     {"name": "game", "src": "band", "dst": "center", "cursor": true},
-                    {"name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "ruler"}
+                    {"name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "eyezoom"}
                   ]
                 }
               },

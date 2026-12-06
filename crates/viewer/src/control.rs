@@ -86,10 +86,12 @@ pub struct Pane {
     pub size: Option<[i32; 2]>,
     /// Include the pointer in this pane's capture (`overlay_cursor = 1`).
     pub cursor: bool,
-    /// None/`"none"`, `"ruler"`, `"eyezoom"` or a PNG path.
+    /// None/`"none"`, `"eyezoom"` or a PNG path.
     pub overlay: Option<String>,
     /// Labelled EyeZoom columns per side, default 12.
     pub overlay_width: Option<i32>,
+    /// EyeZoom box height in pixels, default 50 (Toolscreen at 1080p).
+    pub overlay_box_height: Option<i32>,
 }
 
 impl Pane {
@@ -114,6 +116,10 @@ impl Pane {
 
     pub fn overlay_width(&self) -> i32 {
         self.overlay_width.unwrap_or(12).max(1)
+    }
+
+    pub fn overlay_box_height(&self) -> i32 {
+        self.overlay_box_height.unwrap_or(50).max(1)
     }
 }
 
@@ -240,7 +246,7 @@ mod tests {
         "captureSize": [384, 16384],
         "panes": [
             { "name": "game", "src": [0, 7652, 384, 1080], "dst": [768, 0], "scale": [1, 1], "cursor": true },
-            { "name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "ruler" }
+            { "name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "eyezoom" }
         ]
     }"#;
 
@@ -252,7 +258,7 @@ mod tests {
         assert_eq!(control.capture_size, Some([384, 16384]));
         assert_eq!(control.panes.len(), 2);
         assert_eq!(control.panes[1].scale, Some([12, 2]));
-        assert_eq!(control.panes[1].overlay.as_deref(), Some("ruler"));
+        assert_eq!(control.panes[1].overlay.as_deref(), Some("eyezoom"));
         assert!(!control.panes[1].cursor);
         assert_eq!(control.panes[1].size(), [720, 540 * 2]);
     }
@@ -295,7 +301,7 @@ mod tests {
         let control = Control::parse(
             r#"{"panes": [
                 {"name": "eye", "src": [177, 7542, 30, 1300], "size": [616, 810],
-                 "overlay": "eyezoom", "overlayWidth": 4}
+                 "overlay": "eyezoom", "overlayWidth": 4, "overlayBoxHeight": 67}
             ]}"#,
         )
         .unwrap();
@@ -303,11 +309,13 @@ mod tests {
         assert_eq!(control.panes[0].size, Some([616, 810]));
         assert_eq!(control.panes[0].size(), [616, 810]);
         assert_eq!(control.panes[0].overlay_width(), 4);
-        // The default matches Toolscreen's `overlayWidth = 12`.
+        assert_eq!(control.panes[0].overlay_box_height(), 67);
+        // The defaults match Toolscreen's `overlayWidth = 12` and 50 px boxes.
         let default =
             Control::parse(r#"{"panes": [{"src": [0, 0, 30, 1300], "size": [616, 810]}]}"#)
                 .unwrap();
         assert_eq!(default.panes[0].overlay_width(), 12);
+        assert_eq!(default.panes[0].overlay_box_height(), 50);
     }
 
     #[test]

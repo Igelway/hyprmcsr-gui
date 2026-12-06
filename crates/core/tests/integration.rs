@@ -752,7 +752,7 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
                         scale: Some([12, 2]),
                         size: None,
                         cursor: None,
-                        overlay: Some("ruler".into()),
+                        overlay: Some("eyezoom".into()),
                         overlay_width: None,
                         extra: Default::default(),
                     },
@@ -798,7 +798,8 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
     assert_eq!(panes[1]["src"], serde_json::json!([162, 7922, 60, 540]));
     assert_eq!(panes[1]["dst"], serde_json::json!([48, 0]));
     assert_eq!(panes[1]["scale"], serde_json::json!([12, 2]));
-    assert_eq!(panes[1]["overlay"], serde_json::json!("ruler"));
+    assert_eq!(panes[1]["overlay"], serde_json::json!("eyezoom"));
+    assert_eq!(panes[1]["overlayBoxHeight"], serde_json::json!(50));
 
     // Leaving the mode puts the projector back to black without touching it.
     let outcome = modes::switch_mode(&hypr, &store, &profile, "normal", true, &env).unwrap();

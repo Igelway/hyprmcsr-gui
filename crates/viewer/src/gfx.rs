@@ -39,10 +39,9 @@ pub struct Gfx {
     ov_prog: u32,
     u_rect: i32,
     textures: Vec<Option<Tex>>,
-    ruler: Option<u32>,
-    /// Generated EyeZoom rulers, keyed by target size, source width and
-    /// `overlayWidth`; regenerated when any of those changes.
-    eyezooms: HashMap<(u32, u32, u32, u32), u32>,
+    /// Generated EyeZoom rulers, keyed by target size, source width,
+    /// `overlayWidth` and box height; regenerated when any of those changes.
+    eyezooms: HashMap<(u32, u32, u32, u32, u32), u32>,
     pngs: HashMap<String, u32>,
 }
 
@@ -143,109 +142,6 @@ fn load_overlay(path: &str) -> u32 {
     upload_texture(info.width, info.height, fmt, &buf)
 }
 
-/// Default overlay: the measuring ruler (18 alternating blocks labelled
-/// 9..1 | 1..9 in the middle of the view), drawn in code so that no image file
-/// is required. `overlay: "<path>"` replaces it, `overlay: "none"` turns the
-/// overlay off.
-fn generated_overlay() -> u32 {
-    const W: u32 = 1920;
-    const H: u32 = 1080;
-    const SEGMENTS: u32 = 18;
-    const BAND_H: u32 = 90;
-    const SCALE: u32 = 5;
-    const GLYPH_W: u32 = 5 * SCALE;
-    const GLYPH_H: u32 = 7 * SCALE;
-    const ORANGE: [u8; 3] = [255, 115, 40];
-    const RED: [u8; 3] = [255, 0, 59];
-    // 5x7 bitmap digits 1..9, one bit per pixel, MSB on the left.
-    const DIGITS: [[u8; 7]; 9] = [
-        [
-            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-        ],
-        [
-            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
-        ],
-        [
-            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
-        ],
-        [
-            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
-        ],
-        [
-            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
-        ],
-        [
-            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
-        ],
-        [
-            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
-        ],
-        [
-            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
-        ],
-        [
-            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
-        ],
-    ];
-
-    let mut pixels = vec![0u8; (W * H * 4) as usize];
-    let band_w = W * 3 / 10;
-    let x0 = (W - band_w) / 2;
-    let y0 = (H - BAND_H) / 2;
-    let seg_w = band_w / SEGMENTS;
-
-    for y in y0..y0 + BAND_H {
-        for x in x0..x0 + band_w {
-            let segment = (x - x0) / seg_w;
-            let color = if segment % 2 == 0 { ORANGE } else { RED };
-            let at = ((y * W + x) * 4) as usize;
-            pixels[at..at + 3].copy_from_slice(&color);
-            pixels[at + 3] = 255;
-        }
-    }
-
-    // Vertical centre line: 5 px wide, its right edge on the image centre
-    // (columns 955..959 at 1920 width), over the full height like the ruler
-    // image. Drawn last so it stays continuous across the band and digits.
-    let line_right = W / 2;
-    for x in line_right - 5..line_right {
-        for y in 0..H {
-            let at = ((y * W + x) * 4) as usize;
-            pixels[at..at + 3].fill(255);
-            pixels[at + 3] = 255;
-        }
-    }
-
-    for segment in 0..SEGMENTS {
-        let digit = if segment < 9 {
-            9 - segment
-        } else {
-            segment - 8
-        };
-        let glyph = DIGITS[(digit - 1) as usize];
-        let gx = x0 + segment * seg_w + (seg_w - GLYPH_W) / 2;
-        let gy = y0 + (BAND_H - GLYPH_H) / 2;
-        for (row, bits) in glyph.iter().enumerate() {
-            for col in 0..5u32 {
-                if bits & (1u8 << (4 - col)) == 0 {
-                    continue;
-                }
-                for dy in 0..SCALE {
-                    for dx in 0..SCALE {
-                        let x = gx + col * SCALE + dx;
-                        let y = gy + row as u32 * SCALE + dy;
-                        let at = ((y * W + x) * 4) as usize;
-                        pixels[at..at + 3].fill(255);
-                        pixels[at + 3] = 255;
-                    }
-                }
-            }
-        }
-    }
-
-    upload_texture(W, H, gl::RGBA, &pixels)
-}
-
 impl Gfx {
     /// Builds the programs and the vertex quad. The GL context must be current
     /// and `gl::load_with` called already.
@@ -278,7 +174,6 @@ impl Gfx {
             ov_prog,
             u_rect,
             textures: Vec::new(),
-            ruler: None,
             eyezooms: HashMap::new(),
             pngs: HashMap::new(),
         }
@@ -376,22 +271,13 @@ impl Gfx {
     }
 
     /// A control-file pane's `overlay`: absent/`"none"` draws nothing,
-    /// `"ruler"` the fixed generated ruler, `"eyezoom"` the per-pane
-    /// Toolscreen ruler, anything else a PNG path.
+    /// `"eyezoom"` the per-pane Toolscreen ruler, anything else a PNG path.
     pub fn pane_overlay(&mut self, pane: &Pane) -> u32 {
         match pane.overlay.as_deref().map(str::trim) {
             None | Some("") | Some("none") => 0,
-            Some("ruler") => self.ruler(),
             Some("eyezoom") => self.eyezoom(pane),
             Some(path) => self.png(path),
         }
-    }
-
-    fn ruler(&mut self) -> u32 {
-        if self.ruler.is_none() {
-            self.ruler = Some(generated_overlay());
-        }
-        self.ruler.unwrap_or(0)
     }
 
     fn eyezoom(&mut self, pane: &Pane) -> u32 {
@@ -401,11 +287,17 @@ impl Gfx {
             size[1].max(1) as u32,
             pane.src[2].max(1) as u32,
             pane.overlay_width().max(1) as u32,
+            pane.overlay_box_height().max(1) as u32,
         );
         if let Some(id) = self.eyezooms.get(&key) {
             return *id;
         }
-        let pixels = eyezoom::render(size, pane.src[2], pane.overlay_width());
+        let pixels = eyezoom::render(
+            size,
+            pane.src[2],
+            pane.overlay_width(),
+            pane.overlay_box_height(),
+        );
         let id = upload_texture(key.0, key.1, gl::RGBA, &pixels);
         self.eyezooms.insert(key, id);
         id
