@@ -1618,6 +1618,8 @@ dependencies = [
  "memmap2",
  "png",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "wayland-client",
  "wayland-protocols-wlr",
  "winit",
