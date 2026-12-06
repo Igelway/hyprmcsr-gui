@@ -194,10 +194,11 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      Minecraft is not detected and the profile has launcher configuration.
    - Shows state, world, screen, mode, binds and observer, plus error/notice
      banners. Profile editing stays locked while `session.status == "running"`.
-   - Asks the selected daemon for `version` when the GUI starts and when the
-     profile changes. If the daemon's version/commit differs from the GUI's own
-     build, a dismissible **Daemon build differs** banner asks to restart the
-     GUI. There is no separate polling for this.
+   - Watches its own executable on disk (`binary_watch`) on every two-second
+     tick. When a rebuild or update replaced it, a dismissible **hyprmcsr was
+     updated on disk** banner asks to restart the window; it stays visible
+     across profile switches. The daemon restarts itself, so no daemon version
+     is compared.
 2. **Profile tab**
    - Profile list with select, create (name field), duplicate, set default and
      delete. Delete asks for confirmation.

@@ -103,7 +103,6 @@ impl<'de> Deserialize<'de> for Ignored {
 
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::protocol::Request;
-use hyprmcsr_core::version::VersionInfo;
 
 /// Profiles whose daemon this GUI process started. Used to stop them when the
 /// window closes, while leaving daemons that another client started untouched.
@@ -227,31 +226,6 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The daemon and the GUI are different builds when their versions differ, or
-/// when both know their commit and the commits differ. A missing commit on
-/// either side (a release build without git metadata) falls back to the
-/// version.
-pub fn builds_differ(daemon: &VersionInfo, gui: &VersionInfo) -> bool {
-    if daemon.version != gui.version {
-        return true;
-    }
-    match (&daemon.commit, &gui.commit) {
-        (Some(daemon), Some(gui)) => daemon != gui,
-        _ => false,
-    }
-}
-
-/// Short human label for a build, e.g. `0.3.3 (abcdef1)`.
-pub fn build_label(info: &VersionInfo) -> String {
-    match &info.commit {
-        Some(commit) if !commit.is_empty() => {
-            let short = &commit[..commit.len().min(7)];
-            format!("{} ({short})", info.version)
-        }
-        _ => info.version.clone(),
-    }
-}
-
 /// Small, GUI-local settings file (not part of the profile).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -370,56 +344,10 @@ pub fn open_url(url: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GuiSettings, build_label, builds_differ};
-    use hyprmcsr_core::version::VersionInfo;
-
-    fn info(version: &str, commit: Option<&str>) -> VersionInfo {
-        VersionInfo {
-            version: version.to_string(),
-            commit: commit.map(ToString::to_string),
-            protocol: 1,
-        }
-    }
+    use super::GuiSettings;
 
     #[test]
     fn daemon_stops_with_the_gui_by_default() {
         assert!(GuiSettings::default().stop_daemon_on_exit);
-    }
-
-    #[test]
-    fn equal_builds_do_not_differ() {
-        let daemon = info("0.3.3", Some("abcdef1"));
-        assert!(!builds_differ(&daemon, &daemon.clone()));
-    }
-
-    #[test]
-    fn a_different_version_or_commit_mismatches() {
-        assert!(builds_differ(
-            &info("0.3.3", Some("abcdef1")),
-            &info("0.3.4", Some("abcdef1"))
-        ));
-        assert!(builds_differ(
-            &info("0.3.3", Some("abcdef1")),
-            &info("0.3.3", Some("1234567"))
-        ));
-    }
-
-    #[test]
-    fn a_missing_commit_falls_back_to_the_version() {
-        assert!(!builds_differ(
-            &info("0.3.3", Some("abcdef1")),
-            &info("0.3.3", None)
-        ));
-        assert!(!builds_differ(&info("0.3.3", None), &info("0.3.3", None)));
-        assert!(builds_differ(&info("0.3.3", None), &info("0.3.4", None)));
-    }
-
-    #[test]
-    fn build_label_shortens_the_commit() {
-        assert_eq!(
-            build_label(&info("0.3.3", Some("0123456789abcdef"))),
-            "0.3.3 (0123456)"
-        );
-        assert_eq!(build_label(&info("0.3.3", None)), "0.3.3");
     }
 }

@@ -4,7 +4,7 @@ use iced::widget::{Column, Stack, button, column, container, pick_list, row, spa
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
-use crate::client::{self, CallError};
+use crate::client::CallError;
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
 use crate::ui::{card, status_dot, t_muted, t_warn, tip};
@@ -542,35 +542,29 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
 
     let mut stack = column![header, profile_row].spacing(14);
 
-    if !shared.version_dismissed {
-        if let (Some(daemon), Some(gui)) = (&shared.daemon_version, &shared.gui_version) {
-            if client::builds_differ(daemon, gui) {
-                stack = stack.push(
-                    container(
-                        column![
-                            row![
-                                text("Daemon build differs").size(16),
-                                space::horizontal(),
-                                button(text("×"))
-                                    .on_press(Message::DismissVersion)
-                                    .style(style::secondary_button),
-                            ]
-                            .align_y(Alignment::Center),
-                            text(format!(
-                                "The daemon runs a different hyprmcsr build than this window (daemon {}, GUI {}). Restart the GUI.",
-                                client::build_label(daemon),
-                                client::build_label(gui),
-                            ))
-                            .size(13),
-                        ]
-                        .spacing(6),
+    if shared.gui_outdated && !shared.version_dismissed {
+        stack = stack.push(
+            container(
+                column![
+                    row![
+                        text("hyprmcsr was updated on disk").size(16),
+                        space::horizontal(),
+                        button(text("×"))
+                            .on_press(Message::DismissVersion)
+                            .style(style::secondary_button),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(
+                        "Restart this window to use the new build; the daemon restarts itself when no session is running."
                     )
-                    .padding(12)
-                    .width(Fill)
-                    .style(style::banner_notice),
-                );
-            }
-        }
+                    .size(13),
+                ]
+                .spacing(6),
+            )
+            .padding(12)
+            .width(Fill)
+            .style(style::banner_notice),
+        );
     }
 
     if !shared.update_dismissed {

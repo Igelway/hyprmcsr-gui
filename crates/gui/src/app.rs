@@ -8,8 +8,8 @@ use crate::data::{self, JarsInfo, ProfileEntry, Status};
 use crate::main_screen;
 use crate::notice::{Level, Notices, Origin, Place};
 use crate::settings::{self, SettingsTab};
+use hyprmcsr_core::binary_watch::{self, BinaryWatch};
 use hyprmcsr_core::protocol::Request;
-use hyprmcsr_core::version::VersionInfo;
 
 pub const APP_ID: &str = "hyprmcsr";
 
@@ -31,10 +31,11 @@ pub struct Shared {
     pub update_checking: bool,
     pub update_report: Option<hyprmcsr_core::update::CheckReport>,
     pub update_dismissed: bool,
-    /// The GUI's own build, resolved once at startup.
-    pub gui_version: Option<VersionInfo>,
-    /// The build the selected profile's daemon reports.
-    pub daemon_version: Option<VersionInfo>,
+    /// Watches this GUI's own executable so a rebuild on disk is noticed.
+    /// Created once at startup; `None` when the binary cannot be stamped.
+    pub binary_watch: Option<BinaryWatch>,
+    /// Set once the watched binary was replaced; never reset.
+    pub gui_outdated: bool,
     pub version_dismissed: bool,
 }
 
@@ -187,10 +188,6 @@ pub enum Message {
     ProfilesLoaded(Result<data::Profiles, CallError>),
     StatusLoaded(Result<Status, CallError>),
     JarsLoaded(Result<JarsInfo, CallError>),
-    VersionLoaded {
-        profile: String,
-        result: Result<VersionInfo, CallError>,
-    },
     SetFloatWindow(bool),
     SetStopDaemonOnExit(bool),
     KeyEvent(iced::keyboard::Event),
@@ -248,20 +245,6 @@ pub(crate) fn jars_task(profile: &str) -> Task<Message> {
     )
 }
 
-/// Asks the selected profile's daemon which build it runs. The GUI compares it
-/// with its own build so a replaced binary shows up as a banner.
-pub(crate) fn version_task(profile: &str) -> Task<Message> {
-    let requested = profile.to_string();
-    rpc_task(
-        Some(profile.to_string()),
-        Request::Version {},
-        move |result| Message::VersionLoaded {
-            profile: requested.clone(),
-            result,
-        },
-    )
-}
-
 pub(crate) fn core_tasks(profile: &str) -> Task<Message> {
     status_task(profile)
 }
@@ -282,7 +265,7 @@ impl App {
             shared: Shared {
                 gui,
                 profile,
-                gui_version: Some(hyprmcsr_core::version::information()),
+                binary_watch: binary_watch::watched_path().and_then(BinaryWatch::new),
                 ..Shared::default()
             },
             settings: settings::Settings::new(),
@@ -294,7 +277,6 @@ impl App {
             profiles_task(),
             status_task(&app.shared.profile),
             jars_task(&app.shared.profile),
-            version_task(&app.shared.profile),
         ]);
         (app, task)
     }
@@ -347,20 +329,14 @@ impl App {
     fn switch_profile(&mut self, name: String) -> Task<Message> {
         self.shared.profile = name;
         self.shared.persist_gui();
-        self.shared.daemon_version = None;
-        self.shared.version_dismissed = false;
         self.settings.reset_for_profile();
         if self.settings_id.is_some() {
             Task::batch([
                 core_tasks(&self.shared.profile),
-                version_task(&self.shared.profile),
                 settings::tasks(&self.shared.profile),
             ])
         } else {
-            Task::batch([
-                core_tasks(&self.shared.profile),
-                version_task(&self.shared.profile),
-            ])
+            core_tasks(&self.shared.profile)
         }
     }
 
@@ -422,6 +398,11 @@ impl App {
                     .is_some_and(|deadline| now >= deadline)
                 {
                     self.shared.minecraft_starting = None;
+                }
+                if !self.shared.gui_outdated {
+                    if let Some(watch) = self.shared.binary_watch.as_mut() {
+                        self.shared.gui_outdated = watch.poll(now);
+                    }
                 }
                 if self.shared.busy {
                     return Task::none();
@@ -492,14 +473,6 @@ impl App {
                     Some(err.details()),
                 ),
             },
-            Message::VersionLoaded { profile, result } => {
-                // A late answer for the previous profile must not replace the
-                // build of the current one.
-                if profile == self.shared.profile {
-                    self.shared.daemon_version = result.ok();
-                }
-                Task::none()
-            }
             Message::SetFloatWindow(value) => {
                 self.shared.gui.float_window = value;
                 self.shared.gui.save();
