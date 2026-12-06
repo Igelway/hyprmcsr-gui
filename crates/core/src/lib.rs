@@ -20,6 +20,7 @@ pub mod paths;
 pub mod prism;
 pub mod profiles;
 pub mod programs;
+pub mod projector;
 pub mod protocol;
 pub mod repositories;
 pub mod session;

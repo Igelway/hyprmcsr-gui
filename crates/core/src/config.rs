@@ -27,6 +27,10 @@ pub struct Profile {
     pub state_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitors: Option<Monitors>,
+    /// The projector window and its layouts, selected per mode with
+    /// `modeSwitch.modes.<mode>.projector`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projector: Option<ProjectorConfig>,
     /// Structured automatic world cleanup. When absent, a managed legacy
     /// `$HYPRMCSR delete-old-worlds "<regex>" <keep>` onDestroy command is used
     /// as a read-only fallback.
@@ -86,6 +90,45 @@ impl Profile {
             .and_then(|o| o.enabled)
             .or_else(|| self.minecraft.observe_log.as_ref().and_then(|o| o.enabled))
             .unwrap_or(true)
+    }
+
+    /// The projector layout a mode selects, falling back to
+    /// `modeSwitch.default.projector` (like `viewer`).
+    pub fn projector_layout(&self, mode: &str) -> Option<&[ProjectorPane]> {
+        let name = self
+            .mode_switch
+            .modes
+            .get(mode)
+            .and_then(|config| config.projector.as_deref())
+            .or(self.mode_switch.default.projector.as_deref())?;
+        self.projector
+            .as_ref()?
+            .layouts
+            .get(name)
+            .map(Vec::as_slice)
+    }
+
+    /// Whether any mode (or the default) names a layout. A `projector` block
+    /// alone starts no window.
+    pub fn wants_projector(&self) -> bool {
+        self.projector.is_some()
+            && (self.mode_switch.default.projector.is_some()
+                || self
+                    .mode_switch
+                    .modes
+                    .values()
+                    .any(|config| config.projector.is_some()))
+    }
+
+    /// Whether a mode moves the game to the headless output, with or without a
+    /// viewer window.
+    pub fn virtual_output(&self, mode: &str) -> bool {
+        self.mode_switch
+            .modes
+            .get(mode)
+            .and_then(|config| config.virtual_output)
+            .or(self.mode_switch.default.virtual_output)
+            .unwrap_or(false)
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -523,6 +566,14 @@ pub struct ModeConfig {
     /// Optional live viewer shown while this mode is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer: Option<ViewerConfig>,
+    /// Optional projector layout (`projector.layouts.<name>`) shown while this
+    /// mode is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projector: Option<String>,
+    /// Move the game window to the headless output for this mode without
+    /// starting a viewer window (the projector can show it instead).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_output: Option<bool>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -604,6 +655,100 @@ pub struct ViewerConfig {
     /// Frame rate cap, default 288.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<u32>,
+}
+
+/// The projector: one fullscreen viewer window at the bottom of the stack that
+/// draws panes of the game window (magnified or 1:1). Started once per session;
+/// a mode switch only selects a layout, it never re-maps the window.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectorConfig {
+    /// Output to show the projector on: name, index, `primary` (the game's
+    /// physical monitor, the Monitors tab's primary output when connected) or
+    /// `secondary`. Default `primary`. Never a headless output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<String>,
+    /// Frame rate cap, default: uncapped, damage-driven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
+    /// Layouts a mode can select with `modeSwitch.modes.<mode>.projector`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layouts: BTreeMap<String, Vec<ProjectorPane>>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl ProjectorConfig {
+    /// The effective monitor selector; `primary` when unset.
+    pub fn monitor(&self) -> &str {
+        self.monitor.as_deref().map(str::trim).unwrap_or("primary")
+    }
+}
+
+/// One pane of a projector layout.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectorPane {
+    /// Only used in warnings and the control file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `[x, y, w, h]` in game window pixels, or `"band"`: the part of the
+    /// window a monitor of the projector's height would show, vertically
+    /// centred.
+    pub src: ProjectorSrc,
+    /// `[x, y]` in projector window pixels, or `"center"`.
+    pub dst: ProjectorDst,
+    /// Positive integers; the pane is drawn `src * scale` pixels big.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[u32; 2]>,
+    /// Include the compositor's pointer in this pane's capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<bool>,
+    /// Unset/`none`, `ruler` (the generated measuring ruler) or a PNG path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<String>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl ProjectorPane {
+    pub fn scale(&self) -> [u32; 2] {
+        self.scale.unwrap_or([1, 1])
+    }
+
+    pub fn cursor(&self) -> bool {
+        self.cursor.unwrap_or(false)
+    }
+}
+
+/// A pane source: game window pixels or the `"band"` keyword.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum ProjectorSrc {
+    /// Only `"band"` is accepted; validated by [`validate_profile`].
+    Band(String),
+    Rect([i32; 4]),
+}
+
+impl ProjectorSrc {
+    pub fn is_band(&self) -> bool {
+        matches!(self, ProjectorSrc::Band(value) if value.trim() == "band")
+    }
+}
+
+/// A pane destination: projector window pixels or the `"center"` keyword.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum ProjectorDst {
+    /// Only `"center"` is accepted; validated by [`validate_profile`].
+    Center(String),
+    Point([i32; 2]),
+}
+
+impl ProjectorDst {
+    pub fn is_center(&self) -> bool {
+        matches!(self, ProjectorDst::Center(value) if value.trim() == "center")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1210,7 +1355,140 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
         validate_command(cmd)?;
     }
 
+    validate_projector(profile)?;
+
     Ok(warnings)
+}
+
+fn is_headless_output(name: &str) -> bool {
+    name.trim().to_ascii_uppercase().starts_with("HEADLESS-")
+}
+
+/// The pixel size of a mode size, if it has one (`fullscreen` has none).
+fn pixel_size(size: Option<&str>) -> Option<(i64, i64)> {
+    let (w, h) = size?.trim().split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+fn validate_projector(profile: &Profile) -> Result<()> {
+    if let Some(projector) = &profile.projector {
+        let monitor = projector.monitor();
+        if monitor.is_empty() {
+            return Err(Error::Config(
+                "projector.monitor must not be empty".to_string(),
+            ));
+        }
+        if is_headless_output(monitor) {
+            return Err(Error::Config(format!(
+                "projector.monitor must not be a headless output (got {monitor:?}); nobody looks at it"
+            )));
+        }
+        if projector.fps == Some(0) {
+            return Err(Error::Config("projector.fps must be positive".to_string()));
+        }
+        for (name, layout) in &projector.layouts {
+            if name.trim().is_empty() {
+                return Err(Error::Config(
+                    "empty layout name in projector.layouts".to_string(),
+                ));
+            }
+            for (index, pane) in layout.iter().enumerate() {
+                let path = format!("projector.layouts.{name}[{index}]");
+                if let ProjectorSrc::Band(value) = &pane.src {
+                    if !pane.src.is_band() {
+                        return Err(Error::Config(format!(
+                            "{path}.src must be [x, y, w, h] or \"band\", got {value:?}"
+                        )));
+                    }
+                }
+                if let ProjectorDst::Center(value) = &pane.dst {
+                    if !pane.dst.is_center() {
+                        return Err(Error::Config(format!(
+                            "{path}.dst must be [x, y] or \"center\", got {value:?}"
+                        )));
+                    }
+                }
+                if let ProjectorSrc::Rect([_, _, w, h]) = &pane.src {
+                    if *w <= 0 || *h <= 0 {
+                        return Err(Error::Config(format!("{path}.src needs a positive size")));
+                    }
+                }
+                if let Some([x, y]) = pane.scale {
+                    if x == 0 || y == 0 {
+                        return Err(Error::Config(format!(
+                            "{path}.scale must be two integers >= 1"
+                        )));
+                    }
+                }
+                if pane
+                    .overlay
+                    .as_deref()
+                    .is_some_and(|overlay| overlay.trim().is_empty())
+                {
+                    return Err(Error::Config(format!("{path}.overlay must not be empty")));
+                }
+            }
+        }
+    }
+
+    for (mode, config) in &profile.mode_switch.modes {
+        validate_projector_mode(profile, &format!("modeSwitch.modes.{mode}"), config)?;
+    }
+    validate_projector_mode(profile, "modeSwitch.default", &profile.mode_switch.default)?;
+    Ok(())
+}
+
+fn validate_projector_mode(profile: &Profile, path: &str, config: &ModeConfig) -> Result<()> {
+    // The effective size: the mode's own, otherwise `modeSwitch.default.size`.
+    let size = config
+        .size
+        .clone()
+        .or_else(|| profile.mode_switch.default.size.clone());
+    if config.virtual_output == Some(true) {
+        match size.as_deref().map(str::trim) {
+            Some("fullscreen") => {
+                return Err(Error::Config(format!(
+                    "{path}.virtualOutput needs a real pixel size, not \"fullscreen\""
+                )));
+            }
+            None | Some("") => {
+                return Err(Error::Config(format!("{path}.virtualOutput needs a size")));
+            }
+            Some(_) => {}
+        }
+    }
+    let Some(name) = config.projector.as_deref() else {
+        return Ok(());
+    };
+    let name = name.trim();
+    let Some(layout) = profile
+        .projector
+        .as_ref()
+        .and_then(|projector| projector.layouts.get(name))
+    else {
+        return Err(Error::Config(format!(
+            "{path}.projector names the unknown layout {name:?}"
+        )));
+    };
+    // A layout may be shared by modes of different sizes; `src` has to fit the
+    // window of each mode that selects it.
+    if let Some((w, h)) = pixel_size(size.as_deref()) {
+        for (index, pane) in layout.iter().enumerate() {
+            if let ProjectorSrc::Rect([x, y, pane_w, pane_h]) = &pane.src {
+                if *x < 0
+                    || *y < 0
+                    || *x as i64 + *pane_w as i64 > w
+                    || *y as i64 + *pane_h as i64 > h
+                {
+                    return Err(Error::Config(format!(
+                        "projector.layouts.{name}[{index}].src ({x}, {y}, {pane_w}, {pane_h}) \
+                         lies outside the {w}x{h} window of {path}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_mcsr_launcher(launcher: Option<&McsrLauncher>) -> Result<()> {
@@ -1857,5 +2135,172 @@ mod tests {
 
     fn _assert_serde() {
         let _: BTreeMap<String, Value> = BTreeMap::new();
+    }
+
+    fn projector_profile() -> Profile {
+        serde_json::from_str(
+            r#"{
+              "projector": {
+                "layouts": {
+                  "boat-eye": [
+                    {"name": "game", "src": "band", "dst": "center", "cursor": true},
+                    {"name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "ruler"}
+                  ]
+                }
+              },
+              "modeSwitch": {
+                "modes": {
+                  "boat-eye": {"size": "384x16384", "virtualOutput": true, "projector": "boat-eye"}
+                }
+              }
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn projector_round_trips_and_keeps_unknown_fields() {
+        let mut profile = projector_profile();
+        profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .extra
+            .insert("future".into(), serde_json::json!(1));
+        let text = serde_json::to_string(&profile).unwrap();
+        let back: Profile = serde_json::from_str(&text).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), text);
+        assert!(text.contains(r#""virtualOutput":true"#), "{text}");
+        assert!(text.contains(r#""cursor":true"#), "{text}");
+        assert_eq!(
+            back.projector_layout("boat-eye").map(|layout| layout.len()),
+            Some(2)
+        );
+        assert!(back.wants_projector());
+        assert!(back.virtual_output("boat-eye"));
+        assert!(!back.virtual_output("normal"));
+    }
+
+    #[test]
+    fn the_projector_monitor_defaults_to_primary() {
+        let mut profile = projector_profile();
+        assert_eq!(profile.projector.as_ref().unwrap().monitor(), "primary");
+        profile.projector.as_mut().unwrap().monitor = Some("DP-2".into());
+        assert_eq!(profile.projector.unwrap().monitor(), "DP-2");
+    }
+
+    #[test]
+    fn a_mode_must_name_an_existing_layout() {
+        let profile = projector_profile();
+        validate_profile(&profile).unwrap();
+
+        let mut broken = profile.clone();
+        broken
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .projector = Some("missing".into());
+        let err = validate_profile(&broken).unwrap_err().to_string();
+        assert!(err.contains("modeSwitch.modes.boat-eye.projector"), "{err}");
+        assert!(err.contains("missing"), "{err}");
+    }
+
+    #[test]
+    fn virtual_output_needs_a_pixel_size() {
+        let mut profile = projector_profile();
+        profile.mode_switch.modes.get_mut("boat-eye").unwrap().size = Some("fullscreen".into());
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("virtualOutput"), "{err}");
+        assert!(err.contains("fullscreen"), "{err}");
+    }
+
+    #[test]
+    fn a_headless_projector_monitor_is_an_error() {
+        let mut profile = projector_profile();
+        profile.projector.as_mut().unwrap().monitor = Some("HEADLESS-1".into());
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("projector.monitor"), "{err}");
+        assert!(err.contains("headless"), "{err}");
+    }
+
+    #[test]
+    fn pane_sources_must_fit_the_mode_window() {
+        let mut profile = projector_profile();
+        profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap()[1]
+            .src = ProjectorSrc::Rect([162, 16200, 60, 540]);
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("projector.layouts.boat-eye[1].src"), "{err}");
+        assert!(err.contains("modeSwitch.modes.boat-eye"), "{err}");
+    }
+
+    #[test]
+    fn pane_keywords_and_scales_are_validated() {
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[0].src = ProjectorSrc::Band("bands".into());
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("src must be"), "{err}");
+
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[1].dst = ProjectorDst::Center("middle".into());
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("dst must be"), "{err}");
+
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[1].scale = Some([0, 2]);
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("scale must be"), "{err}");
+    }
+
+    #[test]
+    fn the_default_projector_layout_is_the_fallback() {
+        let mut profile = projector_profile();
+        profile.mode_switch.default.projector = Some("boat-eye".into());
+        assert_eq!(
+            profile
+                .projector_layout("normal")
+                .map(|layout| layout.len()),
+            Some(2)
+        );
+        // The mode's own layout wins.
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .projector = None;
+        assert_eq!(
+            profile
+                .projector_layout("boat-eye")
+                .map(|layout| layout.len()),
+            Some(2)
+        );
     }
 }
