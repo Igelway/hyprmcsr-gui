@@ -121,9 +121,24 @@ sources = [ { type = 'Mirror', id = 'E Counter' },
   derived from the screen and `windowWidth` (`vulkan_renderer.cpp:5250-5274`;
   `render.cpp:6438-6474`). `cloneWidth` sets the per-texel column width and the
   label count (`vulkan_renderer.cpp:5372-5376`), `overlayWidth` caps labelled
-  columns per side (`:5375-5376`). **Open:** `stretchWidth = 810`
-  (`default.toml:97`) is declared but I found no reader in the inspected render
-  paths; panel width is computed from screen/window, not from `stretchWidth`.
+  columns per side (`:5375-5376`). `stretchWidth = 810` (`default.toml:97`) is
+  declared but unused in the inspected render paths; the panel comes from the
+  screen and the window, not from it. With `useCustomSizePosition = false`
+  (`vulkan_renderer.cpp:5250-5274`) on a 1920x1080 monitor and the 384x16384
+  window:
+
+  ```
+  viewportX = (screenW - windowW) / 2 = (1920 - 384) / 2 = 768
+  marginX   = viewportX / 10          = 76   (integer division)
+  marginY   = screenH / 8             = 135
+  panel     = (marginX, marginY)  (viewportX - 2*marginX) x (screenH - 2*marginY)
+            = (76, 135) 616x810
+  source    = cloneWidth x cloneHeight = 30x1300, centred = (177, 7542, 30, 1300)
+  ```
+
+  So the strip is magnified **20.53x horizontally and 0.62x vertically**
+  (non-integer, squashed vertically), nearest-neighbour. hyprmcsr reproduces
+  this with `dst: "eyezoom"` / `src: {"center": [30, 1300]}` (CONFIG.md).
 
 ### 2.3 Capture regions: E-counter, pie, legend
 
@@ -254,13 +269,29 @@ corners become visible.
   (`dynamicThickness`, `mirror_thread.cpp:1645-1777`); `type = Static` draws a
   fixed shape — `staticShape = Rectangle|Circle` (rounded box / ellipse) with
   `staticWidth/Height/Radius/Thickness/Offset` (`mirror.frag:302-337`).
-- **Ruler** (EyeZoom grid, `vulkan_renderer.cpp:5371-5456`): the magnified strip
-  is split into one column per source texel (`pixelWidth = outputW/cloneWidth`);
+- **Ruler** (EyeZoom grid, `vulkan_renderer.cpp:5371-5465`): the magnified strip
+  is split into one column per source texel (`pixelWidth = panelW / cloneW`);
   columns `−overlayWidth..+overlayWidth` (excluding 0) get alternating
   `gridColor1/2` boxes and absolute-distance labels, centred on a vertical
-  centre line (`:5457-5459`). `fontSizeMode` is `Auto` (one shared fitted size),
-  `PerSquareAuto` (fit per column), or fixed; `linkRectToFont` makes the box
-  height `fontSize×1.2` (`:5380-5443`). This is the boat-eye alignment ruler.
+  centre line (`:5457-5459`). Precisely, with `labelsPerSide = cloneW / 2` and
+  `visible = min(overlayWidth, labelsPerSide)`, for `offset` in
+  `−visible..=visible` (`offset != 0`):
+
+  ```
+  boxIndex = offset + labelsPerSide − (offset > 0 ? 1 : 0)
+  box.x    = panelX + boxIndex * pixelWidth,  width = pixelWidth
+  boxHeight = fontSize * 1.2        (fontSize 42 → 50 px), vertically centred
+  ```
+
+  even `boxIndex` is pink `(255,182,193)`, odd is light blue `(173,216,230)`,
+  opaque; the label is `abs(offset)` in black, fitted to
+  `0.82 * min(pixelWidth, boxHeight)`. The centre line is white, 2 px, full
+  panel height, at `panelX + panelW / 2`. For the 30→616 px strip that is 24
+  boxes (`boxIndex` 3..26), labels `12..1 | 1..12`, centre line at x 308.
+  `fontSizeMode` is `Auto` (one shared fitted size), `PerSquareAuto` (fit per
+  column), or fixed; `linkRectToFont` makes the box height `fontSize×1.2`
+  (`:5380-5443`). This is the boat-eye alignment ruler; hyprmcsr's
+  `overlay: "eyezoom"` implements it on the CPU with a 5x7 bitmap font.
 
 ### 2.7 Why `pieLeft`/`pieRight` are hard-coded — and non-Ninjabrain pies
 

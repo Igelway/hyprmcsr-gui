@@ -343,7 +343,9 @@ re-mapped, never steals focus and never warps the cursor.
   "layouts": {
     "boat-eye": [
       { "name": "game", "src": "band", "dst": "center", "cursor": true },
-      { "name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "ruler" }
+      { "name": "eye", "src": { "center": [30, 1300] }, "dst": "eyezoom", "overlay": "eyezoom" },
+      { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1161, 371], "scale": [1, 2] },
+      { "name": "e", "src": [14, 38, 23, 7], "dst": [1230, 720], "scale": [8, 8] }
     ]
   }
 }
@@ -365,11 +367,13 @@ A pane is:
 
 | Field | Meaning |
 |---|---|
-| `src` | `[x, y, w, h]` in **game window pixels** (top-left of the window = `0,0`), or `"band"` |
-| `dst` | `[x, y]` in projector window pixels, or `"center"` (centred in the window) |
-| `scale` | two integers >= 1; the pane is drawn `src size * scale` pixels big (default `[1, 1]`) |
+| `src` | `[x, y, w, h]` in **game window pixels** (top-left of the window = `0,0`), `"band"`, or `{"center": [w, h]}` (a `w x h` rect centred in the window) |
+| `dst` | `[x, y]` in projector window pixels, `"center"` (centred in the window) or `"eyezoom"` (the Toolscreen EyeZoom panel; position **and** size are derived, so no `scale` or `size`) |
+| `scale` | two integers >= 1; the pane is drawn `src size * scale` pixels big (default `[1, 1]`); exclusive with `size` |
+| `size` | `[w, h]` target size in projector pixels, for non-integer magnification; exclusive with `scale` |
 | `cursor` | include the compositor's pointer in this pane's capture (default `false`) |
-| `overlay` | unset/`"none"`, `"ruler"` (the generated measuring ruler, stretched over the pane) or a PNG path |
+| `overlay` | unset/`"none"`, `"ruler"` (the fixed generated ruler, stretched over the pane), `"eyezoom"` (the per-pane Toolscreen ruler) or a PNG path |
+| `overlayWidth` | labelled EyeZoom columns per side, default `12` |
 
 `"band"` is `min(window, projector, capture)` in both axes, vertically centred
 on the window: the part of the window a monitor of the projector's height would
@@ -377,6 +381,35 @@ show. For the Boat Eye window (384x16384) on a 1080-row monitor that is
 `[0, 7652, 384, 1080]`; the E counter at the top and the profiler pie at the
 bottom are reachable with explicit `src` rectangles (they need
 `virtualOutput` (above), because a monitor capture cannot see them).
+
+`{"center": [w, h]}` is Toolscreen's clone strip: on the 384x16384 window
+`{"center": [30, 1300]}` is `[177, 7542, 30, 1300]`, the strip around the
+crosshair where the eye is measured. The source may be rects, a centre rect or
+`"band"`, and the destination rects, `"center"` or `"eyezoom"`.
+
+`dst: "eyezoom"` reproduces Toolscreen's EyeZoom panel without hard-coded
+numbers. With `viewportX = (projectorW - windowW) / 2`, the panel is
+`x = viewportX / 10`, `y = projectorH / 8`, `w = viewportX - 2 * marginX`,
+`h = projectorH - 2 * marginY` (all integer divisions). On a 1920x1080
+projector with the 384x16384 window that is `(76, 135, 616, 810)`; the 30 px
+strip is therefore stretched to 616 px horizontally (20.5x) but squashed to
+810 px vertically (0.62x), nearest-neighbour, exactly like Toolscreen.
+`overlay: "eyezoom"` draws the matching ruler: one box per magnified source
+column, alternating pink/light blue, labels 1..12 per side and a white centre
+line. It is generated for the pane's target size, so it stays crisp for
+non-integer sizes too; the box edges come from the same nearest-neighbour
+mapping as the image.
+
+The E-counter (`23x7` at `(14, 38)`) and profiler-pie (`319x169` at
+`(54, 15984)`) rects assume the effective **GUI scale 1** on the 384 px wide
+framebuffer (1.16.1 clamps the F3 overlay to 1 there) and the vanilla 1.16.1 F3
+layout (the E line is the fifth line, `2 + 4 * 9 = 38`). They move with the GUI
+scale or a modded F3; adjust the rects in the profile. They are **not**
+colour-keyed: the panes show the raw pixels, including whatever is behind the
+text and around the pie (display-only, no OCR or pixel classification). Check
+the rects against a screenshot of the headless output before trusting them:
+`grim -o HEADLESS-<n> /tmp/headless.png` while Boat Eye is active and F3 plus
+the profiler pie (Shift+F3 in 1.16.1) are on.
 
 The core writes `$STATE_DIR/projector.json` on every mode switch; the projector
 polls it (~16 ms) and starts or stops its capture threads accordingly:
@@ -388,23 +421,27 @@ polls it (~16 ms) and starts or stops its capture threads accordingly:
   "captureSize": [384, 16384],
   "panes": [
     { "name": "game", "src": [0, 7652, 384, 1080], "dst": [768, 0], "scale": [1, 1], "cursor": true },
-    { "name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "ruler" }
+    { "name": "eye", "src": [177, 7542, 30, 1300], "dst": [76, 135], "size": [616, 810], "overlay": "eyezoom" }
   ]
 }
 ```
 
 `src` is then in capture-output pixels (game pixels plus the window's offset on
-a monitor, unchanged on a virtual output). `visible: false`, an empty `panes`
-list or no `capture` means black and nothing is captured. Panes inside another
-pane's `src` share one capture region; panes later in the list are drawn on top.
-An unreadable control file keeps the last valid state and prints one line to
-`$STATE_DIR/projector.log`. Panes that a mode switch cannot show are logged:
-parts outside the capture output are clipped, panes wholly outside it are
-skipped, and a pane that extends past the projector window is clipped.
+a monitor, unchanged on a virtual output). Each pane carries `scale` or `size`,
+never both. `visible: false`, an empty `panes` list or no `capture` means black
+and nothing is captured. Panes inside another pane's `src` share one capture
+region; panes later in the list are drawn on top. An unreadable control file
+keeps the last valid state and prints one line to `$STATE_DIR/projector.log`.
+Panes that a mode switch cannot show are logged: parts outside the capture
+output are clipped, panes wholly outside it are skipped, and a pane that
+extends past the projector window is clipped.
 
 With `monitor: "primary"` the Boat Eye layout above shows the game band 1:1 in
-the middle of a 1920x1080 projector (x 768..1152) and the 60x540 window centre
-magnified 12x2 with the ruler at x 48..768.
+the middle of a 1920x1080 projector (x 768..1152), the 30x1300 eye strip as the
+616x810 EyeZoom panel with its ruler at `(76, 135)`, the profiler pie at
+`(1161, 371)` stretched to `319x338`, and the E counter at `(1230, 720)`
+magnified 8x8. The panel positions are aesthetic defaults taken from Toolscreen;
+move them to taste.
 
 Recording: with a virtual output the game is not on a physical monitor during
 that mode, so an OBS **monitor capture records the projector** (a copy, about
