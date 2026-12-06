@@ -33,10 +33,35 @@ For obs-vkcapture, follow the installation instructions in the
 
 ## Minecraft capture
 
-### Monitor recording (recommended)
+### Monitor recording
 
 Use monitor capture with PipeWire on the monitor where Minecraft runs. This
 captures the cursor without extra wrapping and needs no obs-vkcapture setup.
+This is the recommendation for profiles that keep the game on a physical
+monitor.
+
+With a virtual output (`viewer.source: "virtual"`, or a mode with
+`virtualOutput: true`) the game window moves to a headless output during that
+mode, so the game is on no monitor at all. A monitor capture then records the
+projector (a copy, about one frame late) or a black area — not the run itself.
+Record the game directly instead:
+
+- **obs-vkcapture** (`obs-gamecapture` as the wrapper's inner command, see
+  below). It hooks the game's swapchain, so the output does not matter and the
+  whole window (384x16384 on the virtual output) is captured. Known caveat:
+  under XWayland the mouse cursor is missing from the recording.
+- **OBS window capture** (PipeWire, xdg-desktop-portal-hyprland) with the
+  Minecraft window as the source. It follows the window across outputs, so it
+  should keep working when the game moves to the headless output. **Not
+  verified yet:** whether it records a window on a headless output at all,
+  whether it gives the full 384x16384 window instead of stopping at a monitor
+  height, and whether the cursor is included. Treat it as experimental.
+
+Neither method is required by the rules; they require a continuous, readable
+video of the run (§A.2). `hyprmcsr config validate` warns when a profile uses a
+virtual output and the managed launcher wrapper does not contain
+`obs-gamecapture` (and says so when hyprmcsr does not manage the wrapper and
+cannot check it).
 
 ### With obs-vkcapture
 

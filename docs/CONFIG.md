@@ -40,6 +40,7 @@ single source of truth scoped to the profile whose state files it owns.
 | `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
 | `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
 | `viewer.pid`, `viewer.log`, `viewer.args`, `viewer.visible` | running `hyprmcsr-viewer`, its arguments and whether it shows the image | session |
+| `projector.pid`, `projector.log`, `projector.args`, `projector.json` | running projector window, its arguments and the panes it draws (`projector.json` is the control file) | session |
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
 
@@ -312,6 +313,11 @@ cursor, which must not happen in the middle of a run. The process is stopped
 when the session is destroyed. Nothing is tied to a mode name: Boat Eye is just
 a mode with `zoom: [32, 2]`.
 
+A mode can also use the virtual output *without* a viewer window:
+`modeSwitch.modes.<mode>.virtualOutput: true` moves the game to the headless
+output exactly like `viewer.source: "virtual"`, but starts no viewer. That is
+what a projector-only Boat Eye setup uses (see below).
+
 Because the viewer keeps its monitor occupied for the whole session, `monitor`
 should point at a display you only use for the viewer — or `size`/`position`
 should keep the window small enough to leave room. Preloading only happens when
@@ -386,7 +392,8 @@ output instead of a monitor. The capture then contains the whole window, and
   the last physical monitor when it is left. The output is removed when the
   session ends and stale ones are cleaned up when the daemon starts.
 - `capture` is ignored (the virtual output is the source); `virtualRefresh`
-  overrides the refresh rate, which otherwise comes from the viewer's monitor.
+  overrides the refresh rate, which otherwise comes from the viewer's monitor
+  (a mode with `virtualOutput` and no viewer uses the game's physical monitor).
 - A top bar on the new output (waybar) is drawn above the game window's top
   edge, where the E counter sits. Configure bars with `layer: bottom` or exclude
   the headless output.
@@ -395,6 +402,92 @@ The generated ruler assumes the Boat Eye crop: its band is 3/10 of the window
 width and its 18 blocks are labelled `9..1 | 1..9`, which is exactly 18 of the
 60 captured pixels. With a different `crop`/`zoom` the block labels no longer
 match pixels; use a PNG overlay for such setups.
+
+### Projector (`projector`)
+
+A projector is one fullscreen `hyprmcsr-viewer` window on the bottom of the
+window stack that draws **panes** of the game window: each pane copies a
+rectangle of the game window, 1:1 or magnified, to a place in the projector
+window. It is started once per session, when the game window appears; entering
+or leaving a mode only rewrites a control file, so the window is never
+re-mapped, never steals focus and never warps the cursor.
+
+```jsonc
+"projector": {
+  "monitor": "primary",              // name, index, "primary" (default) or "secondary"; never a headless output
+  "fps": 144,                        // optional frame cap, default uncapped (damage-driven)
+  "layouts": {
+    "boat-eye": [
+      { "name": "game", "src": "band", "dst": "center", "cursor": true },
+      { "name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "ruler" }
+    ]
+  }
+}
+```
+
+A mode selects a layout with `modeSwitch.modes.<mode>.projector: "<layout>"`;
+`modeSwitch.default.projector` is the fallback, like `viewer`. A mode without a
+layout shows black. The projector is only started when at least one mode (or the
+default) names a layout — a `projector` block alone starts nothing — and it is
+never started, stopped or moved by a mode switch.
+
+`monitor: "primary"` resolves to the Monitors tab's primary output when it is
+connected, otherwise the game window's physical monitor (for a virtual mode the
+monitor the game came from), otherwise the first enabled output. `secondary`
+works like `viewer.monitor`. Headless outputs are never used.
+
+A pane is:
+
+| Field | Meaning |
+|---|---|
+| `src` | `[x, y, w, h]` in **game window pixels** (top-left of the window = `0,0`), or `"band"` |
+| `dst` | `[x, y]` in projector window pixels, or `"center"` (centred in the window) |
+| `scale` | two integers >= 1; the pane is drawn `src size * scale` pixels big (default `[1, 1]`) |
+| `cursor` | include the compositor's pointer in this pane's capture (default `false`) |
+| `overlay` | unset/`"none"`, `"ruler"` (the generated measuring ruler, stretched over the pane) or a PNG path |
+
+`"band"` is `min(window, projector, capture)` in both axes, vertically centred
+on the window: the part of the window a monitor of the projector's height would
+show. For the Boat Eye window (384x16384) on a 1080-row monitor that is
+`[0, 7652, 384, 1080]`; the E counter at the top and the profiler pie at the
+bottom are reachable with explicit `src` rectangles (they need
+`viewer.source: "virtual"` or `virtualOutput`, because a monitor capture cannot
+see them).
+
+The core writes `$STATE_DIR/projector.json` on every mode switch; the viewer
+polls it (~16 ms) and starts or stops its capture threads accordingly:
+
+```json
+{
+  "visible": true,
+  "capture": "HEADLESS-1",
+  "captureSize": [384, 16384],
+  "panes": [
+    { "name": "game", "src": [0, 7652, 384, 1080], "dst": [768, 0], "scale": [1, 1], "cursor": true },
+    { "name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "ruler" }
+  ]
+}
+```
+
+`src` is then in capture-output pixels (game pixels plus the window's offset on
+a monitor, unchanged on a virtual output). `visible: false`, an empty `panes`
+list or no `capture` means black and nothing is captured. Panes inside another
+pane's `src` share one capture region; panes later in the list are drawn on top.
+An unreadable control file keeps the last valid state and prints one line to
+`$STATE_DIR/projector.log`. Panes that a mode switch cannot show are logged:
+parts outside the capture output are clipped, panes wholly outside it are
+skipped, and a pane that extends past the projector window is clipped.
+
+With `monitor: "primary"` the Boat Eye layout above shows the game band 1:1 in
+the middle of a 1920x1080 projector (x 768..1152) and the 60x540 window centre
+magnified 12x2 with the ruler at x 48..768.
+
+Recording: with a virtual output the game is not on a physical monitor during
+that mode, so an OBS **monitor capture records the projector** (a copy, about
+one frame late) instead of the game. Record the game itself with
+obs-vkcapture or an OBS window capture; `hyprmcsr config validate` warns when
+a virtual output is used without `obs-gamecapture` in the wrapper (see
+[OBS setup](./manual/013-obs-setup.md)).
 
 ### Deprecated-field semantics
 

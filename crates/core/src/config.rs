@@ -1354,7 +1354,47 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
 
     validate_projector(profile)?;
 
+    if let Some(warning) = virtual_output_warning(profile) {
+        warnings.push(warning);
+    }
+
     Ok(warnings)
+}
+
+/// With a virtual output the game is not on a physical monitor during that mode,
+/// so an OBS monitor capture records the projector instead of the game. hyprmcsr
+/// cannot see what OBS records; it only warns (Rules v8 §A.2 needs the run
+/// itself).
+fn virtual_output_warning(profile: &Profile) -> Option<String> {
+    let virtual_output = profile.mode_switch.default.virtual_output == Some(true)
+        || profile
+            .mode_switch
+            .default
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| viewer.source.is_virtual())
+        || profile.mode_switch.modes.values().any(|config| {
+            config.virtual_output == Some(true)
+                || config
+                    .viewer
+                    .as_ref()
+                    .is_some_and(|viewer| viewer.source.is_virtual())
+        });
+    if !virtual_output {
+        return None;
+    }
+    const HINT: &str = "virtual output: record with obs-vkcapture (obs-gamecapture) or an OBS window \
+                        capture; a monitor capture does not contain the game while it is on the \
+                        virtual output";
+    match crate::prism::managed_wrapper_inner(profile) {
+        Some(Some(command)) if command.contains("obs-gamecapture") => None,
+        Some(_) => Some(format!(
+            "the launcher wrapper does not start obs-gamecapture; {HINT}"
+        )),
+        None => Some(format!(
+            "hyprmcsr does not manage the launcher wrapper and cannot check it; {HINT}"
+        )),
+    }
 }
 
 fn is_headless_output(name: &str) -> bool {
@@ -2275,6 +2315,125 @@ mod tests {
         layout[1].scale = Some([0, 2]);
         let err = validate_profile(&profile).unwrap_err().to_string();
         assert!(err.contains("scale must be"), "{err}");
+    }
+
+    #[test]
+    fn virtual_output_warns_about_the_recording_path() {
+        fn virtual_mode(virtual_output: bool) -> Profile {
+            let mut profile = Profile::default();
+            profile.mode_switch.modes.insert(
+                "boat".into(),
+                ModeConfig {
+                    size: Some("384x16384".into()),
+                    virtual_output: virtual_output.then_some(true),
+                    viewer: (!virtual_output).then(|| ViewerConfig {
+                        source: ViewerSource::Virtual,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            profile
+        }
+
+        // Neither virtual flag nor `viewer.source` set: no warning.
+        let profile = Profile::default();
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|warning| warning.contains("obs-gamecapture"))
+        );
+
+        // No managed wrapper: hyprmcsr cannot know what the launcher starts.
+        for profile in [virtual_mode(true), virtual_mode(false)] {
+            let warnings = validate_profile(&profile).unwrap();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains("cannot check") && w.contains("obs-gamecapture")),
+                "{warnings:?}"
+            );
+        }
+
+        // Managed wrapper without vkcapture: say so.
+        let mut profile = virtual_mode(true);
+        profile.minecraft.prism_launcher = Some(PrismLauncher {
+            auto_replace_wrapper_command: Some(AutoReplaceWrapper {
+                enabled: Some(true),
+                inner_command: Some("gamemoderun".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let warnings = validate_profile(&profile).unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("does not start obs-gamecapture")),
+            "{warnings:?}"
+        );
+
+        // The new wrapper field with obs-gamecapture is silent.
+        profile
+            .minecraft
+            .prism_launcher
+            .as_mut()
+            .unwrap()
+            .auto_replace_wrapper_command
+            .as_mut()
+            .unwrap()
+            .inner_command = Some("obs-gamecapture".into());
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("obs-gamecapture"))
+        );
+
+        // ... and so is the deprecated one.
+        let mut profile = virtual_mode(true);
+        profile.minecraft.prism_wrapper_command = Some(DeprecatedWrapperCommand {
+            auto_replace: Some(true),
+            inner_command: Some("obs-gamecapture".into()),
+            ..Default::default()
+        });
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("obs-gamecapture"))
+        );
+
+        // MCSR: only `manageWrapper` makes the wrapper known to hyprmcsr.
+        let mut profile = virtual_mode(true);
+        profile.minecraft.launcher = Some("mcsr".into());
+        profile.minecraft.mcsr_launcher = Some(McsrLauncher {
+            base_dir: Some("/tmp/mcsr".into()),
+            launcher: Some("MCSRLauncher.jar".into()),
+            instance_id: Some("1.16.1".into()),
+            manage_wrapper: Some(true),
+            wrapper_inner_command: Some("obs-gamecapture".into()),
+            ..Default::default()
+        });
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("obs-gamecapture"))
+        );
+        profile
+            .minecraft
+            .mcsr_launcher
+            .as_mut()
+            .unwrap()
+            .manage_wrapper = Some(false);
+        assert!(
+            validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("cannot check"))
+        );
     }
 
     #[test]

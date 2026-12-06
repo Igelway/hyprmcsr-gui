@@ -115,7 +115,11 @@ Related: [GLOSSARY.md](GLOSSARY.md) · [DOMAIN.md](DOMAIN.md) ·
    headless 16384-tall virtual monitor the same “one resolution outside monitor
    bounds” as §A.10.4.b, or a new category? The window is technically *within*
    the virtual monitor. Also: a pane-only recording may not satisfy §A.2/§A.6/
-   §A.7; the capture path must still yield a verifiable video. (issue #69 §5.3)
+   §A.7; the capture path must still yield a verifiable video. The projector
+   (one viewer window with panes, at the bottom of the stack) is display-only;
+   with a virtual output it shows a copy of the game, not the game, so the
+   recording must come from the game itself (obs-vkcapture or an OBS window
+   capture), never from the projector. (issue #69 §5.3)
 3. **Screen-reading boundary for mirror panes.** Define the line between
    “display” (allowed) and “program reads pixels for information” (banned,
    §A.10.6). Proposed invariant: panes only magnify; no OCR, no pixel

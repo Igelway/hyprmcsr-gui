@@ -148,6 +148,40 @@ pub struct WrapperPlan {
     pub deprecated: bool,
 }
 
+/// The wrapper inner command hyprmcsr manages for this profile, if it manages
+/// one: `Some(command)` when it writes the wrapper (the command may be empty,
+/// which means no extra wrapper), `None` when it does not manage the wrapper at
+/// all and cannot know what the launcher starts. Mirrors [`wrapper_plan`]
+/// without needing the repository paths.
+pub fn managed_wrapper_inner(profile: &Profile) -> Option<Option<&str>> {
+    if profile.minecraft.launcher() == config::LauncherBackend::Mcsr {
+        let launcher = profile.minecraft.mcsr_launcher.as_ref();
+        if launcher.is_some_and(|l| l.manage_wrapper()) {
+            return Some(launcher.and_then(|l| l.wrapper_inner_command()));
+        }
+        return None;
+    }
+    let launcher = profile.minecraft.prism_launcher.as_ref();
+    let auto = launcher.and_then(|l| l.auto_replace_wrapper_command.as_ref());
+    if auto.and_then(|a| a.enabled).unwrap_or(false) {
+        return Some(
+            auto.and_then(|a| a.inner_command.as_deref())
+                .map(str::trim)
+                .filter(|command| !command.is_empty()),
+        );
+    }
+    let deprecated = profile.minecraft.prism_wrapper_command.as_ref();
+    if deprecated.and_then(|w| w.auto_replace).unwrap_or(false) {
+        return Some(
+            deprecated
+                .and_then(|w| w.inner_command.as_deref())
+                .map(str::trim)
+                .filter(|command| !command.is_empty()),
+        );
+    }
+    None
+}
+
 pub fn wrapper_plan(paths: &Paths, profile: &Profile, binary: &str) -> Result<WrapperPlan> {
     let launcher = profile.minecraft.prism_launcher.as_ref();
     let new_enabled = launcher
