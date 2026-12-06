@@ -1,10 +1,10 @@
-//! hyprmcsr-viewer: low-latency mode viewer. Captures the centred region of the
-//! monitor the game window lives on via wlr-screencopy (shm, damage-driven) and
-//! shows it with nearest-neighbour zoom (e.g. Boat Eye 32x2) on another monitor.
-//! With `--control` it is a projector instead: one fullscreen window that draws
-//! several panes of a capture output, as described by a JSON file the core
-//! rewrites on every mode switch. It does not touch the obs-vkcapture socket, so
-//! OBS can record alongside it.
+//! hyprmcsr-viewer: the projector window. It captures regions of an output via
+//! wlr-screencopy (shm, damage-driven) and draws them as panes at fixed
+//! destinations, 1:1 or magnified with nearest-neighbour scaling. Everything it
+//! shows is described by a control file the core rewrites on every mode switch
+//! (`projector.json`); the window itself is mapped once per session. It does not
+//! touch the obs-vkcapture socket, so OBS can record alongside it.
+
 mod capture;
 mod control;
 mod gfx;
@@ -43,7 +43,7 @@ struct Running {
     acks: Vec<Sender<()>>,
 }
 
-/// The projector's last valid control file and the captures it asked for.
+/// The last valid control file and the captures it asked for.
 struct Projector {
     text: String,
     control: Control,
@@ -55,24 +55,15 @@ struct App {
     proxy: EventLoopProxy<Frame>,
     window: Option<Window>,
     gfx: Option<Gfx>,
-    /// Window class (`app_id`); a second viewer (the projector) needs its own.
+    /// Window class (`app_id`).
     class: String,
     monitor: Option<String>,
-    capture_output: Option<String>,
-    overlay: Option<String>,
-    visible_file: Option<PathBuf>,
-    control_file: Option<PathBuf>,
+    control_file: PathBuf,
     visible: bool,
-    zoom: (f64, f64),
-    /// Fixed captured region `(width, height)`; wins over `zoom` when set.
-    crop: Option<(u32, u32)>,
     min_frame: Option<Duration>,
     /// Bumped whenever the capture set is replaced, so frames of the previous
     /// set are dropped instead of being drawn into the new textures.
     generation: u64,
-    /// Legacy viewer: the one capture thread's channels, the resolved overlay.
-    legacy: Option<(Sender<Target>, Sender<()>)>,
-    legacy_overlay: u32,
     projector: Option<Projector>,
     control_error: Option<String>,
     last: Instant,
@@ -82,84 +73,11 @@ struct App {
 }
 
 impl App {
-    fn projector_mode(&self) -> bool {
-        self.control_file.is_some()
-    }
-
-    /// The legacy viewer's captured region: a fixed crop when configured,
-    /// otherwise the window divided by the zoom.
-    fn crop_size(&self, w: u32, h: u32) -> (u32, u32) {
-        match self.crop {
-            Some((cw, ch)) => (cw.max(1), ch.max(1)),
-            None => (
-                ((w as f64 / self.zoom.0).floor().max(1.0)) as u32,
-                ((h as f64 / self.zoom.1).floor().max(1.0)) as u32,
-            ),
-        }
-    }
-
-    fn send_crop(&self, w: u32, h: u32) {
-        if !self.projector_mode() {
-            if let Some((target, _)) = &self.legacy {
-                let (cw, ch) = self.crop_size(w, h);
-                let _ = target.send(Target::Centred(cw, ch));
-            }
-        }
-    }
-
-    /// Visibility is driven by a one-byte state file the mode switch rewrites.
-    /// While hidden the window keeps its size and shows black, so showing it
-    /// again never maps a window (no focus steal, no animation).
-    fn read_visibility(&self) -> bool {
-        match &self.visible_file {
-            Some(path) => std::fs::read_to_string(path)
-                .map(|text| text.trim() != "0")
-                .unwrap_or(false),
-            None => true,
-        }
-    }
-
-    fn poll_visibility(&mut self) {
-        if self.visible_file.is_none() {
-            return;
-        }
-        let visible = self.read_visibility();
-        if visible == self.visible {
-            return;
-        }
-        self.visible = visible;
-        self.needs_draw = visible;
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
-    }
-
-    fn spawn_legacy(&mut self, w: u32, h: u32) {
-        if self.legacy.is_some() || self.projector_mode() {
-            return;
-        }
-        let Some(output) = self.capture_output.clone() else {
-            return;
-        };
-        let (target, target_rx) = channel();
-        let (ack, ack_rx) = channel();
-        let (cw, ch) = self.crop_size(w, h);
-        let _ = target.send(Target::Centred(cw, ch));
-        self.generation += 1;
-        let generation = self.generation;
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || capture::run(proxy, output, generation, 0, target_rx, ack_rx));
-        self.legacy = Some((target, ack));
-    }
-
     /// Reads the control file and keeps the last valid state when it is invalid.
-    /// It is a few hundred bytes, so reading it every wake-up (like the visible
-    /// file before) is cheaper than tracking mtimes.
+    /// It is a few hundred bytes, so reading it every wake-up is cheaper than
+    /// tracking mtimes.
     fn poll_control(&mut self) {
-        let Some(path) = self.control_file.clone() else {
-            return;
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = std::fs::read_to_string(&self.control_file) else {
             return;
         };
         if self.projector.as_ref().is_some_and(|p| p.text == text) {
@@ -199,7 +117,10 @@ impl App {
                 // One line per distinct error, no log spam; the last valid
                 // state stays on screen.
                 if self.control_error.as_deref() != Some(err.as_str()) {
-                    eprintln!("invalid control file {}: {err}", path.display());
+                    eprintln!(
+                        "invalid control file {}: {err}",
+                        self.control_file.display()
+                    );
                     self.control_error = Some(err);
                 }
             }
@@ -247,7 +168,7 @@ impl App {
         for (index, region) in regions.iter().enumerate() {
             let (target, target_rx) = channel();
             let (ack, ack_rx) = channel();
-            let _ = target.send(Target::Rect {
+            let _ = target.send(Target {
                 rect: region.rect,
                 cursor: region.cursor,
             });
@@ -271,10 +192,11 @@ impl App {
     }
 
     fn ack(&self, region: usize) -> Option<Sender<()>> {
-        if let Some(running) = self.projector.as_ref().and_then(|p| p.running.as_ref()) {
-            return running.acks.get(region).cloned();
-        }
-        self.legacy.as_ref().map(|(_, ack)| ack.clone())
+        self.projector
+            .as_ref()
+            .and_then(|projector| projector.running.as_ref())
+            .and_then(|running| running.acks.get(region))
+            .cloned()
     }
 
     /// The panes to draw for the current state.
@@ -363,13 +285,8 @@ impl ApplicationHandler<Frame> for App {
         let ctx = ctx.make_current(&surf).unwrap();
         let _ = surf.set_swap_interval(&ctx, SwapInterval::DontWait);
         gl::load_with(|s| dpy.get_proc_address(&CString::new(s).unwrap()) as *const _);
-        let mut gfx = Gfx::new(ctx, surf);
-        if !self.projector_mode() {
-            self.legacy_overlay = gfx.legacy_overlay(self.overlay.as_deref());
-        }
-        self.gfx = Some(gfx);
+        self.gfx = Some(Gfx::new(ctx, surf));
         self.window = Some(window);
-        self.spawn_legacy(sz.width, sz.height);
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -386,11 +303,7 @@ impl ApplicationHandler<Frame> for App {
         }
         // Release the frame's buffer (or let a stale thread notice that its
         // acknowledgement channel is gone) before any redraw.
-        let ack = if current {
-            self.ack(frame.region)
-        } else {
-            None
-        };
+        let ack = if current { self.ack(frame.region) } else { None };
         drop(frame);
         if let Some(ack) = ack {
             let _ = ack.send(());
@@ -404,15 +317,12 @@ impl ApplicationHandler<Frame> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        self.poll_visibility();
         self.poll_control();
-        if self.projector_mode() || self.visible_file.is_some() {
-            // Cheap wake-up to pick up the state file; frames themselves are
-            // damage-driven.
-            el.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_millis(16),
-            ));
-        }
+        // Cheap wake-up to pick up the control file; frames themselves are
+        // damage-driven.
+        el.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + Duration::from_millis(16),
+        ));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
@@ -428,11 +338,9 @@ impl ApplicationHandler<Frame> for App {
                 if let Some(gfx) = &self.gfx {
                     gfx.resize(s.width, s.height);
                 }
-                self.send_crop(s.width, s.height);
             }
             WindowEvent::RedrawRequested => {
-                let window = self.window.as_ref().unwrap();
-                let s = window.inner_size();
+                let s = self.window.as_ref().unwrap().inner_size();
                 let win = (s.width, s.height);
                 let Some(gfx) = self.gfx.as_ref() else {
                     return;
@@ -446,17 +354,7 @@ impl ApplicationHandler<Frame> for App {
                     return;
                 }
                 self.needs_draw = false;
-                let panes = if self.projector_mode() {
-                    self.draw_panes()
-                } else {
-                    vec![DrawPane {
-                        tex: 0,
-                        uv: [0.0, 0.0, 1.0, 1.0],
-                        dst: [0, 0],
-                        size: [win.0 as i32, win.1 as i32],
-                        overlay: self.legacy_overlay,
-                    }]
-                };
+                let panes = self.draw_panes();
                 if let Some(gfx) = self.gfx.as_ref() {
                     gfx.draw(win, &panes);
                 }
@@ -476,98 +374,60 @@ impl ApplicationHandler<Frame> for App {
 }
 
 struct Options {
-    capture: Option<String>,
     monitor: Option<String>,
-    zoom: (f64, f64),
-    crop: Option<(u32, u32)>,
-    overlay: Option<String>,
     min_frame: Option<Duration>,
-    visible_file: Option<PathBuf>,
-    control_file: Option<PathBuf>,
+    control_file: PathBuf,
     class: String,
 }
 
 fn parse_args() -> Options {
-    // Usage: hyprmcsr-viewer --capture NAME [--monitor NAME|INDEX] [--zoom ZX ZY]
-    //                      [--crop CW CH] [--overlay PATH] [--fps N]
-    //                      [--visible-file PATH] [--class APP_ID]
-    //        hyprmcsr-viewer --monitor NAME|INDEX --control PATH
-    //                      [--fps N] [--class APP_ID]
+    // Usage: hyprmcsr-viewer --monitor NAME|INDEX --control PATH [--fps N]
+    //                      [--class APP_ID]
     let args: Vec<String> = std::env::args().collect();
-    let mut options = Options {
-        capture: None,
-        monitor: None,
-        zoom: (1.0, 1.0),
-        crop: None,
-        overlay: None,
-        min_frame: None,
-        visible_file: None,
-        control_file: None,
-        class: "hyprmcsr-viewer".to_string(),
-    };
+    let mut monitor = None;
+    let mut min_frame = None;
+    let mut control_file = None;
+    let mut class = "hyprmcsr-viewer".to_string();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--capture" => {
-                options.capture = Some(args[i + 1].clone());
-                i += 1
-            }
             "--monitor" => {
-                options.monitor = Some(args[i + 1].clone());
-                i += 1
-            }
-            "--zoom" => {
-                options.zoom = (args[i + 1].parse().unwrap(), args[i + 2].parse().unwrap());
-                i += 2
-            }
-            "--crop" => {
-                options.crop = Some((args[i + 1].parse().unwrap(), args[i + 2].parse().unwrap()));
-                i += 2
-            }
-            "--overlay" => {
-                options.overlay = Some(args[i + 1].clone());
+                monitor = Some(args[i + 1].clone());
                 i += 1
             }
             "--fps" => {
                 let fps: u32 = args[i + 1].parse().unwrap();
-                options.min_frame = Some(Duration::from_micros(1_000_000 / fps.max(1) as u64));
-                i += 1
-            }
-            "--visible-file" => {
-                options.visible_file = Some(PathBuf::from(&args[i + 1]));
+                min_frame = Some(Duration::from_micros(1_000_000 / fps.max(1) as u64));
                 i += 1
             }
             "--control" => {
-                options.control_file = Some(PathBuf::from(&args[i + 1]));
+                control_file = Some(PathBuf::from(&args[i + 1]));
                 i += 1
             }
             "--class" => {
-                options.class = args[i + 1].clone();
+                class = args[i + 1].clone();
                 i += 1
             }
             _ => {}
         }
         i += 1;
     }
-    options
+    let Some(control_file) = control_file else {
+        eprintln!(
+            "usage: hyprmcsr-viewer --monitor OUTPUT --control PATH [--fps N] [--class APP_ID]"
+        );
+        std::process::exit(1);
+    };
+    Options {
+        monitor,
+        min_frame,
+        control_file,
+        class,
+    }
 }
 
 fn main() {
-    let mut options = parse_args();
-    if options.control_file.is_some() {
-        // With a control file the core drives everything; the legacy arguments
-        // would only conflict.
-        options.capture = None;
-        options.zoom = (1.0, 1.0);
-        options.crop = None;
-        options.overlay = None;
-        options.visible_file = None;
-    } else if options.capture.is_none() {
-        eprintln!(
-            "usage: hyprmcsr-viewer --capture OUTPUT [--monitor OUTPUT] [--zoom X Y] [--crop W H] [--overlay PATH] [--fps N] [--visible-file PATH] [--class APP_ID]\n       hyprmcsr-viewer --monitor OUTPUT --control PATH [--fps N] [--class APP_ID]"
-        );
-        std::process::exit(1);
-    }
+    let options = parse_args();
     let el = EventLoop::<Frame>::with_user_event().build().unwrap();
     el.set_control_flow(ControlFlow::Wait);
     let mut app = App {
@@ -576,29 +436,17 @@ fn main() {
         gfx: None,
         class: options.class,
         monitor: options.monitor,
-        capture_output: options.capture,
-        overlay: options.overlay,
-        visible_file: options.visible_file,
         control_file: options.control_file,
+        // The control file decides; until it was read the window is black.
         visible: false,
-        zoom: options.zoom,
-        crop: options.crop,
         min_frame: options.min_frame,
         generation: 0,
-        legacy: None,
-        legacy_overlay: 0,
         projector: None,
         control_error: None,
         last: Instant::now(),
         frames: 0,
         t_frame: Instant::now(),
         needs_draw: false,
-    };
-    app.visible = if app.projector_mode() {
-        // The control file decides; until it was read the window is black.
-        false
-    } else {
-        app.read_visibility()
     };
     el.run_app(&mut app).unwrap();
 }

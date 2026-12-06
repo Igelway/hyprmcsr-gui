@@ -366,16 +366,6 @@ impl Gfx {
         self.surf.swap_buffers(&self.ctx).unwrap();
     }
 
-    /// The legacy viewer's `overlay`: unset/empty is the generated ruler,
-    /// `"none"` turns it off, anything else is a PNG path.
-    pub fn legacy_overlay(&mut self, spec: Option<&str>) -> u32 {
-        match spec.map(str::trim) {
-            None | Some("") => self.ruler(),
-            Some("none") => 0,
-            Some(path) => self.png(path),
-        }
-    }
-
     /// A control-file pane's `overlay`: absent/`"none"` draws nothing,
     /// `"ruler"` the generated ruler, anything else a PNG path.
     pub fn pane_overlay(&mut self, spec: Option<&str>) -> u32 {

@@ -30,34 +30,23 @@ pub struct Frame {
     pub h: i32,
 }
 
-/// What a capture thread should capture.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Target {
-    /// A `w`x`h` region centred on the output (the legacy viewer's crop; it
-    /// follows window resizes).
-    Centred(u32, u32),
-    /// An explicit rectangle in output pixels, optionally with the pointer.
-    Rect { rect: Rect, cursor: bool },
+/// What a capture thread should capture: a pane's rectangle in output pixels,
+/// optionally including the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    pub rect: Rect,
+    pub cursor: bool,
 }
 
 /// The capture rectangle on an output of `output` pixels, clamped to it.
 /// Returns `(x, y, w, h, overlay_cursor)`.
 pub fn place(target: &Target, output: (i32, i32)) -> (i32, i32, i32, i32, bool) {
     let (ow, oh) = (output.0.max(1), output.1.max(1));
-    match target {
-        Target::Centred(w, h) => {
-            let cw = (*w as i32).clamp(1, ow);
-            let ch = (*h as i32).clamp(1, oh);
-            ((ow - cw) / 2, (oh - ch) / 2, cw, ch, false)
-        }
-        Target::Rect { rect, cursor } => {
-            let cw = rect.w.clamp(1, ow);
-            let ch = rect.h.clamp(1, oh);
-            let x = rect.x.clamp(0, (ow - cw).max(0));
-            let y = rect.y.clamp(0, (oh - ch).max(0));
-            (x, y, cw, ch, *cursor)
-        }
-    }
+    let cw = target.rect.w.clamp(1, ow);
+    let ch = target.rect.h.clamp(1, oh);
+    let x = target.rect.x.clamp(0, (ow - cw).max(0));
+    let y = target.rect.y.clamp(0, (oh - ch).max(0));
+    (x, y, cw, ch, target.cursor)
 }
 
 struct Buffer {
@@ -263,7 +252,7 @@ fn make_buffer(
     })
 }
 
-/// Capture loop: wait for a target from the viewer, then repeatedly capture it.
+/// Capture loop: wait for its region from the viewer, then repeatedly capture it.
 /// The first capture of every region uses plain `copy` (always yields a frame);
 /// steady state uses `copy_with_damage`, so frames arrive only when the content
 /// changes. A capture output that does not exist yet (the headless output is
@@ -447,23 +436,10 @@ mod tests {
     }
 
     #[test]
-    fn a_centred_crop_is_centred_and_clamped() {
-        assert_eq!(
-            place(&Target::Centred(60, 540), (1920, 1080)),
-            (930, 270, 60, 540, false)
-        );
-        // Larger than the output: clamp to the whole output.
-        assert_eq!(
-            place(&Target::Centred(4000, 4000), (1920, 1080)),
-            (0, 0, 1920, 1080, false)
-        );
-    }
-
-    #[test]
-    fn an_explicit_region_keeps_its_position() {
+    fn a_region_keeps_its_position() {
         assert_eq!(
             place(
-                &Target::Rect {
+                &Target {
                     rect: rect(0, 7652, 384, 1080),
                     cursor: true
                 },
@@ -474,13 +450,24 @@ mod tests {
         // Stale control file: clamp into the output instead of failing.
         assert_eq!(
             place(
-                &Target::Rect {
+                &Target {
                     rect: rect(300, 16000, 384, 1080),
                     cursor: false
                 },
                 (384, 16384)
             ),
             (0, 15304, 384, 1080, false)
+        );
+        // Smaller outputs still yield at least one pixel.
+        assert_eq!(
+            place(
+                &Target {
+                    rect: rect(0, 0, 4000, 4000),
+                    cursor: false
+                },
+                (1920, 1080)
+            ),
+            (0, 0, 1920, 1080, false)
         );
     }
 }
