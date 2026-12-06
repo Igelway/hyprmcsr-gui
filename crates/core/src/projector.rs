@@ -47,7 +47,13 @@ pub struct ControlPane {
     pub name: String,
     pub src: [i32; 4],
     pub dst: [i32; 2],
-    pub scale: [u32; 2],
+    /// Integer magnification; exactly one of `scale` and `size` is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[u32; 2]>,
+    /// Target size for non-integer magnification; exactly one of `scale` and
+    /// `size` is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cursor: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +103,31 @@ impl Rect {
     }
 }
 
+/// Toolscreen's EyeZoom panel (`useCustomSizePosition = false`): centred on the
+/// projector, `viewportX/10` in from the sides and `screenH/8` from top and
+/// bottom, where `viewportX = (screenW - windowW) / 2`.
+fn eyezoom_panel(geometry: &Geometry) -> Rect {
+    let screen_w = geometry.projector.0 as i64;
+    let screen_h = geometry.projector.1 as i64;
+    let viewport_x = ((screen_w - geometry.window.0 as i64) / 2).max(0);
+    let margin_x = viewport_x / 10;
+    let margin_y = screen_h / 8;
+    Rect {
+        x: margin_x,
+        y: margin_y,
+        w: (viewport_x - 2 * margin_x).max(1),
+        h: (screen_h - 2 * margin_y).max(1),
+    }
+}
+
+/// The pane's target size: an explicit `size`, otherwise `src * scale`.
+fn target_size(pane: &ProjectorPane, source: &Rect, scale: [u32; 2]) -> (i64, i64) {
+    match pane.size {
+        Some([w, h]) => (w as i64, h as i64),
+        None => (source.w * scale[0] as i64, source.h * scale[1] as i64),
+    }
+}
+
 /// The `"band"`: the part of the window the projector monitor would show with
 /// the window centred on it. `min(window, projector, capture)` in both axes,
 /// centred on the window.
@@ -137,6 +168,12 @@ pub fn control(
         } else {
             match &pane.src {
                 ProjectorSrc::Rect(rect) => Rect::from_array(*rect),
+                ProjectorSrc::Center { center: [w, h] } => Rect {
+                    x: (geometry.window.0 as i64 - *w as i64) / 2,
+                    y: (geometry.window.1 as i64 - *h as i64) / 2,
+                    w: *w as i64,
+                    h: *h as i64,
+                },
                 // `validate_profile` rejects other keywords; a stale profile
                 // gets a warning instead of a panic.
                 ProjectorSrc::Band(value) => {
@@ -156,12 +193,35 @@ pub fn control(
             h: source.h,
         };
 
-        let base_dst = match &pane.dst {
-            ProjectorDst::Point(point) => (point[0] as i64, point[1] as i64),
-            ProjectorDst::Center(_) => (
-                (geometry.projector.0 as i64 - source.w * scale[0] as i64) / 2,
-                (geometry.projector.1 as i64 - source.h * scale[1] as i64) / 2,
+        // The target size and top-left, including the `"eyezoom"` shorthand.
+        let (base_dst, target, explicit_size) = match &pane.dst {
+            ProjectorDst::Point(point) => (
+                (point[0] as i64, point[1] as i64),
+                target_size(pane, &source, scale),
+                pane.size.is_some(),
             ),
+            ProjectorDst::Keyword(keyword) if keyword.trim() == "center" => {
+                let target = target_size(pane, &source, scale);
+                (
+                    (
+                        (geometry.projector.0 as i64 - target.0) / 2,
+                        (geometry.projector.1 as i64 - target.1) / 2,
+                    ),
+                    target,
+                    pane.size.is_some(),
+                )
+            }
+            ProjectorDst::Keyword(keyword) if keyword.trim() == "eyezoom" => {
+                let panel = eyezoom_panel(geometry);
+                ((panel.x, panel.y), (panel.w, panel.h), true)
+            }
+            // `validate_profile` rejects other keywords.
+            ProjectorDst::Keyword(value) => {
+                warnings.push(format!(
+                    "projector layout {layout_name:?} pane {name:?}: unknown dst {value:?}, skipped"
+                ));
+                continue;
+            }
         };
 
         // Clip to the capture output; the visible part keeps its position.
@@ -177,18 +237,22 @@ pub fn control(
             continue;
         }
 
+        // Non-integer targets (`size`, `"eyezoom"`) scale the clipped part
+        // proportionally; the factors are whole numbers for `scale`.
+        let fx = target.0 as f64 / source.w.max(1) as f64;
+        let fy = target.1 as f64 / source.h.max(1) as f64;
         let dst = [
-            (base_dst.0 + (left - capture.x) * scale[0] as i64) as i32,
-            (base_dst.1 + (top - capture.y) * scale[1] as i64) as i32,
+            (base_dst.0 as f64 + (left - capture.x) as f64 * fx).round() as i32,
+            (base_dst.1 as f64 + (top - capture.y) as f64 * fy).round() as i32,
         ];
         let size = [
-            (right - left) * scale[0] as i64,
-            (bottom - top) * scale[1] as i64,
+            ((right - left) as f64 * fx).round().max(1.0) as i32,
+            ((bottom - top) as f64 * fy).round().max(1.0) as i32,
         ];
         if dst[0] < 0
             || dst[1] < 0
-            || dst[0] as i64 + size[0] > geometry.projector.0 as i64
-            || dst[1] as i64 + size[1] > geometry.projector.1 as i64
+            || dst[0] as i64 + size[0] as i64 > geometry.projector.0 as i64
+            || dst[1] as i64 + size[1] as i64 > geometry.projector.1 as i64
         {
             warnings.push(format!(
                 "projector layout {layout_name:?} pane {name:?}: extends past the {}x{} projector window and is clipped",
@@ -205,6 +269,11 @@ pub fn control(
             ));
         }
 
+        let (scale_field, size_field) = if explicit_size {
+            (None, Some([size[0] as u32, size[1] as u32]))
+        } else {
+            (Some(scale), None)
+        };
         panes.push(ControlPane {
             name,
             src: [
@@ -214,7 +283,8 @@ pub fn control(
                 (bottom - top) as i32,
             ],
             dst,
-            scale,
+            scale: scale_field,
+            size: size_field,
             cursor: pane.cursor(),
             overlay: pane.overlay.clone(),
         });
@@ -277,7 +347,8 @@ mod tests {
                 name: "game".into(),
                 src: [0, 7652, 384, 1080],
                 dst: [768, 0],
-                scale: [1, 1],
+                scale: Some([1, 1]),
+                size: None,
                 cursor: true,
                 overlay: None,
             }
@@ -288,7 +359,8 @@ mod tests {
                 name: "eye".into(),
                 src: [162, 7922, 60, 540],
                 dst: [48, 0],
-                scale: [12, 2],
+                scale: Some([12, 2]),
+                size: None,
                 cursor: false,
                 overlay: Some("ruler".into()),
             }
@@ -304,7 +376,7 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(control.panes[0].src, [785, 165, 350, 750]);
         assert_eq!(control.panes[0].dst, [785, 165]);
-        assert_eq!(control.panes[0].scale, [1, 1]);
+        assert_eq!(control.panes[0].scale, Some([1, 1]));
     }
 
     #[test]
@@ -376,6 +448,57 @@ mod tests {
             warnings.iter().any(|w| w.contains("past the 1920x1080")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn a_centred_source_is_centred_in_the_window() {
+        let layout = vec![pane(
+            r#"{"name": "eye", "src": {"center": [30, 1300]}, "dst": [0, 0], "scale": [1, 1]}"#,
+        )];
+        let geometry = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
+        let (control, _) = control("boat-eye", &layout, &geometry, "HEADLESS-1");
+        // The test dst is taller than the projector; only the centred source
+        // mapping is under test here.
+        assert_eq!(control.panes[0].src, [177, 7542, 30, 1300]);
+        assert_eq!(control.panes[0].dst, [0, 0]);
+        assert_eq!(control.panes[0].scale, Some([1, 1]));
+        assert_eq!(control.panes[0].size, None);
+    }
+
+    #[test]
+    fn eyezoom_derives_position_and_size_from_the_projector() {
+        let layout = vec![pane(
+            r#"{"name": "eye", "src": {"center": [30, 1300]}, "dst": "eyezoom", "overlay": "eyezoom"}"#,
+        )];
+        let full_hd = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
+        let (out, warnings) = control("boat-eye", &layout, &full_hd, "HEADLESS-1");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let eye = &out.panes[0];
+        assert_eq!(eye.src, [177, 7542, 30, 1300]);
+        assert_eq!(eye.dst, [76, 135]);
+        assert_eq!(eye.size, Some([616, 810]));
+        assert_eq!(eye.scale, None);
+        assert_eq!(eye.overlay.as_deref(), Some("eyezoom"));
+
+        // 2560x1440: viewportX 1088, marginX 108, marginY 180.
+        let qhd = geometry((384, 16384), (384, 16384), (0, 0), (2560, 1440));
+        let (out, warnings) = control("boat-eye", &layout, &qhd, "HEADLESS-1");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(out.panes[0].dst, [108, 180]);
+        assert_eq!(out.panes[0].size, Some([872, 1080]));
+    }
+
+    #[test]
+    fn an_explicit_size_is_passed_through() {
+        let layout = vec![pane(
+            r#"{"name": "eye", "src": [177, 7542, 30, 1300], "dst": [100, 200], "size": [600, 800]}"#,
+        )];
+        let geometry = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
+        let (control, warnings) = control("boat-eye", &layout, &geometry, "HEADLESS-1");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(control.panes[0].dst, [100, 200]);
+        assert_eq!(control.panes[0].size, Some([600, 800]));
+        assert_eq!(control.panes[0].scale, None);
     }
 
     #[test]

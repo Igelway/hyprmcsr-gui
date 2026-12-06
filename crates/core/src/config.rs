@@ -617,9 +617,14 @@ pub struct ProjectorPane {
     pub src: ProjectorSrc,
     /// `[x, y]` in projector window pixels, or `"center"`.
     pub dst: ProjectorDst,
-    /// Positive integers; the pane is drawn `src * scale` pixels big.
+    /// Positive integers; the pane is drawn `src * scale` pixels big. Not
+    /// combinable with `size`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<[u32; 2]>,
+    /// Target size in projector pixels, for non-integer magnification (e.g.
+    /// the EyeZoom panel). Not combinable with `scale` or `"eyezoom"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
     /// Include the compositor's pointer in this pane's capture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<bool>,
@@ -640,13 +645,20 @@ impl ProjectorPane {
     }
 }
 
-/// A pane source: game window pixels or the `"band"` keyword.
+/// A pane source: game window pixels, the `"band"` keyword or a rect centred
+/// in the game window.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum ProjectorSrc {
     /// Only `"band"` is accepted; validated by [`validate_profile`].
     Band(String),
     Rect([i32; 4]),
+    /// `{"center": [w, h]}`: a `w x h` rect centred in the game window, like
+    /// Toolscreen's clone strip.
+    Center {
+        #[serde(rename = "center")]
+        center: [i32; 2],
+    },
 }
 
 impl ProjectorSrc {
@@ -655,18 +667,24 @@ impl ProjectorSrc {
     }
 }
 
-/// A pane destination: projector window pixels or the `"center"` keyword.
+/// A pane destination: projector window pixels or a keyword (`"center"`,
+/// `"eyezoom"`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum ProjectorDst {
-    /// Only `"center"` is accepted; validated by [`validate_profile`].
-    Center(String),
+    /// Only `"center"` and `"eyezoom"` are accepted; validated by
+    /// [`validate_profile`].
+    Keyword(String),
     Point([i32; 2]),
 }
 
 impl ProjectorDst {
     pub fn is_center(&self) -> bool {
-        matches!(self, ProjectorDst::Center(value) if value.trim() == "center")
+        matches!(self, ProjectorDst::Keyword(value) if value.trim() == "center")
+    }
+
+    pub fn is_eyezoom(&self) -> bool {
+        matches!(self, ProjectorDst::Keyword(value) if value.trim() == "eyezoom")
     }
 }
 
@@ -1345,14 +1363,15 @@ fn validate_projector(profile: &Profile) -> Result<()> {
                 if let ProjectorSrc::Band(value) = &pane.src {
                     if !pane.src.is_band() {
                         return Err(Error::Config(format!(
-                            "{path}.src must be [x, y, w, h] or \"band\", got {value:?}"
+                            "{path}.src must be [x, y, w, h], \"band\" or {{\"center\": [w, h]}}, \
+                             got {value:?}"
                         )));
                     }
                 }
-                if let ProjectorDst::Center(value) = &pane.dst {
-                    if !pane.dst.is_center() {
+                if let ProjectorDst::Keyword(value) = &pane.dst {
+                    if !pane.dst.is_center() && !pane.dst.is_eyezoom() {
                         return Err(Error::Config(format!(
-                            "{path}.dst must be [x, y] or \"center\", got {value:?}"
+                            "{path}.dst must be [x, y], \"center\" or \"eyezoom\", got {value:?}"
                         )));
                     }
                 }
@@ -1361,12 +1380,36 @@ fn validate_projector(profile: &Profile) -> Result<()> {
                         return Err(Error::Config(format!("{path}.src needs a positive size")));
                     }
                 }
+                if let ProjectorSrc::Center { center: [w, h] } = &pane.src {
+                    if *w <= 0 || *h <= 0 {
+                        return Err(Error::Config(format!(
+                            "{path}.src.center needs a positive size"
+                        )));
+                    }
+                }
                 if let Some([x, y]) = pane.scale {
                     if x == 0 || y == 0 {
                         return Err(Error::Config(format!(
                             "{path}.scale must be two integers >= 1"
                         )));
                     }
+                }
+                if let Some([w, h]) = pane.size {
+                    if w == 0 || h == 0 {
+                        return Err(Error::Config(format!(
+                            "{path}.size must be two integers >= 1"
+                        )));
+                    }
+                }
+                if pane.scale.is_some() && pane.size.is_some() {
+                    return Err(Error::Config(format!(
+                        "{path} must give scale or size, not both"
+                    )));
+                }
+                if pane.dst.is_eyezoom() && (pane.scale.is_some() || pane.size.is_some()) {
+                    return Err(Error::Config(format!(
+                        "{path}.dst \"eyezoom\" sets the size itself; drop scale/size"
+                    )));
                 }
                 if pane
                     .overlay
@@ -1438,6 +1481,17 @@ fn validate_projector_mode(profile: &Profile, path: &str, config: &ModeConfig) -
                     return Err(Error::Config(format!(
                         "projector.layouts.{name}[{index}].src ({x}, {y}, {pane_w}, {pane_h}) \
                          lies outside the {w}x{h} window of {path}"
+                    )));
+                }
+            }
+            if let ProjectorSrc::Center {
+                center: [pane_w, pane_h],
+            } = &pane.src
+            {
+                if *pane_w as i64 > w || *pane_h as i64 > h {
+                    return Err(Error::Config(format!(
+                        "projector.layouts.{name}[{index}].src.center ({pane_w}, {pane_h}) \
+                         does not fit the {w}x{h} window of {path}"
                     )));
                 }
             }
@@ -2125,7 +2179,7 @@ mod tests {
             .layouts
             .get_mut("boat-eye")
             .unwrap();
-        layout[1].dst = ProjectorDst::Center("middle".into());
+        layout[1].dst = ProjectorDst::Keyword("middle".into());
         let err = validate_profile(&profile).unwrap_err().to_string();
         assert!(err.contains("dst must be"), "{err}");
 
@@ -2140,6 +2194,97 @@ mod tests {
         layout[1].scale = Some([0, 2]);
         let err = validate_profile(&profile).unwrap_err().to_string();
         assert!(err.contains("scale must be"), "{err}");
+    }
+
+    #[test]
+    fn a_center_source_and_eyezoom_destination_validate() {
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[1].src = ProjectorSrc::Center { center: [30, 1300] };
+        layout[1].scale = None;
+        layout[1].dst = ProjectorDst::Keyword("eyezoom".into());
+        layout[1].overlay = Some("eyezoom".into());
+        validate_profile(&profile).unwrap();
+    }
+
+    #[test]
+    fn scale_and_size_are_exclusive() {
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[1].size = Some([10, 10]);
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("scale or size, not both"), "{err}");
+
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[1].scale = None;
+        layout[1].size = Some([0, 10]);
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("size must be"), "{err}");
+    }
+
+    #[test]
+    fn eyezoom_does_not_take_its_own_scale() {
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[1].dst = ProjectorDst::Keyword("eyezoom".into());
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("eyezoom"), "{err}");
+        assert!(err.contains("drop scale/size"), "{err}");
+    }
+
+    #[test]
+    fn a_centred_source_must_fit_the_window() {
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[1].src = ProjectorSrc::Center { center: [30, 0] };
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("src.center"), "{err}");
+        assert!(err.contains("positive"), "{err}");
+
+        let mut profile = projector_profile();
+        let layout = profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap();
+        layout[1].src = ProjectorSrc::Center {
+            center: [400, 1300],
+        };
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("does not fit"), "{err}");
     }
 
     #[test]

@@ -737,8 +737,9 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
                     config::ProjectorPane {
                         name: Some("game".into()),
                         src: config::ProjectorSrc::Band("band".into()),
-                        dst: config::ProjectorDst::Center("center".into()),
+                        dst: config::ProjectorDst::Keyword("center".into()),
                         scale: None,
+                        size: None,
                         cursor: Some(true),
                         overlay: None,
                         extra: Default::default(),
@@ -748,6 +749,7 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
                         src: config::ProjectorSrc::Rect([162, 7922, 60, 540]),
                         dst: config::ProjectorDst::Point([48, 0]),
                         scale: Some([12, 2]),
+                        size: None,
                         cursor: None,
                         overlay: Some("ruler".into()),
                         extra: Default::default(),
