@@ -327,7 +327,7 @@ pixel size; `virtualOutput` with `size: "fullscreen"` is an error.
   records the projector instead of the game. See
   [OBS setup](./manual/013-obs-setup.md).
 
-### Projector (`projector.json`)
+### Projector (`projector`)
 
 A projector is one fullscreen `hyprmcsr-viewer` window on the bottom of the
 window stack that draws **widgets** of the game window. The user chooses which
@@ -337,14 +337,14 @@ size. It is started once per session, when the game window appears; entering or
 leaving a mode only rewrites a control file, so the window is never re-mapped,
 never steals focus and never warps the cursor.
 
-Projector settings are **global**, in `$XDG_CONFIG_HOME/hyprmcsr/projector.json`
-(usually `~/.config/hyprmcsr/projector.json`), next to the profiles. The file is
-read on every mode switch. Without it, the five default widgets (`game`,
-`eyeZoom`, `pie`, `piePercent`, `eCounter`) are enabled with their defaults;
-`cCounter` and `coords` are opt-in:
+Projector settings are an optional top-level `projector` block in the
+profile, read on every mode switch like the rest of the profile. Because every
+place and size is computed, the block is usually absent: then the five default
+widgets (`game`, `eyeZoom`, `pie`, `piePercent`, `eCounter`) are enabled on the
+`primary` monitor; `cCounter` and `coords` are opt-in. All fields are optional:
 
 ```jsonc
-{
+"projector": {
   "monitor": "primary",              // name, index, "primary" (default) or "secondary"; never a headless output
   "fps": 144,                        // optional frame cap, default uncapped (damage-driven)
   "widgets": ["game", "eyeZoom", "pie", "piePercent", "eCounter", "cCounter", "coords"],   // default: the first five
@@ -365,8 +365,7 @@ monitor the game came from), otherwise the first enabled output. `secondary`
 skips the game's monitor and prefers the Monitors tab's secondary output.
 Headless outputs are never used.
 
-The profile no longer has a `projector` block. A mode only selects widgets with
-`modeSwitch.modes.<mode>.projector`:
+A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
 
 | Value | Result |
 |---|---|
@@ -683,9 +682,8 @@ renames/edits and deletes `jar` entries through the daemon
 The Rust project adds profile keys the reference does not have: the optional
 `monitors` object, the optional `worldCleanup` object and the per-mode
 `modeSwitch.*.projector`, `modeSwitch.*.virtualOutput` and
-`modeSwitch.*.virtualRefresh` fields, all described above. The projector's
-global settings live in `projector.json`, next to the profiles, not in the
-profile JSON. These keys are documented with defaults and absent from profiles
+`modeSwitch.*.virtualRefresh` fields and the top-level `projector` block, all
+described above. These keys are documented with defaults and absent from profiles
 unless the GUI or a JSON edit writes them.
 Daemon metadata lives in separate runtime files listed above and is not written
 into profile JSON.

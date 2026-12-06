@@ -265,9 +265,7 @@ pub fn preload_projector(
     store: &StateStore,
     env_base: &ChildEnv,
 ) {
-    let Some(projector) = profile.projector.as_ref() else {
-        return;
-    };
+    let projector = profile.projector_settings();
     if let Err(err) = stop(store) {
         warn!(%err, "could not stop the previous projector");
     }
@@ -278,7 +276,7 @@ pub fn preload_projector(
     if let Err(err) = install_focus_rule(&Hyprland::process()) {
         warn!(%err, "could not add the projector no-focus rule");
     }
-    let args = projector_args(projector, monitor, store);
+    let args = projector_args(&projector, monitor, store);
     let log = store.path(LOG_FILE);
     match spawn_detached(
         &binary().display().to_string(),

@@ -272,7 +272,7 @@ fn switch_impl(
 
     // The projector window was mapped once at preload and is never touched
     // here: entering a mode only rewrites its control file.
-    if profile.projector.is_some() {
+    {
         let game_monitor = if target_virtual {
             virtual_output::last_monitor_name(hypr, store)
                 .ok()
@@ -449,9 +449,7 @@ fn update_projector(
     game_monitor: Option<&str>,
     game_output: &Monitor,
 ) {
-    let Some(settings) = profile.projector.as_ref() else {
-        return;
-    };
+    let settings = profile.projector_settings();
     let widgets = profile.projector_widgets(mode);
     if widgets.is_empty() {
         if let Err(err) = projector_process::write_control(store, &ControlFile::hidden()) {
@@ -466,7 +464,7 @@ fn update_projector(
         );
     }
     let Some(monitor_name) =
-        projector_process::resolve_projector_monitor(settings, profile, hypr, game_monitor)
+        projector_process::resolve_projector_monitor(&settings, profile, hypr, game_monitor)
     else {
         warn!(mode, "no monitor to show the projector on");
         return;
@@ -524,7 +522,7 @@ fn update_projector(
     } else {
         None
     };
-    let specs = projector::widget_specs(settings, &widgets, &geometry, gui_scale);
+    let specs = projector::widget_specs(&settings, &widgets, &geometry, gui_scale);
     let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs);
     for warning in warnings {
         warn!("{warning}");

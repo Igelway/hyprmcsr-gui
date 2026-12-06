@@ -182,14 +182,12 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
             .ok()
             .flatten()
             .map(|monitor| monitor.name);
-        let monitor = profile.projector.as_ref().and_then(|projector| {
-            projector_process::resolve_projector_monitor(
-                projector,
-                profile,
-                hypr,
-                physical.as_deref(),
-            )
-        });
+        let monitor = projector_process::resolve_projector_monitor(
+            &profile.projector_settings(),
+            profile,
+            hypr,
+            physical.as_deref(),
+        );
         match monitor {
             Some(monitor) => {
                 if let Ok(snapshot) = store.snapshot() {

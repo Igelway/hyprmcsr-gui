@@ -65,8 +65,10 @@ through the daemon; it preserves unknown top-level fields.
   and optional `onEnter`/`onExit` hooks).
 - **`modeSwitch.modes`**: per-mode overrides for size, sensitivity and hooks,
   plus an optional `virtualOutput`, `virtualRefresh` and `projector` widget
-  selection (see [../CONFIG.md](../CONFIG.md)). Projector widgets themselves
-  are configured globally in `projector.json`, next to the profiles.
+  selection (see [../CONFIG.md](../CONFIG.md)).
+- **`projector`**: optional projector settings (monitor, frame cap, default
+  widgets, overrides, custom widgets). Usually absent: places and sizes are
+  computed, see [../CONFIG.md](../CONFIG.md).
 - **`minecraft`**: launcher backend, window matching, state observation and the
   post-start `onStart` hooks.
 - **`downloadRoot`**: optional JAR download root. Default:

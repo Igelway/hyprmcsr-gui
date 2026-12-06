@@ -27,7 +27,7 @@ pub const PROJECTOR_WIDGETS: [&str; 7] = [
     "coords",
 ];
 
-/// The widgets shown when `projector.json` does not list any.
+/// The widgets shown when the profile's `projector` block does not list any.
 pub const DEFAULT_PROJECTOR_WIDGETS: [&str; 5] =
     ["game", "eyeZoom", "pie", "piePercent", "eCounter"];
 
@@ -49,9 +49,9 @@ pub struct Profile {
     pub state_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitors: Option<Monitors>,
-    /// Global projector settings from `projector.json`, loaded on every
-    /// profile load and never written into the profile JSON.
-    #[serde(skip)]
+    /// Projector settings. Optional: an absent block means all defaults
+    /// (see [`Profile::projector_settings`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projector: Option<ProjectorConfig>,
     /// Structured automatic world cleanup. When absent, a managed legacy
     /// `$HYPRMCSR delete-old-worlds "<regex>" <keep>` onDestroy command is used
@@ -114,14 +114,21 @@ impl Profile {
             .unwrap_or(true)
     }
 
+    /// The projector settings; an absent `projector` block means all
+    /// defaults.
+    pub fn projector_settings(&self) -> std::borrow::Cow<'_, ProjectorConfig> {
+        match &self.projector {
+            Some(settings) => std::borrow::Cow::Borrowed(settings),
+            None => std::borrow::Cow::Owned(ProjectorConfig::default()),
+        }
+    }
+
     /// The widget names a mode shows. Omitted means all enabled widgets in a
     /// virtual-output mode and nothing in every other mode; `false` means
     /// nothing; a list shows exactly those widgets. Fullscreen modes show
     /// nothing because the game covers the projector.
     pub fn projector_widgets(&self, mode: &str) -> Vec<String> {
-        let Some(settings) = self.projector.as_ref() else {
-            return Vec::new();
-        };
+        let settings = self.projector_settings();
         let size = self
             .mode_switch
             .modes
@@ -156,9 +163,6 @@ impl Profile {
     /// Whether any mode can show at least one widget. Without a mode that can
     /// display something, no projector window is started.
     pub fn wants_projector(&self) -> bool {
-        if self.projector.is_none() {
-            return false;
-        }
         let mut modes: Vec<String> = self.mode_switch.modes.keys().cloned().collect();
         if !modes.iter().any(|mode| mode == "normal") {
             modes.push("normal".to_string());
@@ -627,7 +631,7 @@ pub struct ModeConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Global projector settings (`$CONFIG/hyprmcsr/projector.json`): which widgets
+/// The profile's optional `projector` block: which widgets
 /// are enabled, optional taste overrides and extra custom widgets. The
 /// projector window itself is started once per session; a mode switch only
 /// rewrites its control file.
@@ -972,43 +976,16 @@ pub struct Repositories {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Reads the global projector file; a missing file means all defaults.
-pub fn load_projector(paths: &Paths) -> Result<ProjectorConfig> {
-    load_projector_file(&paths.projector_file)
-}
-
-pub fn load_projector_file(path: &Path) -> Result<ProjectorConfig> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ProjectorConfig::default());
-        }
-        Err(source) => {
-            return Err(Error::Read {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let settings: ProjectorConfig = serde_json::from_str(&raw).map_err(|source| Error::Json {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    validate_projector_config(&settings)?;
-    Ok(settings)
-}
-
 pub fn load_profile(paths: &Paths) -> Result<Profile> {
     let path = &paths.profile_file;
     let raw = fs::read_to_string(path).map_err(|source| Error::Read {
         path: path.clone(),
         source,
     })?;
-    let mut profile: Profile = serde_json::from_str(&raw).map_err(|source| Error::Json {
+    let profile: Profile = serde_json::from_str(&raw).map_err(|source| Error::Json {
         path: path.clone(),
         source,
     })?;
-    profile.projector = Some(load_projector(paths)?);
     validate_profile(&profile)?;
     Ok(profile)
 }
@@ -1018,15 +995,10 @@ pub fn load_profile_file(path: &Path) -> Result<Profile> {
         path: path.to_path_buf(),
         source,
     })?;
-    let mut profile: Profile = serde_json::from_str(&raw).map_err(|source| Error::Json {
+    let profile: Profile = serde_json::from_str(&raw).map_err(|source| Error::Json {
         path: path.to_path_buf(),
         source,
     })?;
-    let projector_file = path
-        .parent()
-        .map(|dir| dir.join("projector.json"))
-        .unwrap_or_else(|| Path::new("projector.json").to_path_buf());
-    profile.projector = Some(load_projector_file(&projector_file)?);
     validate_profile(&profile)?;
     Ok(profile)
 }
@@ -1419,7 +1391,7 @@ fn validate_projector(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
-/// Validates the global `projector.json`: known widget names, positive source
+/// Validates the profile's `projector` block: known widget names, positive source
 /// sizes, integer zooms and headless-free monitor selection.
 pub fn validate_projector_config(settings: &ProjectorConfig) -> Result<()> {
     let monitor = settings.monitor();
@@ -1549,12 +1521,10 @@ fn validate_projector_mode(profile: &Profile, path: &str, config: &ModeConfig) -
             )));
         }
         ProjectorSelection::Widgets(names) => {
-            let settings = profile.projector.as_ref();
+            let settings = profile.projector_settings();
             for (index, name) in names.iter().enumerate() {
                 let known = PROJECTOR_WIDGETS.contains(&name.as_str())
-                    || settings.is_some_and(|settings| {
-                        settings.custom.iter().any(|custom| &custom.name == name)
-                    });
+                    || settings.custom.iter().any(|custom| &custom.name == name);
                 if !known {
                     return Err(Error::Config(format!(
                         "{path}.projector[{index}] names the unknown widget {name:?}"
@@ -2136,7 +2106,7 @@ mod tests {
     }
 
     #[test]
-    fn global_projector_settings_round_trip_and_keep_unknown_fields() {
+    fn projector_settings_round_trip_and_keep_unknown_fields() {
         let raw = r#"{
           "monitor": "secondary",
           "fps": 144,
@@ -2162,14 +2132,25 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_does_not_write_a_projector_block() {
+    fn the_projector_block_lives_in_the_profile_and_is_optional() {
         let mut profile = projector_profile();
-        profile.projector.as_mut().unwrap().monitor = Some("DP-2".into());
+        profile.projector = None;
         let text = serde_json::to_string(&profile).unwrap();
-        assert!(!text.contains("\"layouts\""), "{text}");
-        assert!(!text.contains("\"projector\""), "{text}");
+        assert!(!text.contains("\"projector\":{"), "{text}");
+        // Without a block everything uses the defaults.
+        assert_eq!(profile.projector_settings().monitor(), "primary");
+        assert_eq!(
+            profile.projector_widgets("boat-eye"),
+            DEFAULT_PROJECTOR_WIDGETS.map(String::from)
+        );
+
+        profile.projector = Some(ProjectorConfig {
+            monitor: Some("DP-2".into()),
+            ..Default::default()
+        });
+        let text = serde_json::to_string(&profile).unwrap();
         let back: Profile = serde_json::from_str(&text).unwrap();
-        assert!(back.projector.is_none());
+        assert_eq!(back.projector, profile.projector);
     }
 
     #[test]
