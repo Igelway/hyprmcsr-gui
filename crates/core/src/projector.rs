@@ -58,6 +58,8 @@ pub struct ControlPane {
     pub cursor: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_width: Option<u32>,
 }
 
 /// Where the game window sits inside the capture output.
@@ -287,6 +289,7 @@ pub fn control(
             size: size_field,
             cursor: pane.cursor(),
             overlay: pane.overlay.clone(),
+            overlay_width: pane.overlay_width,
         });
     }
     (
@@ -351,6 +354,7 @@ mod tests {
                 size: None,
                 cursor: true,
                 overlay: None,
+                overlay_width: None,
             }
         );
         assert_eq!(
@@ -363,6 +367,7 @@ mod tests {
                 size: None,
                 cursor: false,
                 overlay: Some("ruler".into()),
+                overlay_width: None,
             }
         );
     }
@@ -468,7 +473,7 @@ mod tests {
     #[test]
     fn eyezoom_derives_position_and_size_from_the_projector() {
         let layout = vec![pane(
-            r#"{"name": "eye", "src": {"center": [30, 1300]}, "dst": "eyezoom", "overlay": "eyezoom"}"#,
+            r#"{"name": "eye", "src": {"center": [30, 1300]}, "dst": "eyezoom", "overlay": "eyezoom", "overlayWidth": 6}"#,
         )];
         let full_hd = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
         let (out, warnings) = control("boat-eye", &layout, &full_hd, "HEADLESS-1");
@@ -479,6 +484,7 @@ mod tests {
         assert_eq!(eye.size, Some([616, 810]));
         assert_eq!(eye.scale, None);
         assert_eq!(eye.overlay.as_deref(), Some("eyezoom"));
+        assert_eq!(eye.overlay_width, Some(6));
 
         // 2560x1440: viewportX 1088, marginX 108, marginY 180.
         let qhd = geometry((384, 16384), (384, 16384), (0, 0), (2560, 1440));

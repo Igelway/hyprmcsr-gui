@@ -628,9 +628,13 @@ pub struct ProjectorPane {
     /// Include the compositor's pointer in this pane's capture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<bool>,
-    /// Unset/`none`, `ruler` (the generated measuring ruler) or a PNG path.
+    /// Unset/`none`, `ruler` (the fixed generated ruler), `eyezoom` (the
+    /// per-pane Toolscreen ruler) or a PNG path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay: Option<String>,
+    /// Labelled columns per side of the `eyezoom` overlay, default 12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_width: Option<u32>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1417,6 +1421,11 @@ fn validate_projector(profile: &Profile) -> Result<()> {
                     .is_some_and(|overlay| overlay.trim().is_empty())
                 {
                     return Err(Error::Config(format!("{path}.overlay must not be empty")));
+                }
+                if pane.overlay_width == Some(0) {
+                    return Err(Error::Config(format!(
+                        "{path}.overlayWidth must be at least 1"
+                    )));
                 }
             }
         }
@@ -2239,6 +2248,33 @@ mod tests {
         layout[1].size = Some([0, 10]);
         let err = validate_profile(&profile).unwrap_err().to_string();
         assert!(err.contains("size must be"), "{err}");
+    }
+
+    #[test]
+    fn overlay_width_is_validated_and_round_trips() {
+        let mut profile = projector_profile();
+        profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap()[1]
+            .overlay_width = Some(6);
+        validate_profile(&profile).unwrap();
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(text.contains(r#""overlayWidth":6"#), "{text}");
+
+        profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .layouts
+            .get_mut("boat-eye")
+            .unwrap()[1]
+            .overlay_width = Some(0);
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("overlayWidth"), "{err}");
     }
 
     #[test]

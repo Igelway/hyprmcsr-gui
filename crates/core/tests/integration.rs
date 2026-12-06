@@ -742,6 +742,7 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
                         size: None,
                         cursor: Some(true),
                         overlay: None,
+                        overlay_width: None,
                         extra: Default::default(),
                     },
                     config::ProjectorPane {
@@ -752,6 +753,7 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
                         size: None,
                         cursor: None,
                         overlay: Some("ruler".into()),
+                        overlay_width: None,
                         extra: Default::default(),
                     },
                 ],
