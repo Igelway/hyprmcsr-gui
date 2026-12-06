@@ -54,8 +54,24 @@ pub fn viewport(win_h: i32, dst: [i32; 2], size: [i32; 2]) -> (i32, i32, i32, i3
     )
 }
 
+/// The source column that screen column `x` (0-based, inside a pane of `dst_w`
+/// pixels) samples: nearest-neighbour, `floor((x + 0.5) * src_w / dst_w)`.
+///
+/// The frag shader computes the texture coordinate of the texel centre,
+/// `u = (x + 0.5) / dst_w`, and `GL_NEAREST` rounds that to
+/// `floor(u * region_w)`. Inside the region the pane origin is a whole number
+/// of texels, so the sampled source column is exactly this function — the
+/// generated EyeZoom ruler uses it to line every box up with one source column.
+#[allow(dead_code)] // the generated EyeZoom ruler uses it (next commit)
+pub fn source_column(x: i32, src_w: i32, dst_w: i32) -> i32 {
+    if src_w <= 0 || dst_w <= 0 {
+        return 0;
+    }
+    (((x as i64) * 2 + 1) * src_w as i64 / (2 * dst_w as i64)) as i32
+}
+
 /// One pane of a projector layout.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Pane {
     pub name: String,
@@ -63,25 +79,18 @@ pub struct Pane {
     pub src: [i32; 4],
     /// Top-left corner in physical pixels of the viewer window.
     pub dst: [i32; 2],
-    /// Positive integers; the pane is drawn `src * scale` pixels big.
-    pub scale: [i32; 2],
+    /// Positive integers; the pane is drawn `src * scale` pixels big. Exactly
+    /// one of `scale` and `size` is given.
+    pub scale: Option<[i32; 2]>,
+    /// Target size in projector pixels, for non-integer magnification. Exactly
+    /// one of `scale` and `size` is given.
+    pub size: Option<[i32; 2]>,
     /// Include the pointer in this pane's capture (`overlay_cursor = 1`).
     pub cursor: bool,
-    /// None/`"none"`, `"ruler"` or a PNG path.
+    /// None/`"none"`, `"ruler"`, `"eyezoom"` or a PNG path.
     pub overlay: Option<String>,
-}
-
-impl Default for Pane {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            src: [0, 0, 0, 0],
-            dst: [0, 0],
-            scale: [1, 1],
-            cursor: false,
-            overlay: None,
-        }
-    }
+    /// Labelled EyeZoom columns per side, default 12.
+    pub overlay_width: Option<i32>,
 }
 
 impl Pane {
@@ -94,8 +103,19 @@ impl Pane {
         }
     }
 
+    /// The drawn size in projector pixels. `parse` guarantees that exactly one
+    /// of `scale` and `size` is set, so the fallback is only for defaults.
     pub fn size(&self) -> [i32; 2] {
-        [self.src[2] * self.scale[0], self.src[3] * self.scale[1]]
+        match (self.size, self.scale) {
+            (Some(size), _) => size,
+            (None, Some(scale)) => [self.src[2] * scale[0], self.src[3] * scale[1]],
+            (None, None) => [self.src[2], self.src[3]],
+        }
+    }
+
+    #[allow(dead_code)] // the generated EyeZoom ruler uses it (next commit)
+    pub fn overlay_width(&self) -> i32 {
+        self.overlay_width.unwrap_or(12).max(1)
     }
 }
 
@@ -135,8 +155,23 @@ impl Control {
             if pane.src[2] <= 0 || pane.src[3] <= 0 {
                 return Err(format!("pane {name:?}: src needs a positive size"));
             }
-            if pane.scale[0] < 1 || pane.scale[1] < 1 {
-                return Err(format!("pane {name:?}: scale must be at least 1"));
+            match (pane.scale, pane.size) {
+                (Some(scale), None) => {
+                    if scale[0] < 1 || scale[1] < 1 {
+                        return Err(format!("pane {name:?}: scale must be at least 1"));
+                    }
+                }
+                (None, Some(size)) => {
+                    if size[0] < 1 || size[1] < 1 {
+                        return Err(format!("pane {name:?}: size must be at least 1"));
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    return Err(format!("pane {name:?}: give scale or size, not both"));
+                }
+                (None, None) => {
+                    return Err(format!("pane {name:?}: needs scale or size"));
+                }
             }
         }
         Ok(control)
@@ -218,7 +253,7 @@ mod tests {
         assert_eq!(control.capture.as_deref(), Some("HEADLESS-1"));
         assert_eq!(control.capture_size, Some([384, 16384]));
         assert_eq!(control.panes.len(), 2);
-        assert_eq!(control.panes[1].scale, [12, 2]);
+        assert_eq!(control.panes[1].scale, Some([12, 2]));
         assert_eq!(control.panes[1].overlay.as_deref(), Some("ruler"));
         assert!(!control.panes[1].cursor);
         assert_eq!(control.panes[1].size(), [720, 540 * 2]);
@@ -244,13 +279,63 @@ mod tests {
     fn invalid_files_are_rejected() {
         for bad in [
             "not json",
-            r#"{"panes": [{"src": [0, 0, 0, 10]}]}"#,
+            r#"{"panes": [{"src": [0, 0, 0, 10], "scale": [1, 1]}]}"#,
             r#"{"panes": [{"src": [0, 0, 10, 10], "scale": [0, 1]}]}"#,
-            r#"{"panes": [{"src": [-1, 0, 10, 10]}]}"#,
+            r#"{"panes": [{"src": [-1, 0, 10, 10], "scale": [1, 1]}]}"#,
             r#"{"panes": [{"src": [0, 0, 10, 10], "scale": [12]}]}"#,
+            // Neither, both, or a non-positive target size.
+            r#"{"panes": [{"src": [0, 0, 10, 10]}]}"#,
+            r#"{"panes": [{"src": [0, 0, 10, 10], "scale": [2, 2], "size": [20, 20]}]}"#,
+            r#"{"panes": [{"src": [0, 0, 10, 10], "size": [0, 20]}]}"#,
         ] {
             assert!(Control::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_pane_size_replaces_the_integer_scale() {
+        let control = Control::parse(
+            r#"{"panes": [
+                {"name": "eye", "src": [177, 7542, 30, 1300], "size": [616, 810],
+                 "overlay": "eyezoom", "overlayWidth": 4}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(control.panes[0].scale, None);
+        assert_eq!(control.panes[0].size, Some([616, 810]));
+        assert_eq!(control.panes[0].size(), [616, 810]);
+        assert_eq!(control.panes[0].overlay_width(), 4);
+        // The default matches Toolscreen's `overlayWidth = 12`.
+        let default =
+            Control::parse(r#"{"panes": [{"src": [0, 0, 30, 1300], "size": [616, 810]}]}"#)
+                .unwrap();
+        assert_eq!(default.panes[0].overlay_width(), 12);
+    }
+
+    #[test]
+    fn the_column_mapping_is_nearest_neighbour_with_texel_centres() {
+        // The EyeZoom strip: 30 source columns over a 616 px panel.
+        assert_eq!(source_column(0, 30, 616), 0);
+        assert_eq!(source_column(61, 30, 616), 2);
+        assert_eq!(source_column(62, 30, 616), 3);
+        assert_eq!(source_column(81, 30, 616), 3);
+        assert_eq!(source_column(82, 30, 616), 4);
+        // The exact centre falls on the boundary between columns 14 and 15.
+        assert_eq!(source_column(307, 30, 616), 14);
+        assert_eq!(source_column(308, 30, 616), 15);
+        assert_eq!(source_column(615, 30, 616), 29);
+        // Every column is sampled exactly once and in order.
+        let columns: Vec<i32> = (0..616).map(|x| source_column(x, 30, 616)).collect();
+        assert_eq!(columns[0], 0);
+        assert_eq!(*columns.last().unwrap(), 29);
+        assert!(columns.windows(2).all(|pair| pair[0] <= pair[1]));
+        for column in 0..30 {
+            assert!(columns.contains(&column), "column {column} missing");
+        }
+        // 2x magnification: each source column covers two screen columns.
+        assert_eq!(source_column(0, 30, 60), 0);
+        assert_eq!(source_column(1, 30, 60), 0);
+        assert_eq!(source_column(2, 30, 60), 1);
     }
 
     #[test]
@@ -288,8 +373,8 @@ mod tests {
     fn disjoint_panes_get_their_own_regions() {
         let control = Control::parse(
             r#"{"visible": true, "capture": "HEADLESS-1", "panes": [
-                {"name": "top", "src": [0, 0, 384, 100]},
-                {"name": "pie", "src": [100, 16200, 100, 100], "cursor": false}
+                {"name": "top", "src": [0, 0, 384, 100], "scale": [1, 1]},
+                {"name": "pie", "src": [100, 16200, 100, 100], "cursor": false, "scale": [1, 1]}
             ]}"#,
         )
         .unwrap();

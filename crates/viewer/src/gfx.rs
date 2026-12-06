@@ -47,6 +47,10 @@ const VS: &str =
 // The capture is already the region, so the fragment shader only selects the
 // pane inside it (row 0 is the top of the screen), flips the texture and swaps
 // R/B (XRGB8888 bytes are B,G,R,x).
+//
+// `uv` is the texel centre `(x + 0.5) / dst_w` of the destination viewport;
+// with GL_NEAREST that samples source column `floor((x + 0.5) * src_w / dst_w)`
+// (see `control::source_column`), also for the non-integer EyeZoom size.
 const FS: &str = "precision highp float; varying vec2 uv; uniform sampler2D t; uniform vec4 rect; void main(){ vec2 v = vec2(rect.x + uv.x*rect.z, rect.y + (1.0-uv.y)*rect.w); gl_FragColor = vec4(texture2D(t, v).bgr, 1.0); }";
 
 const OFS: &str = "precision mediump float; varying vec2 uv; uniform sampler2D o; void main(){ gl_FragColor = texture2D(o, vec2(uv.x, 1.0-uv.y)); }";
