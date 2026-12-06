@@ -16,10 +16,10 @@ use crate::mcsrlauncher;
 use crate::observer::Engine;
 use crate::paths::Paths;
 use crate::prism::PrismContext;
+use crate::projector_process;
 use crate::protocol::WrapperReport;
 use crate::session;
 use crate::state::StateStore;
-use crate::projector_process;
 
 #[derive(Debug, Clone, Default)]
 pub struct BeforeState {
@@ -183,7 +183,12 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
             .flatten()
             .map(|monitor| monitor.name);
         let monitor = profile.projector.as_ref().and_then(|projector| {
-            projector_process::resolve_projector_monitor(projector, profile, hypr, physical.as_deref())
+            projector_process::resolve_projector_monitor(
+                projector,
+                profile,
+                hypr,
+                physical.as_deref(),
+            )
         });
         match monitor {
             Some(monitor) => {

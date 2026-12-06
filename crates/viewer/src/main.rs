@@ -303,7 +303,11 @@ impl ApplicationHandler<Frame> for App {
         }
         // Release the frame's buffer (or let a stale thread notice that its
         // acknowledgement channel is gone) before any redraw.
-        let ack = if current { self.ack(frame.region) } else { None };
+        let ack = if current {
+            self.ack(frame.region)
+        } else {
+            None
+        };
         drop(frame);
         if let Some(ack) = ack {
             let _ = ack.send(());

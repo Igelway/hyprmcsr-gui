@@ -80,7 +80,11 @@ pub fn is_headless(name: &str) -> bool {
     name.trim().to_ascii_uppercase().starts_with("HEADLESS-")
 }
 
-fn secondary_monitor(profile: &Profile, hypr: &Hyprland, game_monitor: Option<&str>) -> Option<String> {
+fn secondary_monitor(
+    profile: &Profile,
+    hypr: &Hyprland,
+    game_monitor: Option<&str>,
+) -> Option<String> {
     let monitors: Vec<_> = hypr
         .monitors()
         .ok()?
@@ -100,7 +104,11 @@ fn secondary_monitor(profile: &Profile, hypr: &Hyprland, game_monitor: Option<&s
     monitors.into_iter().next().map(|monitor| monitor.name)
 }
 
-fn primary_monitor(profile: &Profile, hypr: &Hyprland, game_monitor: Option<&str>) -> Option<String> {
+fn primary_monitor(
+    profile: &Profile,
+    hypr: &Hyprland,
+    game_monitor: Option<&str>,
+) -> Option<String> {
     let monitors: Vec<_> = hypr
         .monitors()
         .ok()?
