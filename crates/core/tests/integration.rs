@@ -726,40 +726,13 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
             ModeConfig {
                 size: Some("384x16384".into()),
                 virtual_output: Some(true),
-                projector: Some("boat-eye".into()),
+                projector: Some(config::ProjectorSelection::Widgets(vec![
+                    "game".into(),
+                    "eyeZoom".into(),
+                ])),
                 ..Default::default()
             },
         );
-        profile.projector = Some(config::ProjectorConfig {
-            layouts: std::collections::BTreeMap::from([(
-                "boat-eye".to_string(),
-                vec![
-                    config::ProjectorPane {
-                        name: Some("game".into()),
-                        src: config::ProjectorSrc::Band("band".into()),
-                        dst: config::ProjectorDst::Keyword("center".into()),
-                        scale: None,
-                        size: None,
-                        cursor: Some(true),
-                        overlay: None,
-                        overlay_width: None,
-                        extra: Default::default(),
-                    },
-                    config::ProjectorPane {
-                        name: Some("eye".into()),
-                        src: config::ProjectorSrc::Rect([162, 7922, 60, 540]),
-                        dst: config::ProjectorDst::Point([48, 0]),
-                        scale: Some([12, 2]),
-                        size: None,
-                        cursor: None,
-                        overlay: Some("eyezoom".into()),
-                        overlay_width: None,
-                        extra: Default::default(),
-                    },
-                ],
-            )]),
-            ..Default::default()
-        });
     });
 
     let store = StateStore::from_paths(&fixture.paths);
@@ -794,10 +767,10 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
     assert_eq!(panes[0]["src"], serde_json::json!([0, 7652, 384, 1080]));
     assert_eq!(panes[0]["dst"], serde_json::json!([768, 0]));
     assert_eq!(panes[0]["cursor"], serde_json::json!(true));
-    assert_eq!(panes[1]["name"], serde_json::json!("eye"));
-    assert_eq!(panes[1]["src"], serde_json::json!([162, 7922, 60, 540]));
-    assert_eq!(panes[1]["dst"], serde_json::json!([48, 0]));
-    assert_eq!(panes[1]["scale"], serde_json::json!([12, 2]));
+    assert_eq!(panes[1]["name"], serde_json::json!("eyeZoom"));
+    assert_eq!(panes[1]["src"], serde_json::json!([177, 7542, 30, 1300]));
+    assert_eq!(panes[1]["dst"], serde_json::json!([76, 135]));
+    assert_eq!(panes[1]["size"], serde_json::json!([616, 810]));
     assert_eq!(panes[1]["overlay"], serde_json::json!("eyezoom"));
     assert_eq!(panes[1]["overlayBoxHeight"], serde_json::json!(50));
 

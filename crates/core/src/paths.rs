@@ -85,6 +85,7 @@ pub struct Paths {
     pub profile: String,
     pub profile_file: PathBuf,
     pub repositories_file: PathBuf,
+    pub projector_file: PathBuf,
     pub state_dir: PathBuf,
 }
 
@@ -104,6 +105,7 @@ impl Paths {
 
         let profile_file = config_root.join(format!("{profile}.profile.json"));
         let repositories_file = config_root.join("repositories.json");
+        let projector_file = config_root.join("projector.json");
         let state_dir = match state_dir_from_config(&profile_file)? {
             Some(dir) => dir,
             None => default_state_dir(&env, &profile),
@@ -120,6 +122,7 @@ impl Paths {
             profile,
             profile_file,
             repositories_file,
+            projector_file,
             state_dir,
         })
     }

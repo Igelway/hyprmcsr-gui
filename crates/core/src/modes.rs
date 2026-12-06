@@ -449,15 +449,16 @@ fn update_projector(
     game_monitor: Option<&str>,
     game_output: &Monitor,
 ) {
-    let Some(projector_config) = profile.projector.as_ref() else {
+    let Some(settings) = profile.projector.as_ref() else {
         return;
     };
-    let Some((layout_name, layout)) = profile.projector_layout(mode) else {
+    let widgets = profile.projector_widgets(mode);
+    if widgets.is_empty() {
         if let Err(err) = projector_process::write_control(store, &ControlFile::hidden()) {
             warn!(%err, "could not hide the projector");
         }
         return;
-    };
+    }
     if !projector_process::running(store) {
         warn!(
             mode,
@@ -465,7 +466,7 @@ fn update_projector(
         );
     }
     let Some(monitor_name) =
-        projector_process::resolve_projector_monitor(projector_config, profile, hypr, game_monitor)
+        projector_process::resolve_projector_monitor(settings, profile, hypr, game_monitor)
     else {
         warn!(mode, "no monitor to show the projector on");
         return;
@@ -508,7 +509,27 @@ fn update_projector(
             monitor.height.round().max(1.0) as u32,
         ),
     };
-    let (control, warnings) = projector::control(layout_name, layout, &geometry, &game_output.name);
+    let minecraft_root = store
+        .read(crate::state::MINECRAFT_ROOT)
+        .ok()
+        .flatten()
+        .filter(|root| !root.is_empty());
+    let configured = projector::read_gui_scale(minecraft_root.as_deref().map(std::path::Path::new));
+    let gui_scale = projector::effective_gui_scale(window.0, window.1, configured);
+    let shows_game = widgets.iter().any(|widget| widget == "game");
+    let game = if virtual_mode && shows_game {
+        projector::game_rect(&geometry, true, false)
+    } else if !virtual_mode && game_monitor == Some(monitor_name.as_str()) {
+        projector::game_rect(&geometry, false, true)
+    } else {
+        None
+    };
+    let specs = projector::widget_specs(settings, &widgets, &geometry, gui_scale);
+    let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs);
+    for warning in warnings {
+        warn!("{warning}");
+    }
+    let (control, warnings) = projector::control(&placed, &geometry, &game_output.name);
     for warning in warnings {
         warn!("{warning}");
     }

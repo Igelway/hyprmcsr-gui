@@ -1,11 +1,16 @@
-//! Turns a projector layout into the viewer's control file
-//! (`$STATE_DIR/projector.json`): which rectangle of the capture output goes
-//! where in the projector window. Pure functions, so the mapping is tested
-//! without Hyprland or Wayland.
+//! Computes where projector widgets come from and where they go, then turns
+//! that into the viewer's control file (`$STATE_DIR/projector.json`): which
+//! rectangle of the capture output goes where in the projector window. Pure
+//! functions, so the mapping is tested without Hyprland or Wayland.
+
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ProjectorDst, ProjectorPane, ProjectorSrc};
+use crate::config::{ProjectorAnchor, ProjectorConfig, WidgetOverride};
+
+/// The built-in widgets, in their default order.
+pub const WIDGETS: [&str; 4] = ["game", "eyeZoom", "pie", "eCounter"];
 
 /// The control file the viewer polls.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,8 +28,8 @@ pub struct ControlFile {
 }
 
 impl ControlFile {
-    /// Black: no capture, no panes. The initial file at preload and the state
-    /// of every mode without a projector layout.
+    /// Black: no capture, no panes. The initial file at preload and every mode
+    /// that shows no widgets.
     pub fn hidden() -> Self {
         Self {
             visible: false,
@@ -82,7 +87,7 @@ pub struct Geometry {
 /// A rectangle in game or capture pixels; `i64` so centring offsets (negative
 /// when the window is larger than the monitor) cannot overflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Rect {
+pub struct Rect {
     x: i64,
     y: i64,
     w: i64,
@@ -90,13 +95,12 @@ struct Rect {
 }
 
 impl Rect {
+    fn new(x: i64, y: i64, w: i64, h: i64) -> Self {
+        Self { x, y, w, h }
+    }
+
     fn from_array([x, y, w, h]: [i32; 4]) -> Self {
-        Self {
-            x: x as i64,
-            y: y as i64,
-            w: w as i64,
-            h: h as i64,
-        }
+        Self::new(x as i64, y as i64, w as i64, h as i64)
     }
 
     fn right(&self) -> i64 {
@@ -106,22 +110,9 @@ impl Rect {
     fn bottom(&self) -> i64 {
         self.y + self.h
     }
-}
 
-/// Toolscreen's EyeZoom panel (`useCustomSizePosition = false`): centred on the
-/// projector, `viewportX/10` in from the sides and `screenH/8` from top and
-/// bottom, where `viewportX = (screenW - windowW) / 2`.
-fn eyezoom_panel(geometry: &Geometry) -> Rect {
-    let screen_w = geometry.projector.0 as i64;
-    let screen_h = geometry.projector.1 as i64;
-    let viewport_x = ((screen_w - geometry.window.0 as i64) / 2).max(0);
-    let margin_x = viewport_x / 10;
-    let margin_y = screen_h / 8;
-    Rect {
-        x: margin_x,
-        y: margin_y,
-        w: (viewport_x - 2 * margin_x).max(1),
-        h: (screen_h - 2 * margin_y).max(1),
+    fn area(&self) -> i64 {
+        self.w.max(0) * self.h.max(0)
     }
 }
 
@@ -129,14 +120,6 @@ fn eyezoom_panel(geometry: &Geometry) -> Rect {
 /// (50 px at 1080p, font size 42).
 fn overlay_box_height(monitor_h: u32) -> u32 {
     ((50.0 * monitor_h as f64 / 1080.0).round() as u32).max(1)
-}
-
-/// The pane's target size: an explicit `size`, otherwise `src * scale`.
-fn target_size(pane: &ProjectorPane, source: &Rect, scale: [u32; 2]) -> (i64, i64) {
-    match pane.size {
-        Some([w, h]) => (w as i64, h as i64),
-        None => (source.w * scale[0] as i64, source.h * scale[1] as i64),
-    }
 }
 
 /// The `"band"`: the part of the window the projector monitor would show with
@@ -149,90 +132,633 @@ fn band(geometry: &Geometry) -> Rect {
     let h = (geometry.window.1 as i64)
         .min(geometry.projector.1 as i64)
         .min(geometry.capture.1 as i64);
-    Rect {
-        x: (geometry.window.0 as i64 - w) / 2,
-        y: (geometry.window.1 as i64 - h) / 2,
+    Rect::new(
+        (geometry.window.0 as i64 - w) / 2,
+        (geometry.window.1 as i64 - h) / 2,
         w,
         h,
+    )
+}
+
+/// The game rect that reserves space on the projector: the band when a virtual
+/// mode shows the game, the window rect when the projector is on the game's
+/// monitor, otherwise `None` (the whole monitor is free).
+pub fn game_rect(
+    geometry: &Geometry,
+    virtual_mode: bool,
+    projector_on_game_monitor: bool,
+) -> Option<Rect> {
+    if virtual_mode {
+        let source = band(geometry);
+        Some(Rect::new(
+            (geometry.projector.0 as i64 - source.w) / 2,
+            (geometry.projector.1 as i64 - source.h) / 2,
+            source.w,
+            source.h,
+        ))
+    } else if projector_on_game_monitor {
+        Some(Rect::new(
+            geometry.origin.0,
+            geometry.origin.1,
+            geometry.window.0 as i64,
+            geometry.window.1 as i64,
+        ))
+    } else {
+        None
     }
 }
 
-/// The control file for one layout. Panes that lie completely outside the
+/// Toolscreen's EyeZoom panel inside a free region: `w/10` in from the sides
+/// and `h/8` from top and bottom.
+fn eyezoom_panel(region: Rect) -> Rect {
+    let margin_x = region.w / 10;
+    let margin_y = region.h / 8;
+    Rect::new(
+        region.x + margin_x,
+        region.y + margin_y,
+        (region.w - 2 * margin_x).max(1),
+        (region.h - 2 * margin_y).max(1),
+    )
+}
+
+/// The effective GUI scale: the configured ceiling, lowered while the
+/// framebuffer is too small (1.16.1 counts down while `W/s >= 320` and
+/// `H/s >= 240`). `0` (auto) starts at the vanilla maximum 4.
+pub fn effective_gui_scale(window_w: u32, window_h: u32, configured: u32) -> u32 {
+    let mut scale = if configured == 0 {
+        4
+    } else {
+        configured.max(1)
+    };
+    while scale > 1 && (window_w / scale < 320 || window_h / scale < 240) {
+        scale -= 1;
+    }
+    scale.max(1)
+}
+
+/// Reads `guiScale` from `<minecraft_root>/options.txt`; missing file or line
+/// means auto (`0`).
+pub fn read_gui_scale(minecraft_root: Option<&Path>) -> u32 {
+    let Some(root) = minecraft_root else {
+        return 0;
+    };
+    let Ok(text) = std::fs::read_to_string(root.join("options.txt")) else {
+        return 0;
+    };
+    text.lines()
+        .find_map(|line| line.strip_prefix("guiScale:"))
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The computed source rects in game-window pixels. The game band needs the
+/// capture geometry and is added by [`widget_specs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sources {
+    pub eye_zoom: Rect,
+    pub pie: Rect,
+    pub e_counter: Rect,
+}
+
+/// Computes the widget source rects for a window and effective GUI scale.
+///
+/// Only `s = 1` is verified (Boat Eye at 384 px width). The `s`-scaled forms
+/// assume the vanilla 1.16.1 F3 layout and are **unverified** for other GUI
+/// scales: check a screenshot of the headless output before trusting them.
+pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
+    let s = gui_scale.max(1) as i64;
+    let eye_h = window_h.min(1300) as i64;
+    Sources {
+        eye_zoom: Rect::new(
+            (window_w as i64 - 30) / 2,
+            (window_h as i64 - eye_h) / 2,
+            30,
+            eye_h,
+        ),
+        pie: Rect::new(
+            window_w as i64 - 330 * s,
+            window_h as i64 - 400 * s,
+            319 * s,
+            169 * s,
+        ),
+        e_counter: Rect::new(14 * s, 38 * s, 23 * s, 7 * s),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Builtin {
+    Game,
+    EyeZoom,
+    Pie,
+    ECounter,
+}
+
+impl Builtin {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "game" => Some(Self::Game),
+            "eyeZoom" => Some(Self::EyeZoom),
+            "pie" => Some(Self::Pie),
+            "eCounter" => Some(Self::ECounter),
+            _ => None,
+        }
+    }
+}
+
+/// One widget before placement: its computed or overridden source, plus the
+/// optional explicit anchor/zoom that takes it out of the automatic layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WidgetSpec {
+    name: String,
+    builtin: Option<Builtin>,
+    src: Rect,
+    cursor: bool,
+    overlay: Option<String>,
+    overlay_width: Option<u32>,
+    anchor: Option<ProjectorAnchor>,
+    offset: [i64; 2],
+    zoom: Option<[u32; 2]>,
+}
+
+impl WidgetSpec {
+    fn target(&self, zoom: [u32; 2]) -> (i64, i64) {
+        (self.src.w * zoom[0] as i64, self.src.h * zoom[1] as i64)
+    }
+}
+
+/// Builds the widget list for a mode from the global settings and the mode's
+/// widget names. A source override replaces the computed rect.
+pub fn widget_specs(
+    settings: &ProjectorConfig,
+    names: &[String],
+    geometry: &Geometry,
+    gui_scale: u32,
+) -> Vec<WidgetSpec> {
+    let computed = sources(geometry.window.0, geometry.window.1, gui_scale);
+    let mut specs = Vec::new();
+    for name in names {
+        let builtin = Builtin::from_name(name);
+        let custom = settings.custom.iter().find(|custom| &custom.name == name);
+        let (src, mut cursor, overlay, mut overlay_width, mut anchor, mut offset, mut zoom) =
+            match (builtin, custom) {
+                (Some(Builtin::Game), _) => (band(geometry), true, None, None, None, [0, 0], None),
+                (Some(Builtin::EyeZoom), _) => (
+                    computed.eye_zoom,
+                    false,
+                    Some("eyezoom".to_string()),
+                    None,
+                    None,
+                    [0, 0],
+                    None,
+                ),
+                (Some(Builtin::Pie), _) => (computed.pie, false, None, None, None, [0, 0], None),
+                (Some(Builtin::ECounter), _) => {
+                    (computed.e_counter, false, None, None, None, [0, 0], None)
+                }
+                (None, Some(custom)) => (
+                    Rect::from_array(custom.src),
+                    custom.cursor.unwrap_or(false),
+                    None,
+                    custom.overlay_width,
+                    Some(custom.anchor),
+                    custom
+                        .offset
+                        .map(|o| [o[0] as i64, o[1] as i64])
+                        .unwrap_or([0, 0]),
+                    custom.zoom,
+                ),
+                (None, None) => continue,
+            };
+
+        let over = settings.overrides.get(name);
+        if let Some(over) = over {
+            apply_override(
+                over,
+                &mut cursor,
+                &mut overlay_width,
+                &mut anchor,
+                &mut offset,
+                &mut zoom,
+            );
+        }
+        let src = over
+            .and_then(|over| over.src)
+            .map(Rect::from_array)
+            .unwrap_or(src);
+        specs.push(WidgetSpec {
+            name: name.clone(),
+            builtin,
+            src,
+            cursor,
+            overlay,
+            overlay_width,
+            anchor,
+            offset,
+            zoom,
+        });
+    }
+    specs
+}
+
+fn apply_override(
+    over: &WidgetOverride,
+    cursor: &mut bool,
+    overlay_width: &mut Option<u32>,
+    anchor: &mut Option<ProjectorAnchor>,
+    offset: &mut [i64; 2],
+    zoom: &mut Option<[u32; 2]>,
+) {
+    if let Some(value) = over.cursor {
+        *cursor = value;
+    }
+    if let Some(value) = over.overlay_width {
+        *overlay_width = Some(value);
+    }
+    if let Some(value) = over.anchor {
+        *anchor = Some(value);
+    }
+    if let Some(value) = over.offset {
+        *offset = [value[0] as i64, value[1] as i64];
+    }
+    if let Some(value) = over.zoom {
+        *zoom = Some(value);
+    }
+}
+
+/// A pane after placement, still in game-window pixels; [`control`] applies the
+/// capture offset and clips it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedPane {
+    name: String,
+    src: Rect,
+    dst: [i64; 2],
+    scale: Option<[u32; 2]>,
+    size: Option<[i64; 2]>,
+    cursor: bool,
+    overlay: Option<String>,
+    overlay_width: Option<u32>,
+    overlay_box_height: Option<u32>,
+}
+
+impl PlacedPane {
+    fn rect(&self) -> Rect {
+        let (w, h) = match self.size {
+            Some(size) => (size[0], size[1]),
+            None => self
+                .scale
+                .map(|scale| (self.src.w * scale[0] as i64, self.src.h * scale[1] as i64))
+                .unwrap_or((self.src.w, self.src.h)),
+        };
+        Rect::new(self.dst[0], self.dst[1], w, h)
+    }
+}
+
+fn scaled_offset(monitor_h: u32, offset: [i64; 2]) -> [i64; 2] {
+    let factor = monitor_h as f64 / 1080.0;
+    [
+        (offset[0] as f64 * factor).round() as i64,
+        (offset[1] as f64 * factor).round() as i64,
+    ]
+}
+
+fn anchored_dst(
+    monitor: (u32, u32),
+    target: (i64, i64),
+    anchor: ProjectorAnchor,
+    offset: [i64; 2],
+) -> [i64; 2] {
+    let (screen_w, screen_h) = (monitor.0 as i64, monitor.1 as i64);
+    let offset = scaled_offset(monitor.1, offset);
+    match anchor {
+        ProjectorAnchor::Center => [
+            (screen_w - target.0) / 2 + offset[0],
+            (screen_h - target.1) / 2 + offset[1],
+        ],
+        ProjectorAnchor::TopLeft => [offset[0], offset[1]],
+        ProjectorAnchor::TopRight => [screen_w - target.0 - offset[0], offset[1]],
+        ProjectorAnchor::BottomLeft => [offset[0], screen_h - target.1 - offset[1]],
+        ProjectorAnchor::BottomRight => [
+            screen_w - target.0 - offset[0],
+            screen_h - target.1 - offset[1],
+        ],
+    }
+}
+
+fn free_regions(monitor: (u32, u32), reserved: Option<Rect>) -> Vec<Rect> {
+    let (screen_w, screen_h) = (monitor.0 as i64, monitor.1 as i64);
+    let Some(game) = reserved else {
+        return vec![Rect::new(0, 0, screen_w, screen_h)];
+    };
+    let left = game.x.clamp(0, screen_w);
+    let right = game.right().clamp(0, screen_w);
+    let top = game.y.clamp(0, screen_h);
+    let bottom = game.bottom().clamp(0, screen_h);
+    let mut regions = vec![
+        Rect::new(0, 0, left, screen_h),
+        Rect::new(right, 0, screen_w - right, screen_h),
+        Rect::new(left, 0, right - left, top),
+        Rect::new(left, bottom, right - left, screen_h - bottom),
+    ];
+    regions.retain(|region| region.w >= 32 && region.h >= 32);
+    // Stable sort: equal areas keep left, right, top, bottom.
+    regions.sort_by_key(|region| std::cmp::Reverse(region.area()));
+    regions
+}
+
+fn stack_size(widget: Builtin, k: u32) -> (i64, i64) {
+    match widget {
+        Builtin::Pie => (319 * k as i64, 338 * k as i64),
+        Builtin::ECounter => (184 * k as i64, 56 * k as i64),
+        _ => (0, 0),
+    }
+}
+
+fn spec_stack_size(spec: &WidgetSpec, k: u32) -> (i64, i64) {
+    if let Some(zoom) = spec.zoom {
+        spec.target(zoom)
+    } else {
+        spec.builtin.map(|b| stack_size(b, k)).unwrap_or((0, 0))
+    }
+}
+
+fn stack_fits(specs: &[&WidgetSpec], region: Rect, gap: i64, k: u32) -> bool {
+    if specs.is_empty() {
+        return false;
+    }
+    let mut width = 0;
+    let mut height = 0;
+    for (index, spec) in specs.iter().enumerate() {
+        let (w, h) = spec_stack_size(spec, k);
+        width = width.max(w);
+        height += h;
+        if index > 0 {
+            height += gap;
+        }
+    }
+    // 80 % of the region, without floating point.
+    width * 5 <= region.w * 4 && height * 5 <= region.h * 4
+}
+
+/// Places the widgets on the projector. Deterministic and without I/O.
+///
+/// `game_rect` is the space the game window occupies (see [`game_rect`]); the
+/// built-in widgets share the free regions around it. Widgets with an explicit
+/// anchor and custom widgets are placed exactly as configured and may overlap
+/// the automatic ones. The returned warnings are meant for the log (once per
+/// mode switch).
+pub fn place(
+    mode: &str,
+    monitor: (u32, u32),
+    game: Option<Rect>,
+    widgets: &[WidgetSpec],
+) -> (Vec<PlacedPane>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut placed: Vec<Option<PlacedPane>> = vec![None; widgets.len()];
+
+    // Explicit anchors (overrides and custom widgets) first.
+    for (index, spec) in widgets.iter().enumerate() {
+        let Some(anchor) = spec.anchor else {
+            continue;
+        };
+        let zoom = spec.zoom.unwrap_or([1, 1]);
+        let target = spec.target(zoom);
+        placed[index] = Some(PlacedPane {
+            name: spec.name.clone(),
+            src: spec.src,
+            dst: anchored_dst(monitor, target, anchor, spec.offset),
+            scale: Some(zoom),
+            size: None,
+            cursor: spec.cursor,
+            overlay: spec.overlay.clone(),
+            overlay_width: spec.overlay_width,
+            overlay_box_height: spec
+                .overlay
+                .as_deref()
+                .map(str::trim)
+                .filter(|overlay| *overlay == "eyezoom")
+                .map(|_| overlay_box_height(monitor.1)),
+        });
+    }
+
+    let auto = |builtin: Builtin| {
+        widgets
+            .iter()
+            .position(|spec| spec.builtin == Some(builtin) && spec.anchor.is_none())
+    };
+    let game_index = auto(Builtin::Game);
+    let eye_index = auto(Builtin::EyeZoom);
+    let pie_index = auto(Builtin::Pie);
+    let e_index = auto(Builtin::ECounter);
+
+    // The game widget is centred 1:1 (or with its override zoom) and reserves
+    // the space the free regions are computed around.
+    let mut reserved = game;
+    if let Some(index) = game_index {
+        let spec = &widgets[index];
+        let zoom = spec.zoom.unwrap_or([1, 1]);
+        let target = spec.target(zoom);
+        let dst = [
+            (monitor.0 as i64 - target.0) / 2,
+            (monitor.1 as i64 - target.1) / 2,
+        ];
+        let pane = PlacedPane {
+            name: spec.name.clone(),
+            src: spec.src,
+            dst,
+            scale: Some(zoom),
+            size: None,
+            cursor: spec.cursor,
+            overlay: spec.overlay.clone(),
+            overlay_width: spec.overlay_width,
+            overlay_box_height: None,
+        };
+        reserved = Some(pane.rect());
+        placed[index] = Some(pane);
+    } else if let Some(index) = widgets
+        .iter()
+        .position(|spec| spec.builtin == Some(Builtin::Game))
+    {
+        if let Some(pane) = &placed[index] {
+            reserved = Some(pane.rect());
+        }
+    }
+
+    let regions = free_regions(monitor, reserved);
+
+    // EyeZoom takes the largest region with Toolscreen's panel formula.
+    if let Some(index) = eye_index {
+        let spec = &widgets[index];
+        if let Some(region) = regions.first().copied() {
+            let panel = eyezoom_panel(region);
+            let (dst, scale, size) = if let Some(zoom) = spec.zoom {
+                ([panel.x, panel.y], Some(zoom), None)
+            } else {
+                ([panel.x, panel.y], None, Some([panel.w, panel.h]))
+            };
+            placed[index] = Some(PlacedPane {
+                name: spec.name.clone(),
+                src: spec.src,
+                dst,
+                scale,
+                size,
+                cursor: spec.cursor,
+                overlay: spec.overlay.clone(),
+                overlay_width: spec.overlay_width,
+                overlay_box_height: Some(overlay_box_height(monitor.1)),
+            });
+        } else {
+            warnings.push(format!("eyeZoom does not fit in mode {mode}"));
+        }
+    }
+
+    // Pie and E counter stack in the next region, or the largest one when
+    // EyeZoom is absent.
+    let mut stack: Vec<usize> = [pie_index, e_index].into_iter().flatten().collect();
+    if !stack.is_empty() {
+        let region = if eye_index.is_some() {
+            regions.get(1).or(regions.first()).copied()
+        } else {
+            regions.first().copied()
+        };
+        if let Some(region) = region {
+            let gap = ((24.0 * monitor.1 as f64 / 1080.0).round() as i64).max(0);
+            let refs = |indices: &[usize]| {
+                indices
+                    .iter()
+                    .map(|index| &widgets[*index])
+                    .collect::<Vec<_>>()
+            };
+            // An explicit zoom replaces the shared k, so it cannot grow with k.
+            let fixed_zoom = stack.iter().any(|index| widgets[*index].zoom.is_some());
+            let mut k = 0;
+            if fixed_zoom {
+                if stack_fits(&refs(&stack), region, gap, 1) {
+                    k = 1;
+                }
+            } else {
+                while k < 64 && stack_fits(&refs(&stack), region, gap, k + 1) {
+                    k += 1;
+                }
+            }
+            if k == 0 {
+                // Even 1x does not fit: drop the widgets that are too large on
+                // their own, then (if the stack alone is too tall) the pie.
+                let max_w = region.w * 4 / 5;
+                let max_h = region.h * 4 / 5;
+                let before = stack.clone();
+                stack.retain(|index| {
+                    let spec = &widgets[*index];
+                    let (w, h) = spec_stack_size(spec, 1);
+                    let fits = w <= max_w && h <= max_h;
+                    if !fits {
+                        warnings.push(format!("{} does not fit in mode {mode}", spec.name));
+                    }
+                    fits
+                });
+                if stack.len() == before.len() && !stack.is_empty() {
+                    // Each widget fits alone, but the stack does not.
+                    let dropped = stack.remove(0);
+                    warnings.push(format!(
+                        "{} does not fit in mode {mode}",
+                        widgets[dropped].name
+                    ));
+                }
+                if fixed_zoom {
+                    if stack_fits(&refs(&stack), region, gap, 1) {
+                        k = 1;
+                    }
+                } else {
+                    while k < 64 && stack_fits(&refs(&stack), region, gap, k + 1) {
+                        k += 1;
+                    }
+                }
+            }
+            if k > 0 {
+                // Pie above E counter, even if the specs list them differently.
+                stack.sort_by_key(|index| match widgets[*index].builtin {
+                    Some(Builtin::Pie) => 0,
+                    Some(Builtin::ECounter) => 1,
+                    _ => 2,
+                });
+                let sizes: Vec<(i64, i64)> = stack
+                    .iter()
+                    .map(|index| spec_stack_size(&widgets[*index], k))
+                    .collect();
+                let width = sizes.iter().map(|size| size.0).max().unwrap_or(0);
+                let height = sizes.iter().map(|size| size.1).sum::<i64>()
+                    + gap * (sizes.len().saturating_sub(1)) as i64;
+                let mut y = region.y + (region.h - height) / 2;
+                let x = region.x + (region.w - width) / 2;
+                for (index, (w, h)) in stack.iter().zip(sizes) {
+                    let spec = &widgets[*index];
+                    let scale = spec.zoom.unwrap_or_else(|| match spec.builtin {
+                        Some(Builtin::Pie) => [k, 2 * k],
+                        Some(Builtin::ECounter) => [8 * k, 8 * k],
+                        _ => [1, 1],
+                    });
+                    placed[*index] = Some(PlacedPane {
+                        name: spec.name.clone(),
+                        src: spec.src,
+                        dst: [x, y],
+                        scale: Some(scale),
+                        size: None,
+                        cursor: spec.cursor,
+                        overlay: spec.overlay.clone(),
+                        overlay_width: spec.overlay_width,
+                        overlay_box_height: None,
+                    });
+                    debug_assert_eq!((w, h), spec.target(scale));
+                    y += h + gap;
+                }
+            } else {
+                for index in stack {
+                    warnings.push(format!(
+                        "{} does not fit in mode {mode}",
+                        widgets[index].name
+                    ));
+                }
+            }
+        } else {
+            for index in stack {
+                warnings.push(format!(
+                    "{} does not fit in mode {mode}",
+                    widgets[index].name
+                ));
+            }
+        }
+    }
+
+    let panes = placed.into_iter().flatten().collect();
+    (panes, warnings)
+}
+
+/// The control file for placed panes. Panes that lie completely outside the
 /// capture output are skipped; partly visible ones are clipped and keep their
 /// alignment. The returned warnings are meant for the log (one per switch).
 pub fn control(
-    layout_name: &str,
-    layout: &[ProjectorPane],
+    placed: &[PlacedPane],
     geometry: &Geometry,
     capture_output: &str,
 ) -> (ControlFile, Vec<String>) {
     let mut panes = Vec::new();
     let mut warnings = Vec::new();
-    for (index, pane) in layout.iter().enumerate() {
-        let name = pane
-            .name
-            .clone()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| index.to_string());
-        let source = if pane.src.is_band() {
-            band(geometry)
-        } else {
-            match &pane.src {
-                ProjectorSrc::Rect(rect) => Rect::from_array(*rect),
-                ProjectorSrc::Center { center: [w, h] } => Rect {
-                    x: (geometry.window.0 as i64 - *w as i64) / 2,
-                    y: (geometry.window.1 as i64 - *h as i64) / 2,
-                    w: *w as i64,
-                    h: *h as i64,
-                },
-                // `validate_profile` rejects other keywords; a stale profile
-                // gets a warning instead of a panic.
-                ProjectorSrc::Band(value) => {
-                    warnings.push(format!(
-                        "projector layout {layout_name:?} pane {name:?}: unknown src {value:?}, skipped"
-                    ));
-                    continue;
-                }
-            }
-        };
-        let scale = pane.scale();
+    for pane in placed {
+        let name = pane.name.as_str();
+        let source = pane.src;
         // Game pixels → capture pixels.
-        let capture = Rect {
-            x: source.x + geometry.origin.0,
-            y: source.y + geometry.origin.1,
-            w: source.w,
-            h: source.h,
-        };
+        let capture = Rect::new(
+            source.x + geometry.origin.0,
+            source.y + geometry.origin.1,
+            source.w,
+            source.h,
+        );
 
-        // The target size and top-left, including the `"eyezoom"` shorthand.
-        let (base_dst, target, explicit_size) = match &pane.dst {
-            ProjectorDst::Point(point) => (
-                (point[0] as i64, point[1] as i64),
-                target_size(pane, &source, scale),
-                pane.size.is_some(),
-            ),
-            ProjectorDst::Keyword(keyword) if keyword.trim() == "center" => {
-                let target = target_size(pane, &source, scale);
-                (
-                    (
-                        (geometry.projector.0 as i64 - target.0) / 2,
-                        (geometry.projector.1 as i64 - target.1) / 2,
-                    ),
-                    target,
-                    pane.size.is_some(),
-                )
-            }
-            ProjectorDst::Keyword(keyword) if keyword.trim() == "eyezoom" => {
-                let panel = eyezoom_panel(geometry);
-                ((panel.x, panel.y), (panel.w, panel.h), true)
-            }
-            // `validate_profile` rejects other keywords.
-            ProjectorDst::Keyword(value) => {
-                warnings.push(format!(
-                    "projector layout {layout_name:?} pane {name:?}: unknown dst {value:?}, skipped"
-                ));
-                continue;
-            }
+        let target = match pane.size {
+            Some(size) => (size[0], size[1]),
+            None => pane
+                .scale
+                .map(|scale| (source.w * scale[0] as i64, source.h * scale[1] as i64))
+                .unwrap_or((source.w, source.h)),
         };
 
         // Clip to the capture output; the visible part keeps its position.
@@ -242,7 +768,7 @@ pub fn control(
         let bottom = capture.bottom().min(geometry.capture.1 as i64);
         if right <= left || bottom <= top {
             warnings.push(format!(
-                "projector layout {layout_name:?} pane {name:?}: outside the capture output {capture_output:?}, skipped \
+                "projector pane {name:?}: outside the capture output {capture_output:?}, skipped \
                  (virtual output needed for parts of the window a monitor does not show)"
             ));
             continue;
@@ -253,8 +779,8 @@ pub fn control(
         let fx = target.0 as f64 / source.w.max(1) as f64;
         let fy = target.1 as f64 / source.h.max(1) as f64;
         let dst = [
-            (base_dst.0 as f64 + (left - capture.x) as f64 * fx).round() as i32,
-            (base_dst.1 as f64 + (top - capture.y) as f64 * fy).round() as i32,
+            (pane.dst[0] as f64 + (left - capture.x) as f64 * fx).round() as i32,
+            (pane.dst[1] as f64 + (top - capture.y) as f64 * fy).round() as i32,
         ];
         let size = [
             ((right - left) as f64 * fx).round().max(1.0) as i32,
@@ -266,7 +792,7 @@ pub fn control(
             || dst[1] as i64 + size[1] as i64 > geometry.projector.1 as i64
         {
             warnings.push(format!(
-                "projector layout {layout_name:?} pane {name:?}: extends past the {}x{} projector window and is clipped",
+                "projector pane {name:?}: extends past the {}x{} projector window and is clipped",
                 geometry.projector.0, geometry.projector.1
             ));
         }
@@ -276,18 +802,18 @@ pub fn control(
             || bottom != capture.bottom()
         {
             warnings.push(format!(
-                "projector layout {layout_name:?} pane {name:?}: clipped to the capture output {capture_output:?}"
+                "projector pane {name:?}: clipped to the capture output {capture_output:?}"
             ));
         }
 
-        let (scale_field, size_field) = if explicit_size {
+        let (scale_field, size_field) = if pane.size.is_some() {
             (None, Some([size[0] as u32, size[1] as u32]))
         } else {
-            (Some(scale), None)
+            (pane.scale, None)
         };
         let overlay_is_eyezoom = pane.overlay.as_deref().map(str::trim) == Some("eyezoom");
         panes.push(ControlPane {
-            name,
+            name: pane.name.clone(),
             src: [
                 left as i32,
                 top as i32,
@@ -297,11 +823,12 @@ pub fn control(
             dst,
             scale: scale_field,
             size: size_field,
-            cursor: pane.cursor(),
+            cursor: pane.cursor,
             overlay: pane.overlay.clone(),
             overlay_width: pane.overlay_width,
-            overlay_box_height: overlay_is_eyezoom
-                .then(|| overlay_box_height(geometry.projector.1)),
+            overlay_box_height: pane
+                .overlay_box_height
+                .or_else(|| overlay_is_eyezoom.then(|| overlay_box_height(geometry.projector.1))),
         });
     }
     (
@@ -318,20 +845,7 @@ pub fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProjectorPane;
-
-    fn pane(json: &str) -> ProjectorPane {
-        serde_json::from_str(json).unwrap()
-    }
-
-    fn boat_eye() -> Vec<ProjectorPane> {
-        vec![
-            pane(r#"{"name": "game", "src": "band", "dst": "center", "cursor": true}"#),
-            pane(
-                r#"{"name": "eye", "src": [162, 7922, 60, 540], "dst": [48, 0], "scale": [12, 2], "overlay": "eyezoom"}"#,
-            ),
-        ]
-    }
+    use crate::config::ProjectorSelection;
 
     fn geometry(
         window: (u32, u32),
@@ -347,178 +861,150 @@ mod tests {
         }
     }
 
-    #[test]
-    fn boat_eye_on_the_virtual_output() {
-        let geometry = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
-        let (control, warnings) = control("boat-eye", &boat_eye(), &geometry, "HEADLESS-1");
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert!(control.visible);
-        assert_eq!(control.capture.as_deref(), Some("HEADLESS-1"));
-        assert_eq!(control.capture_size, Some([384, 16384]));
-        assert_eq!(control.panes.len(), 2);
-        assert_eq!(
-            control.panes[0],
-            ControlPane {
-                name: "game".into(),
-                src: [0, 7652, 384, 1080],
-                dst: [768, 0],
-                scale: Some([1, 1]),
-                size: None,
-                cursor: true,
-                overlay: None,
-                overlay_width: None,
-                overlay_box_height: None,
-            }
-        );
-        assert_eq!(
-            control.panes[1],
-            ControlPane {
-                name: "eye".into(),
-                src: [162, 7922, 60, 540],
-                dst: [48, 0],
-                scale: Some([12, 2]),
-                size: None,
-                cursor: false,
-                overlay: Some("eyezoom".into()),
-                overlay_width: None,
-                overlay_box_height: Some(50),
-            }
-        );
+    fn settings(json: &str) -> ProjectorConfig {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn build_specs(
+        settings: &ProjectorConfig,
+        widget_names: &[&str],
+        geometry: &Geometry,
+        gui_scale: u32,
+    ) -> Vec<WidgetSpec> {
+        widget_specs(settings, &names(widget_names), geometry, gui_scale)
+    }
+
+    fn boat_eye_geometry(projector: (u32, u32)) -> Geometry {
+        geometry((384, 16384), (384, 16384), (0, 0), projector)
     }
 
     #[test]
-    fn a_small_window_on_a_monitor_is_shown_whole() {
-        // 350x750 centred on a 1920x1080 monitor.
-        let layout = vec![pane(r#"{"src": "band", "dst": "center"}"#)];
-        let geometry = geometry((350, 750), (1920, 1080), (785, 165), (1920, 1080));
-        let (control, warnings) = control("tall", &layout, &geometry, "DP-9");
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(control.panes[0].src, [785, 165, 350, 750]);
-        assert_eq!(control.panes[0].dst, [785, 165]);
-        assert_eq!(control.panes[0].scale, Some([1, 1]));
+    fn sources_assume_gui_scale_one_on_the_boat_eye_window() {
+        let sources = sources(384, 16384, effective_gui_scale(384, 16384, 0));
+        assert_eq!(sources.eye_zoom, Rect::new(177, 7542, 30, 1300));
+        assert_eq!(sources.e_counter, Rect::new(14, 38, 23, 7));
+        assert_eq!(sources.pie, Rect::new(54, 15984, 319, 169));
     }
 
     #[test]
-    fn the_band_follows_the_projector_height() {
-        // A 2560x1440 projector shows a taller band of the 384x16384 window.
-        let layout = vec![pane(r#"{"src": "band", "dst": "center"}"#)];
-        let geometry = geometry((384, 16384), (384, 16384), (0, 0), (2560, 1440));
-        let (control, warnings) = control("boat-eye", &layout, &geometry, "HEADLESS-1");
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(control.panes[0].src, [0, 7472, 384, 1440]);
-        assert_eq!(control.panes[0].dst, [1088, 0]);
+    fn sources_for_the_tall_window() {
+        let sources = sources(350, 750, effective_gui_scale(350, 750, 3));
+        assert_eq!(sources.eye_zoom, Rect::new(160, 0, 30, 750));
+        assert_eq!(sources.e_counter, Rect::new(14, 38, 23, 7));
+        assert_eq!(sources.pie, Rect::new(20, 350, 319, 169));
     }
 
     #[test]
-    fn the_monitor_band_of_a_tall_window_is_the_visible_part() {
-        // Boat Eye without a virtual output: the window is 7652 px above and
-        // below the monitor's 1080-row band.
+    fn the_effective_gui_scale_is_clamped_by_the_window() {
+        assert_eq!(effective_gui_scale(384, 16384, 0), 1);
+        assert_eq!(effective_gui_scale(384, 16384, 4), 1);
+        assert_eq!(effective_gui_scale(350, 750, 0), 1);
+        assert_eq!(effective_gui_scale(1920, 1080, 3), 3);
+        assert_eq!(effective_gui_scale(1920, 1080, 0), 4);
+    }
+
+    #[test]
+    fn a_missing_options_file_means_auto_scale() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(read_gui_scale(Some(root.path())), 0);
+        assert_eq!(read_gui_scale(None), 0);
+
+        std::fs::write(root.path().join("options.txt"), "fov:70\nguiScale:3\n").unwrap();
+        assert_eq!(read_gui_scale(Some(root.path())), 3);
+        std::fs::write(root.path().join("options.txt"), "guiScale:0\n").unwrap();
+        assert_eq!(read_gui_scale(Some(root.path())), 0);
+    }
+
+    #[test]
+    fn an_override_source_replaces_the_computed_rect() {
+        let settings = settings(r#"{"overrides": {"eCounter": {"src": [20, 40, 30, 8]}}}"#);
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["eCounter"], &geometry, 1);
+        assert_eq!(specs[0].src, Rect::new(20, 40, 30, 8));
+        // The pie keeps its computed rect.
+        let specs = build_specs(&settings, &["pie"], &geometry, 1);
+        assert_eq!(specs[0].src, Rect::new(54, 15984, 319, 169));
+    }
+
+    #[test]
+    fn a_centred_source_and_eyezoom_destination_are_kept() {
+        let settings = ProjectorConfig::default();
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
+        assert_eq!(specs[0].src, Rect::new(177, 7542, 30, 1300));
+        let game = game_rect(&geometry, true, false);
+        let (placed, _) = place("boat-eye", geometry.projector, game, &specs);
+        let (control, warnings) = control(&placed, &geometry, "HEADLESS-1");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let eye = &control.panes[0];
+        assert_eq!(eye.src, [177, 7542, 30, 1300]);
+        assert_eq!(eye.dst, [76, 135]);
+        assert_eq!(eye.size, Some([616, 810]));
+        assert_eq!(eye.scale, None);
+        assert_eq!(eye.overlay.as_deref(), Some("eyezoom"));
+        assert_eq!(eye.overlay_box_height, Some(50));
+    }
+
+    #[test]
+    fn panes_are_clipped_to_the_capture_output() {
+        let settings = ProjectorConfig::default();
         let geometry = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
-        let (control, warnings) = control("boat-eye", &boat_eye(), &geometry, "DP-9");
+        let specs = build_specs(&settings, &["game", "eyeZoom"], &geometry, 1);
+        let game = game_rect(&geometry, false, true);
+        let (placed, warnings) = place("boat-eye", geometry.projector, game, &specs);
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(control.panes[0].src, [768, 0, 384, 1080]);
-        assert_eq!(control.panes[0].dst, [768, 0]);
-        assert_eq!(control.panes[1].src, [930, 270, 60, 540]);
-        assert_eq!(control.panes[1].dst, [48, 0]);
-    }
-
-    #[test]
-    fn panes_outside_the_capture_output_are_skipped() {
-        let layout = vec![
-            pane(r#"{"name": "e", "src": [0, 0, 384, 100], "dst": [0, 0]}"#),
-            pane(r#"{"name": "band", "src": "band", "dst": "center"}"#),
-        ];
-        let geometry = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
-        let (control, warnings) = control("boat-eye", &layout, &geometry, "DP-9");
-        assert_eq!(control.panes.len(), 1, "{warnings:?}");
-        assert_eq!(control.panes[0].name, "band");
-        assert!(
-            warnings
-                .iter()
-                .any(|w| w.contains("\"e\"") && w.contains("skipped")),
-            "{warnings:?}"
-        );
-    }
-
-    #[test]
-    fn a_window_wider_than_the_monitor_is_clipped_and_stays_aligned() {
-        // 3000x1080 on a 1920x1080 monitor: 540 px are cut off on both sides.
-        let layout = vec![pane(r#"{"src": [0, 0, 3000, 1080], "dst": "center"}"#)];
-        let geometry = geometry((3000, 1080), (1920, 1080), (-540, 0), (1920, 1080));
-        let (control, warnings) = control("wide", &layout, &geometry, "DP-9");
-        assert_eq!(control.panes[0].src, [0, 0, 1920, 1080]);
-        // Centred: (1920 - 3000) / 2 = -540, shifted by the clipped 540 px.
-        assert_eq!(control.panes[0].dst, [0, 0]);
+        let (control, warnings) = control(&placed, &geometry, "DP-9");
         assert!(
             warnings
                 .iter()
                 .any(|w| w.contains("clipped to the capture")),
             "{warnings:?}"
         );
+        let game = control
+            .panes
+            .iter()
+            .find(|pane| pane.name == "game")
+            .unwrap();
+        assert_eq!(game.src, [768, 0, 384, 1080]);
+        assert_eq!(game.dst, [768, 0]);
+        let eye = control
+            .panes
+            .iter()
+            .find(|pane| pane.name == "eyeZoom")
+            .unwrap();
+        // The strip starts 110 px above the monitor; the visible part stays
+        // proportional inside the 616x810 panel.
+        assert_eq!(eye.src, [945, 0, 30, 1080]);
+        assert_eq!(eye.dst, [76, 204]);
+        assert_eq!(eye.size, Some([616, 673]));
     }
 
     #[test]
-    fn a_pane_past_the_projector_window_is_reported() {
-        let layout = vec![pane(r#"{"src": [0, 7652, 384, 1080], "dst": [1900, 0]}"#)];
-        let geometry = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
-        let (control, warnings) = control("boat-eye", &layout, &geometry, "HEADLESS-1");
-        assert_eq!(control.panes[0].dst, [1900, 0]);
+    fn panes_outside_the_capture_output_are_skipped() {
+        let geometry = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
+        let placed = vec![PlacedPane {
+            name: "e".into(),
+            src: Rect::new(0, 0, 384, 100),
+            dst: [0, 0],
+            scale: Some([1, 1]),
+            size: None,
+            cursor: false,
+            overlay: None,
+            overlay_width: None,
+            overlay_box_height: None,
+        }];
+        let (control, warnings) = control(&placed, &geometry, "DP-9");
+        assert!(control.panes.is_empty());
         assert!(
-            warnings.iter().any(|w| w.contains("past the 1920x1080")),
+            warnings
+                .iter()
+                .any(|w| w.contains("\"e\"") && w.contains("skipped")),
             "{warnings:?}"
         );
-    }
-
-    #[test]
-    fn a_centred_source_is_centred_in_the_window() {
-        let layout = vec![pane(
-            r#"{"name": "eye", "src": {"center": [30, 1300]}, "dst": [0, 0], "scale": [1, 1]}"#,
-        )];
-        let geometry = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
-        let (control, _) = control("boat-eye", &layout, &geometry, "HEADLESS-1");
-        // The test dst is taller than the projector; only the centred source
-        // mapping is under test here.
-        assert_eq!(control.panes[0].src, [177, 7542, 30, 1300]);
-        assert_eq!(control.panes[0].dst, [0, 0]);
-        assert_eq!(control.panes[0].scale, Some([1, 1]));
-        assert_eq!(control.panes[0].size, None);
-    }
-
-    #[test]
-    fn eyezoom_derives_position_and_size_from_the_projector() {
-        let layout = vec![pane(
-            r#"{"name": "eye", "src": {"center": [30, 1300]}, "dst": "eyezoom", "overlay": "eyezoom", "overlayWidth": 6}"#,
-        )];
-        let full_hd = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
-        let (out, warnings) = control("boat-eye", &layout, &full_hd, "HEADLESS-1");
-        assert!(warnings.is_empty(), "{warnings:?}");
-        let eye = &out.panes[0];
-        assert_eq!(eye.src, [177, 7542, 30, 1300]);
-        assert_eq!(eye.dst, [76, 135]);
-        assert_eq!(eye.size, Some([616, 810]));
-        assert_eq!(eye.scale, None);
-        assert_eq!(eye.overlay.as_deref(), Some("eyezoom"));
-        assert_eq!(eye.overlay_width, Some(6));
-
-        // 2560x1440: viewportX 1088, marginX 108, marginY 180.
-        let qhd = geometry((384, 16384), (384, 16384), (0, 0), (2560, 1440));
-        let (out, warnings) = control("boat-eye", &layout, &qhd, "HEADLESS-1");
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(out.panes[0].dst, [108, 180]);
-        assert_eq!(out.panes[0].size, Some([872, 1080]));
-    }
-
-    #[test]
-    fn an_explicit_size_is_passed_through() {
-        let layout = vec![pane(
-            r#"{"name": "eye", "src": [177, 7542, 30, 1300], "dst": [100, 200], "size": [600, 800]}"#,
-        )];
-        let geometry = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
-        let (control, warnings) = control("boat-eye", &layout, &geometry, "HEADLESS-1");
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(control.panes[0].dst, [100, 200]);
-        assert_eq!(control.panes[0].size, Some([600, 800]));
-        assert_eq!(control.panes[0].scale, None);
     }
 
     #[test]
@@ -529,15 +1015,37 @@ mod tests {
 
     #[test]
     fn the_control_file_round_trips_into_the_viewer_schema() {
-        // Field names must match what the viewer parses (`cursor` omitted when
-        // false, `overlay` omitted when unset).
-        let layout = boat_eye();
-        let geometry = geometry((384, 16384), (384, 16384), (0, 0), (1920, 1080));
-        let (control, _) = control("boat-eye", &layout, &geometry, "HEADLESS-1");
+        let settings = ProjectorConfig::default();
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &WIDGETS, &geometry, 1);
+        let game = game_rect(&geometry, true, false);
+        let (placed, _) = place("boat-eye", geometry.projector, game, &specs);
+        let (control, _) = control(&placed, &geometry, "HEADLESS-1");
         let json = control.to_json();
         assert!(!json.contains("\"cursor\":false"), "{json}");
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["captureSize"], serde_json::json!([384, 16384]));
-        assert_eq!(value["panes"][1]["scale"], serde_json::json!([12, 2]));
+        assert_eq!(value["panes"][0]["scale"], serde_json::json!([1, 1]));
+        assert_eq!(value["panes"][1]["size"], serde_json::json!([616, 810]));
+    }
+
+    #[test]
+    fn a_mode_selection_and_a_custom_widget_parse() {
+        let raw = r#"{"custom": [
+            {"name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
+             "offset": [10, 10], "zoom": [4, 4]}
+        ]}"#;
+        let settings: ProjectorConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(settings.custom.len(), 1);
+        assert_eq!(settings.custom[0].name, "clock");
+        let selection: ProjectorSelection = serde_json::from_str(r#"["game", "eyeZoom"]"#).unwrap();
+        assert_eq!(
+            selection,
+            ProjectorSelection::Widgets(vec!["game".into(), "eyeZoom".into()])
+        );
+        assert_eq!(
+            serde_json::from_str::<ProjectorSelection>("false").unwrap(),
+            ProjectorSelection::Off(false)
+        );
     }
 }
