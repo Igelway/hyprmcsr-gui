@@ -137,8 +137,8 @@ sources = [ { type = 'Mirror', id = 'E Counter' },
   ```
 
   So the strip is magnified **20.53x horizontally and 0.62x vertically**
-  (non-integer, squashed vertically), nearest-neighbour. hyprmcsr reproduces
-  this with `dst: "eyezoom"` / `src: {"center": [30, 1300]}` (CONFIG.md).
+  (non-integer, squashed vertically), nearest-neighbour. hyprmcsr's automatic
+  `eyeZoom` widget reproduces this panel and source (CONFIG.md).
 
 ### 2.3 Capture regions: E-counter, pie, legend
 
