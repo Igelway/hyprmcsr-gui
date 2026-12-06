@@ -1,6 +1,8 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -102,6 +104,11 @@ impl<'de> Deserialize<'de> for Ignored {
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::protocol::Request;
 
+/// Profiles whose daemon this GUI process started. Used to stop them when the
+/// window closes, while leaving daemons that another client started untouched.
+static STARTED_DAEMONS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
 /// Calls a daemon RPC for the given profile, starting the per-profile daemon
 /// through the `hyprmcsr` CLI when the socket is not answering yet.
 pub fn call<T: DeserializeOwned>(profile: Option<&str>, request: Request) -> Result<T, CallError> {
@@ -110,13 +117,33 @@ pub fn call<T: DeserializeOwned>(profile: Option<&str>, request: Request) -> Res
         env.profile = Some(profile.to_string());
     }
     let paths = Paths::discover(None, env).map_err(|err| CallError::message(err.to_string()))?;
-    if !hyprmcsr_core::client::is_running(&paths.socket_path()) {
+    let socket = paths.socket_path();
+    if !hyprmcsr_core::client::is_running(&socket) {
         let exe = find_cli_binary().map_err(CallError::message)?;
         hyprmcsr_core::client::ensure_daemon_with(&exe, &paths, Duration::from_secs(12))
             .map_err(|err| CallError::message(err.to_string()))?;
+        if hyprmcsr_core::client::is_running(&socket) {
+            STARTED_DAEMONS
+                .lock()
+                .unwrap()
+                .insert(paths.profile.clone());
+        }
     }
-    hyprmcsr_core::client::request(&paths.socket_path(), &request, Duration::from_secs(120))
+    hyprmcsr_core::client::request(&socket, &request, Duration::from_secs(120))
         .map_err(CallError::from)
+}
+
+/// Stops every daemon this GUI process started. Called on shutdown so no
+/// per-profile daemon is left behind once the window is closed. Daemons started
+/// by another client are not tracked and keep running.
+pub fn stop_started_daemons() {
+    let profiles = {
+        let mut started = STARTED_DAEMONS.lock().unwrap();
+        started.drain().collect::<Vec<_>>()
+    };
+    for profile in profiles {
+        stop_daemon(Some(&profile));
+    }
 }
 
 /// Stops the per-profile daemon if it is currently running. Unlike `call` it

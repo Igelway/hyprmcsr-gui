@@ -345,7 +345,7 @@ impl App {
             Message::WindowClosed(id) => {
                 if Some(id) == self.main_id {
                     if self.shared.gui.stop_daemon_on_exit {
-                        client::stop_daemon(Some(&self.shared.profile));
+                        client::stop_started_daemons();
                     }
                     // Runtime rules would otherwise survive this process.
                     client::set_float_rule(false);
