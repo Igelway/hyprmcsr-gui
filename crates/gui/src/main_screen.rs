@@ -406,7 +406,10 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         "Apply binds, monitors and tools for the selected profile.",
     );
 
-    let stop = if !running || shared.busy {
+    // Stop stays available even when the status looks idle: a crashed daemon or
+    // an invalid profile can leave binds, monitors and the projector applied,
+    // and the daemon treats a stop without work as a no-op.
+    let stop = if shared.busy {
         button(text("Stop session"))
     } else {
         button(text("Stop session")).on_press(Message::StopSession)

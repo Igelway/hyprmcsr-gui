@@ -148,6 +148,22 @@ impl Engine {
         Ok(())
     }
 
+    /// Reloads the profile but keeps the cached one when the file on disk is
+    /// invalid. Cleanup paths use this so a broken config can never block a
+    /// session stop; they report the returned error as a warning.
+    pub fn reload_profile_lenient(&mut self) -> Option<String> {
+        match config::load_profile(&self.paths) {
+            Ok(profile) => {
+                self.profile = profile;
+                None
+            }
+            Err(err) => {
+                warn!(%err, "could not reload profile, using cached config");
+                Some(err.to_string())
+            }
+        }
+    }
+
     pub fn set_profile(&mut self, profile: Profile) {
         self.profile = profile;
     }

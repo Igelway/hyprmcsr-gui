@@ -25,7 +25,7 @@ use hyprmcsr_core::protocol::{
     SessionStatus, SessionStatusReport, SessionStopReport, SubscribedReport, VersionReport,
     WorldsDeleteReport,
 };
-use hyprmcsr_core::state::StateStore;
+use hyprmcsr_core::state::{self, StateStore};
 use hyprmcsr_core::{
     Error, Result, audio, binds, deps, instances, jars, kanata, log, modes, monitors, profiles,
     programs, repositories, session, settings, status, version, worlds, wrapper,
@@ -266,7 +266,10 @@ pub async fn serve(paths: Paths) -> Result<Exit> {
         engine,
         events,
         shutdown: Arc::new(Notify::new()),
-        session: Arc::new(Mutex::new(SessionInfo::default())),
+        // A surviving `profile` marker means the previous daemon was killed or
+        // could not clean up. Keep the session running so the GUI can still
+        // stop it instead of hiding the binds/monitors/projector leftovers.
+        session: Arc::new(Mutex::new(restored_session(&store))),
         lease: Arc::new(Mutex::new(None)),
         installed_binds: Arc::new(Mutex::new(Vec::new())),
         started: Instant::now(),
@@ -338,6 +341,31 @@ pub async fn serve(paths: Paths) -> Result<Exit> {
     Ok(exit)
 }
 
+/// A session is either running or its state dir still holds the leftovers of an
+/// interrupted one. Both must be cleaned up by the stop path, otherwise a
+/// broken profile or a killed daemon can strand binds, monitors and the
+/// projector.
+fn has_session_work(session: &SessionInfo, store: &StateStore) -> bool {
+    session.status == SessionStatus::Running
+        || matches!(store.read(state::PROFILE), Ok(Some(marker)) if !marker.trim().is_empty())
+}
+
+/// Rebuilds the in-memory session from the state dir after a daemon start.
+/// `session::start` writes the `profile` marker first and a clean stop removes
+/// it with the other transient files, so it is the durable "session applied"
+/// flag across a crash or a daemon restart.
+fn restored_session(store: &StateStore) -> SessionInfo {
+    if has_session_work(&SessionInfo::default(), store) {
+        info!("restored an interrupted session from the state dir");
+        SessionInfo {
+            status: SessionStatus::Running,
+            started_ms: None,
+        }
+    } else {
+        SessionInfo::default()
+    }
+}
+
 async fn shutdown(shared: &Shared, observer: ObserverHandle, pid: u32, socket: &Path) {
     info!("daemon shutting down");
     {
@@ -345,16 +373,20 @@ async fn shutdown(shared: &Shared, observer: ObserverHandle, pid: u32, socket: &
         engine.set_observing(false);
     }
     observer.stop();
-    let running = lock(&shared.session).status == SessionStatus::Running;
+    let running = {
+        let session = lock(&shared.session);
+        has_session_work(&session, &StateStore::from_paths(&shared.paths))
+    };
     if running {
         let mut engine = lock(&shared.engine);
-        if engine.reload_profile().is_ok() {
-            let profile = engine.profile().clone();
-            let paths = engine.paths.clone();
-            let store = engine.store.clone();
-            if let Err(err) = session::destroy(&paths, &profile, &engine.hypr, &store, Some(pid)) {
-                warn!(%err, "could not destroy session on shutdown");
-            }
+        if let Some(warning) = engine.reload_profile_lenient() {
+            warn!(%warning, "session cleanup uses the cached profile");
+        }
+        let profile = engine.profile().clone();
+        let paths = engine.paths.clone();
+        let store = engine.store.clone();
+        if let Err(err) = session::destroy(&paths, &profile, &engine.hypr, &store, Some(pid)) {
+            warn!(%err, "could not destroy session on shutdown");
         }
         lock(&shared.session).status = SessionStatus::Stopped;
     }
@@ -536,8 +568,8 @@ fn lease_closed(shared: &Shared) {
         return;
     }
     let mut engine = lock(&shared.engine);
-    if engine.reload_profile().is_err() {
-        return;
+    if let Some(warning) = engine.reload_profile_lenient() {
+        warn!(%warning, "lease cleanup uses the cached profile");
     }
     let profile = engine.profile().clone();
     if !profile.auto_destroy_on_exit() {
@@ -732,7 +764,18 @@ fn dispatch(
         Request::SessionStop {} => {
             let mut engine = lock(&shared.engine);
             let mut installed = lock(&shared.installed_binds);
-            let stopped = session::stop_session(&mut engine, &mut installed)?;
+            // Stop must be safe to press at any time. Only run the cleanup when
+            // a session is running or its state dir still has leftovers, so an
+            // idle profile does not run onDestroy or delete worlds.
+            let work = {
+                let session = lock(&shared.session);
+                has_session_work(&session, &engine.store)
+            };
+            let stopped = if work {
+                session::stop_session(&mut engine, &mut installed)?
+            } else {
+                session::DestroyReport::default()
+            };
             let session = {
                 let mut session = lock(&shared.session);
                 session.status = SessionStatus::Stopped;
@@ -1119,6 +1162,41 @@ mod tests {
             assert!(!may_restart(status, false), "{status} must not restart");
             assert!(!may_restart(status, true), "{status} must not restart");
         }
+    }
+
+    #[test]
+    fn stop_work_covers_running_sessions_and_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine(dir.path());
+        let store = StateStore::from_paths(&lock(&engine).paths);
+        let stopped = SessionInfo::default();
+        assert!(!has_session_work(&stopped, &store));
+
+        store.write(state::PROFILE, "test").unwrap();
+        assert!(has_session_work(&stopped, &store));
+
+        store.write(state::PROFILE, "").unwrap();
+        assert!(!has_session_work(&stopped, &store));
+
+        store.remove(state::PROFILE).unwrap();
+        let running = SessionInfo {
+            status: SessionStatus::Running,
+            started_ms: None,
+        };
+        assert!(has_session_work(&running, &store));
+    }
+
+    #[test]
+    fn daemon_start_restores_an_interrupted_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine(dir.path());
+        let store = StateStore::from_paths(&lock(&engine).paths);
+        assert_eq!(restored_session(&store).status, SessionStatus::Stopped);
+
+        store.write(state::PROFILE, "test").unwrap();
+        let restored = restored_session(&store);
+        assert_eq!(restored.status, SessionStatus::Running);
+        assert_eq!(restored.started_ms, None);
     }
 
     fn test_engine(dir: &Path) -> Arc<Mutex<Engine>> {
