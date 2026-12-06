@@ -878,6 +878,13 @@ mod tests {
         widget_specs(settings, &names(widget_names), geometry, gui_scale)
     }
 
+    fn by_name<'a>(panes: &'a [PlacedPane], name: &str) -> &'a PlacedPane {
+        panes
+            .iter()
+            .find(|pane| pane.name == name)
+            .unwrap_or_else(|| panic!("missing pane {name}: {panes:?}"))
+    }
+
     fn boat_eye_geometry(projector: (u32, u32)) -> Geometry {
         geometry((384, 16384), (384, 16384), (0, 0), projector)
     }
@@ -928,6 +935,167 @@ mod tests {
         // The pie keeps its computed rect.
         let specs = build_specs(&settings, &["pie"], &geometry, 1);
         assert_eq!(specs[0].src, Rect::new(54, 15984, 319, 169));
+    }
+
+    #[test]
+    fn boat_eye_default_layout_on_1080p() {
+        let settings = ProjectorConfig::default();
+        let geometry = boat_eye_geometry((1920, 1080));
+        let game = game_rect(&geometry, true, false);
+        let (panes, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &WIDGETS, &geometry, 1),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(panes.len(), 4);
+
+        let game = by_name(&panes, "game");
+        assert_eq!(game.src, Rect::new(0, 7652, 384, 1080));
+        assert_eq!(game.dst, [768, 0]);
+        assert_eq!(game.scale, Some([1, 1]));
+
+        let eye = by_name(&panes, "eyeZoom");
+        assert_eq!(eye.src, Rect::new(177, 7542, 30, 1300));
+        assert_eq!(eye.dst, [76, 135]);
+        assert_eq!(eye.size, Some([616, 810]));
+        assert_eq!(eye.overlay.as_deref(), Some("eyezoom"));
+        assert_eq!(eye.overlay_box_height, Some(50));
+
+        let pie = by_name(&panes, "pie");
+        assert_eq!(pie.src, Rect::new(54, 15984, 319, 169));
+        assert_eq!(pie.scale, Some([1, 2]));
+        assert_eq!(pie.rect(), Rect::new(1376, 331, 319, 338));
+
+        let e = by_name(&panes, "eCounter");
+        assert_eq!(e.src, Rect::new(14, 38, 23, 7));
+        assert_eq!(e.scale, Some([8, 8]));
+        assert_eq!(e.rect(), Rect::new(1376, 693, 184, 56));
+    }
+
+    #[test]
+    fn boat_eye_default_layout_on_1440p() {
+        let settings = ProjectorConfig::default();
+        let geometry = boat_eye_geometry((2560, 1440));
+        let game = game_rect(&geometry, true, false);
+        let (panes, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &WIDGETS, &geometry, 1),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(by_name(&panes, "game").dst, [1088, 0]);
+        let eye = by_name(&panes, "eyeZoom");
+        assert_eq!(eye.dst, [108, 180]);
+        assert_eq!(eye.size, Some([872, 1080]));
+        assert_eq!(eye.overlay_box_height, Some(67));
+
+        let pie = by_name(&panes, "pie");
+        assert_eq!(pie.scale, Some([2, 4]));
+        assert_eq!(pie.rect(), Rect::new(1697, 310, 638, 676));
+        let e = by_name(&panes, "eCounter");
+        assert_eq!(e.scale, Some([16, 16]));
+        assert_eq!(e.rect(), Rect::new(1697, 1018, 368, 112));
+    }
+
+    #[test]
+    fn tall_with_pie_and_e_counter_on_the_left_region() {
+        let settings = ProjectorConfig::default();
+        let geometry = geometry((350, 750), (1920, 1080), (785, 165), (1920, 1080));
+        let game = game_rect(&geometry, false, true);
+        let (panes, warnings) = place(
+            "tall",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &["pie", "eCounter"], &geometry, 1),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(panes.len(), 2);
+        let pie = by_name(&panes, "pie");
+        assert_eq!(pie.scale, Some([1, 2]));
+        assert_eq!(pie.rect(), Rect::new(233, 331, 319, 338));
+        let e = by_name(&panes, "eCounter");
+        assert_eq!(e.scale, Some([8, 8]));
+        assert_eq!(e.rect(), Rect::new(233, 693, 184, 56));
+    }
+
+    #[test]
+    fn a_wide_window_does_not_fit_the_pie_but_keeps_the_counter() {
+        let settings = ProjectorConfig::default();
+        let geometry = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
+        let game = game_rect(&geometry, false, true);
+        let (panes, warnings) = place(
+            "wide",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &["pie", "eCounter"], &geometry, 1),
+        );
+        assert_eq!(warnings, vec!["pie does not fit in mode wide".to_string()]);
+        assert_eq!(panes.len(), 1);
+        let e = by_name(&panes, "eCounter");
+        // Without the pie the largest integer zoom is 4x.
+        assert_eq!(e.rect(), Rect::new(592, 53, 736, 224));
+    }
+
+    #[test]
+    fn anchors_and_custom_widgets_are_placed_exactly() {
+        let settings = settings(
+            r#"{
+              "overrides": {
+                "pie": {"anchor": "center", "offset": [360, 0], "zoom": [1, 2]}
+              },
+              "custom": [
+                {"name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
+                 "offset": [10, 10], "zoom": [4, 4]}
+              ]
+            }"#,
+        );
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["pie", "clock"], &geometry, 1);
+        let (panes, warnings) = place("boat-eye", (1920, 1080), None, &specs);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let pie = by_name(&panes, "pie");
+        // 319x338, centred + (360, 0).
+        assert_eq!(pie.rect(), Rect::new(1160, 371, 319, 338));
+        let clock = by_name(&panes, "clock");
+        assert_eq!(clock.rect(), Rect::new(10, 10, 200, 80));
+        assert_eq!(clock.scale, Some([4, 4]));
+    }
+
+    #[test]
+    fn offsets_scale_with_the_monitor_but_zoom_does_not() {
+        let settings = settings(
+            r#"{"custom": [
+                {"name": "clock", "src": [0, 0, 50, 20], "anchor": "bottomRight",
+                 "offset": [10, 5], "zoom": [4, 4]}
+            ]}"#,
+        );
+        let geometry = boat_eye_geometry((2560, 1440));
+        let specs = build_specs(&settings, &["clock"], &geometry, 1);
+        let (panes, _) = place("boat-eye", (2560, 1440), None, &specs);
+        let clock = by_name(&panes, "clock");
+        // offset (13, 7), target 200x80.
+        assert_eq!(clock.rect(), Rect::new(2347, 1353, 200, 80));
+    }
+
+    #[test]
+    fn an_override_zoom_without_anchor_keeps_the_automatic_place() {
+        let settings = settings(r#"{"overrides": {"pie": {"zoom": [1, 3]}}}"#);
+        let geometry = boat_eye_geometry((1920, 1080));
+        let game = game_rect(&geometry, true, false);
+        let (panes, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &["eyeZoom", "pie"], &geometry, 1),
+        );
+        let pie = by_name(&panes, "pie");
+        // The automatic stack place stays; the override changes width/height.
+        assert_eq!(pie.dst, [1376, 286]);
+        assert_eq!(pie.scale, Some([1, 3]));
+        assert_eq!(pie.rect(), Rect::new(1376, 286, 319, 507));
     }
 
     #[test]
