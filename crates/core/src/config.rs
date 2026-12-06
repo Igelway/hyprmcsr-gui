@@ -17,10 +17,22 @@ pub const WORLD_CLEANUP_DEFAULT_REGEX: &str = "^Random Speedrun ";
 pub const WORLD_CLEANUP_DEFAULT_KEEP: u32 = 50;
 
 /// The built-in projector widgets.
-pub const PROJECTOR_WIDGETS: [&str; 4] = ["game", "eyeZoom", "pie", "eCounter"];
+pub const PROJECTOR_WIDGETS: [&str; 7] = [
+    "game",
+    "eyeZoom",
+    "pie",
+    "piePercent",
+    "eCounter",
+    "cCounter",
+    "coords",
+];
+
+/// The widgets shown when `projector.json` does not list any.
+pub const DEFAULT_PROJECTOR_WIDGETS: [&str; 5] =
+    ["game", "eyeZoom", "pie", "piePercent", "eCounter"];
 
 fn default_projector_widgets() -> Vec<String> {
-    PROJECTOR_WIDGETS
+    DEFAULT_PROJECTOR_WIDGETS
         .iter()
         .map(|name| name.to_string())
         .collect()
@@ -2173,7 +2185,7 @@ mod tests {
         let mut profile = projector_profile();
         assert_eq!(
             profile.projector_widgets("boat-eye"),
-            PROJECTOR_WIDGETS.map(String::from)
+            DEFAULT_PROJECTOR_WIDGETS.map(String::from)
         );
         assert!(profile.projector_widgets("normal").is_empty());
         assert!(profile.wants_projector());
@@ -2502,7 +2514,7 @@ mod tests {
         // An omitted virtual mode uses the enabled widget list.
         assert_eq!(
             profile.projector_widgets("boat-eye"),
-            PROJECTOR_WIDGETS.map(String::from)
+            DEFAULT_PROJECTOR_WIDGETS.map(String::from)
         );
     }
 

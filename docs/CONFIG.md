@@ -339,14 +339,15 @@ never steals focus and never warps the cursor.
 
 Projector settings are **global**, in `$XDG_CONFIG_HOME/hyprmcsr/projector.json`
 (usually `~/.config/hyprmcsr/projector.json`), next to the profiles. The file is
-read on every mode switch. Without it, all four widgets are enabled with their
-defaults:
+read on every mode switch. Without it, the five default widgets (`game`,
+`eyeZoom`, `pie`, `piePercent`, `eCounter`) are enabled with their defaults;
+`cCounter` and `coords` are opt-in:
 
 ```jsonc
 {
   "monitor": "primary",              // name, index, "primary" (default) or "secondary"; never a headless output
   "fps": 144,                        // optional frame cap, default uncapped (damage-driven)
-  "widgets": ["game", "eyeZoom", "pie", "eCounter"],   // default = this list
+  "widgets": ["game", "eyeZoom", "pie", "piePercent", "eCounter", "cCounter", "coords"],   // default: the first five
   "overrides": {                     // optional, per widget name
     "pie": { "anchor": "center", "offset": [360, 0], "zoom": [1, 2] },
     "eCounter": { "src": [14, 38, 23, 7] }
@@ -371,7 +372,7 @@ The profile no longer has a `projector` block. A mode only selects widgets with
 |---|---|
 | omitted | a virtual-output mode shows all enabled widgets; every other mode shows nothing |
 | `false` | nothing |
-| `["game", "eyeZoom"]` | exactly these widgets, also for non-virtual modes (e.g. pie and E counter next to the tall window) |
+| `["eCounter", "pie", "piePercent"]` | exactly these widgets, also for non-virtual modes: e.g. E counter, pie and percentages right of the tall window, as in Toolscreen |
 
 A `fullscreen` mode always shows nothing, because the game covers the
 projector. The projector window is only started when at least one mode can show
@@ -383,15 +384,28 @@ The built-in widgets:
 |---|---|---|
 | `game` | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector |
 | `eyeZoom` | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the largest free region, with the generated ruler |
-| `pie` | `(W - 330s, H - 400s, 319s, 169s)` | stacked above the E counter |
-| `eCounter` | `(14s, 38s, 23s, 7s)` | stacked below the pie |
+| `eCounter` | `(14s, 38s, 23s, 7s)`: the number after "E: " | top of the stack, `[8k, 8k]` |
+| `cCounter` | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
+| `pie` | `(W - 330, H - 400, 319, 169)` | below the counters, `[k, 2k]` |
+| `piePercent` | `(W - 92, H - 220, 11, 31)`: the whole-number part of the first percentage column in the first four legend lines | right of the pie, `[8k, 8k]` |
+| `coords` | `(2s, 92s, 210s, 16s)`: the XYZ and Block lines | in the margin under the EyeZoom panel, otherwise at the bottom of the stack, `[2k, 2k]` (opt-in) |
 
 `s` is the effective GUI scale: read `guiScale` from
 `<minecraft_root>/options.txt` (missing or `0` = auto, as large as possible)
 and lowered while `W/s < 320` or `H/s < 240` (1.16.1 clamps the F3 overlay).
-At the 384 px Boat Eye width it is always `1`. **Only `s = 1` is verified**;
-the scaled rects assume the vanilla 1.16.1 F3 layout (the E line is the fifth
-line, `2 + 4 * 9 = 38`) and must be checked before trusting them. They are
+At the 384 px Boat Eye width it is always `1`. The F3 text scales with `s`:
+its lines are 9 GUI px apart from `y = 2`, so C is line 3 (`29`), E line 4
+(`38`) and XYZ line 10 (`92`; singleplayer, where line 7 is
+`ServerChunkCache`). The profiler pie and its legend are drawn in framebuffer
+pixels and keep their size and their distance to the bottom-right corner at
+every GUI scale. All rects were checked on 1.16.1 screenshots at GUI scales 1-3
+(Boat Eye, tall, 1920x420, fullscreen). `coords` is 210 px wide so it stays
+clear of the right F3 column ("Targeted Block" is on the XYZ line) in the
+384 px Boat Eye window; very long coordinates are cut. `piePercent` is
+Toolscreen's `pieLeft` percentage (11x7 at `W - 92`, rows 8 px apart):
+Toolscreen shows only the row whose colour matches (orange `blockentities`,
+green `unspecified`); the projector shows all four rows as they are and you
+read the row by its colour (no colour keying). The rects are
 **not** colour-keyed: panes show the raw pixels, including whatever is behind
 the text and around the pie (display-only, no OCR or pixel classification).
 Take `grim -o HEADLESS-<n> /tmp/headless.png` while Boat Eye is active and F3
@@ -408,19 +422,26 @@ The automatic placement:
    minus those margins (integer divisions). On a 1920x1080 projector with Boat
    Eye that is `(76, 135, 616, 810)`: the 30 px strip is stretched 20.5x
    horizontally and squashed 0.62x vertically, nearest-neighbour.
-3. `pie` and `eCounter` share the next region (or the largest, when `eyeZoom`
-   is not shown). They are stacked vertically, pie above the E counter, with a
-   `round(24 * H / 1080)` gap, centred in the region. The largest integer `k`
-   with pie `[k, 2k]` and E counter `[8k, 8k]` that fits 80 % of the region is
-   used; if even `k = 1` does not fit, the offending widget is dropped and a
-   warning such as `pie does not fit in mode wide` is logged.
-4. Custom widgets and widgets with an `anchor` override are placed exactly as
+3. `coords` takes the margin strip under the EyeZoom panel (`regionH / 8`
+   high), with the largest `[2k, 2k]` that fits 80 % of it.
+4. `eCounter`, `cCounter`, `pie` with `piePercent` to its right (and `coords`
+   without `eyeZoom`) share the next region (or without `eyeZoom` the largest
+   one; on a tie right before left, top before bottom). They are stacked in
+   rows in that order, like Toolscreen, with a `round(24 * H / 1080)` gap; the
+   rows are left-aligned and the stack is centred in the region. The largest
+   integer `k` at which the whole stack (zooms in the widget table) fits 80 %
+   of the region is used. If even `k = 1` does not fit, widgets that do not fit on their own
+   are dropped, then the largest ones until the rest fits; each drop logs a
+   warning such as `pie does not fit in mode wide`.
+5. Custom widgets and widgets with an `anchor` override are placed exactly as
    configured and may overlap the automatic panes.
 
 On a 1920x1080 projector the default Boat Eye result is the game band at
 `(768, 0, 384, 1080)`, the EyeZoom panel at `(76, 135, 616, 810)` with the
-ruler, the pie at `(1376, 331, 319, 338)` and the E counter at
-`(1376, 693, 184, 56)`.
+ruler, the E counter at `(1320, 331, 184, 56)`, the pie at
+`(1320, 411, 319, 338)` and the percentages at `(1663, 456, 88, 248)`. With
+`cCounter` and `coords` enabled, the C counter joins the stack and the
+coordinates sit at `(174, 996, 420, 32)` under the EyeZoom panel.
 
 Overrides are optional and only change what they name:
 
@@ -454,8 +475,9 @@ polls it (~16 ms) and starts or stops its capture threads accordingly:
   "panes": [
     { "name": "game", "src": [0, 7652, 384, 1080], "dst": [768, 0], "scale": [1, 1], "cursor": true },
     { "name": "eyeZoom", "src": [177, 7542, 30, 1300], "dst": [76, 135], "size": [616, 810], "overlay": "eyezoom", "overlayBoxHeight": 50 },
-    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1376, 331], "scale": [1, 2] },
-    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1376, 693], "scale": [8, 8] }
+    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1320, 411], "scale": [1, 2] },
+    { "name": "piePercent", "src": [292, 16164, 11, 31], "dst": [1663, 456], "scale": [8, 8] },
+    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1320, 331], "scale": [8, 8] }
   ]
 }
 ```

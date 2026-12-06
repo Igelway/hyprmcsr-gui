@@ -359,8 +359,9 @@ For the projector the rects can be **computed** from values we already have:
   empirically). The capture rect is `(x0·s, line·lineHeight·s, w·s, h·s)` for
   scale `s`.
 - **Mode/framebuffer size** for anchors and clamps. The profiler pie/legend are
-  bottom-right anchored and scale with the GUI, so `pieLeft`/`pieRight` become
-  computed from the profiler layout instead of `W−92`/`W−36`.
+  bottom-right anchored and drawn in framebuffer pixels: they do **not** scale
+  with the GUI (verified on 1.16.1 at GUI scales 1-3), so the pie is always
+  `319×169` at `(W−330, H−400)`.
 - **Output placement** (`screenCenter + (362,169)`) is an aesthetic profile
   setting, not derivable from the GUI; keep it configurable (optionally scaled
   with the window).

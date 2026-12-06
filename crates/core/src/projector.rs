@@ -9,9 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{ProjectorAnchor, ProjectorConfig, WidgetOverride};
 
-/// The built-in widgets, in their default order.
-pub const WIDGETS: [&str; 4] = ["game", "eyeZoom", "pie", "eCounter"];
-
 /// The control file the viewer polls.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,14 +214,18 @@ pub fn read_gui_scale(minecraft_root: Option<&Path>) -> u32 {
 pub struct Sources {
     pub eye_zoom: Rect,
     pub pie: Rect,
+    pub pie_percent: Rect,
     pub e_counter: Rect,
+    pub c_counter: Rect,
+    pub coords: Rect,
 }
 
 /// Computes the widget source rects for a window and effective GUI scale.
 ///
-/// Only `s = 1` is verified (Boat Eye at 384 px width). The `s`-scaled forms
-/// assume the vanilla 1.16.1 F3 layout and are **unverified** for other GUI
-/// scales: check a screenshot of the headless output before trusting them.
+/// Verified on 1.16.1 screenshots at GUI scales 1-3 (384x16384, 350x750,
+/// 1920x420, 1920x1080): the F3 text (and so the E counter) scales with `s`,
+/// the profiler pie is drawn in framebuffer pixels and always sits 330 px from
+/// the right and 400 px from the bottom edge, whatever the GUI scale.
 pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
     let s = gui_scale.max(1) as i64;
     let eye_h = window_h.min(1300) as i64;
@@ -235,13 +236,19 @@ pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
             30,
             eye_h,
         ),
-        pie: Rect::new(
-            window_w as i64 - 330 * s,
-            window_h as i64 - 400 * s,
-            319 * s,
-            169 * s,
-        ),
+        pie: Rect::new(window_w as i64 - 330, window_h as i64 - 400, 319, 169),
+        // The whole-number part of the first percentage column ("% of
+        // parent", right-aligned at W - 81) in the first four legend lines,
+        // 8 px apart: Toolscreen's `pieLeft` rows, without colour keying.
+        pie_percent: Rect::new(window_w as i64 - 92, window_h as i64 - 220, 11, 31),
+        // F3 lines are 9 GUI px apart from y = 2: C is line 3, E line 4, XYZ
+        // line 10 (singleplayer: `ServerChunkCache` is line 7). x = 14 skips
+        // the "C: "/"E: " prefix.
         e_counter: Rect::new(14 * s, 38 * s, 23 * s, 7 * s),
+        c_counter: Rect::new(14 * s, 29 * s, 47 * s, 7 * s),
+        // XYZ and Block lines. 210 px keeps clear of the right F3 column
+        // ("Targeted Block", same line) in the 384 px Boat Eye window.
+        coords: Rect::new(2 * s, 92 * s, 210 * s, 16 * s),
     }
 }
 
@@ -250,7 +257,10 @@ enum Builtin {
     Game,
     EyeZoom,
     Pie,
+    PiePercent,
     ECounter,
+    CCounter,
+    Coords,
 }
 
 impl Builtin {
@@ -259,7 +269,10 @@ impl Builtin {
             "game" => Some(Self::Game),
             "eyeZoom" => Some(Self::EyeZoom),
             "pie" => Some(Self::Pie),
+            "piePercent" => Some(Self::PiePercent),
             "eCounter" => Some(Self::ECounter),
+            "cCounter" => Some(Self::CCounter),
+            "coords" => Some(Self::Coords),
             _ => None,
         }
     }
@@ -312,8 +325,17 @@ pub fn widget_specs(
                     None,
                 ),
                 (Some(Builtin::Pie), _) => (computed.pie, false, None, None, None, [0, 0], None),
+                (Some(Builtin::PiePercent), _) => {
+                    (computed.pie_percent, false, None, None, None, [0, 0], None)
+                }
                 (Some(Builtin::ECounter), _) => {
                     (computed.e_counter, false, None, None, None, [0, 0], None)
+                }
+                (Some(Builtin::CCounter), _) => {
+                    (computed.c_counter, false, None, None, None, [0, 0], None)
+                }
+                (Some(Builtin::Coords), _) => {
+                    (computed.coords, false, None, None, None, [0, 0], None)
                 }
                 (None, Some(custom)) => (
                     Rect::from_array(custom.src),
@@ -465,38 +487,123 @@ fn free_regions(monitor: (u32, u32), reserved: Option<Rect>) -> Vec<Rect> {
     regions
 }
 
-fn stack_size(widget: Builtin, k: u32) -> (i64, i64) {
+/// The zoom of a stacked widget at the shared factor `k`. The pie is a flat
+/// ellipse, so it is stretched 1:2 like Toolscreen's 0.76x1.5; text is drawn
+/// 8x as in Toolscreen.
+fn base_zoom(widget: Option<Builtin>, k: u32) -> [u32; 2] {
     match widget {
-        Builtin::Pie => (319 * k as i64, 338 * k as i64),
-        Builtin::ECounter => (184 * k as i64, 56 * k as i64),
-        _ => (0, 0),
+        Some(Builtin::Pie) => [k, 2 * k],
+        Some(Builtin::ECounter | Builtin::CCounter | Builtin::PiePercent) => [8 * k, 8 * k],
+        Some(Builtin::Coords) => [2 * k, 2 * k],
+        _ => [k, k],
     }
+}
+
+/// The zoom a stacked widget uses: its override, or the base zoom at `k`.
+fn stack_zoom(spec: &WidgetSpec, k: u32) -> [u32; 2] {
+    spec.zoom.unwrap_or_else(|| base_zoom(spec.builtin, k))
 }
 
 fn spec_stack_size(spec: &WidgetSpec, k: u32) -> (i64, i64) {
-    if let Some(zoom) = spec.zoom {
-        spec.target(zoom)
-    } else {
-        spec.builtin.map(|b| stack_size(b, k)).unwrap_or((0, 0))
+    spec.target(stack_zoom(spec, k))
+}
+
+/// The stack's row of a widget, top to bottom, like Toolscreen: E counter,
+/// C counter, the pie with its percentages to the right, coordinates.
+fn stack_row(widget: Option<Builtin>) -> u8 {
+    match widget {
+        Some(Builtin::ECounter) => 0,
+        Some(Builtin::CCounter) => 1,
+        Some(Builtin::Pie | Builtin::PiePercent) => 2,
+        _ => 3,
     }
 }
 
-fn stack_fits(specs: &[&WidgetSpec], region: Rect, gap: i64, k: u32) -> bool {
-    if specs.is_empty() {
-        return false;
-    }
-    let mut width = 0;
-    let mut height = 0;
-    for (index, spec) in specs.iter().enumerate() {
-        let (w, h) = spec_stack_size(spec, k);
-        width = width.max(w);
-        height += h;
-        if index > 0 {
-            height += gap;
+/// Groups stacked widgets into rows; inside the pie row the pie comes first.
+fn stack_rows(widgets: &[WidgetSpec], stack: &[usize]) -> Vec<Vec<usize>> {
+    let mut sorted = stack.to_vec();
+    sorted.sort_by_key(|index| {
+        let builtin = widgets[*index].builtin;
+        (stack_row(builtin), builtin == Some(Builtin::PiePercent))
+    });
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for index in sorted {
+        let row = stack_row(widgets[index].builtin);
+        match rows.last_mut() {
+            Some(last) if stack_row(widgets[last[0]].builtin) == row => last.push(index),
+            _ => rows.push(vec![index]),
         }
     }
+    rows
+}
+
+/// Width and height of one row at `k`: side by side with `gap`, the height of
+/// the tallest.
+fn row_size(widgets: &[WidgetSpec], row: &[usize], gap: i64, k: u32) -> (i64, i64) {
+    let mut width = 0;
+    let mut height = 0;
+    for (position, index) in row.iter().enumerate() {
+        let (w, h) = spec_stack_size(&widgets[*index], k);
+        width += w + if position > 0 { gap } else { 0 };
+        height = height.max(h);
+    }
+    (width, height)
+}
+
+/// The largest shared factor `k >= 1` at which the stacked widgets fit into
+/// 80 % of the region's width and height, with the stack size at that `k`.
+/// Widgets with an explicit zoom keep it; if all of them have one, only
+/// `k = 1` is tried.
+fn stack_layout(
+    widgets: &[WidgetSpec],
+    stack: &[usize],
+    region: Rect,
+    gap: i64,
+) -> Option<(u32, (i64, i64))> {
+    if stack.is_empty() {
+        return None;
+    }
+    let rows = stack_rows(widgets, stack);
+    let size = |k: u32| {
+        let mut width = 0;
+        let mut height = 0;
+        for (position, row) in rows.iter().enumerate() {
+            let (w, h) = row_size(widgets, row, gap, k);
+            width = width.max(w);
+            height += h + if position > 0 { gap } else { 0 };
+        }
+        (width, height)
+    };
     // 80 % of the region, without floating point.
-    width * 5 <= region.w * 4 && height * 5 <= region.h * 4
+    let fits =
+        |(width, height): (i64, i64)| width * 5 <= region.w * 4 && height * 5 <= region.h * 4;
+    let grows = stack.iter().any(|index| widgets[*index].zoom.is_none());
+    let mut best = None;
+    for k in 1..=64 {
+        let candidate = size(k);
+        if !fits(candidate) {
+            break;
+        }
+        best = Some((k, candidate));
+        if !grows {
+            break;
+        }
+    }
+    best
+}
+
+fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane {
+    PlacedPane {
+        name: spec.name.clone(),
+        src: spec.src,
+        dst,
+        scale: Some(zoom),
+        size: None,
+        cursor: spec.cursor,
+        overlay: spec.overlay.clone(),
+        overlay_width: spec.overlay_width,
+        overlay_box_height: None,
+    }
 }
 
 /// Places the widgets on the projector. Deterministic and without I/O.
@@ -547,8 +654,16 @@ pub fn place(
     };
     let game_index = auto(Builtin::Game);
     let eye_index = auto(Builtin::EyeZoom);
-    let pie_index = auto(Builtin::Pie);
-    let e_index = auto(Builtin::ECounter);
+    let coords_index = auto(Builtin::Coords);
+    let stacked: Vec<usize> = [
+        Builtin::Pie,
+        Builtin::PiePercent,
+        Builtin::ECounter,
+        Builtin::CCounter,
+    ]
+    .into_iter()
+    .filter_map(auto)
+    .collect();
 
     // The game widget is centred 1:1 (or with its override zoom) and reserves
     // the space the free regions are computed around.
@@ -586,6 +701,7 @@ pub fn place(
     let regions = free_regions(monitor, reserved);
 
     // EyeZoom takes the largest region with Toolscreen's panel formula.
+    let mut below_eye = None;
     if let Some(index) = eye_index {
         let spec = &widgets[index];
         if let Some(region) = regions.first().copied() {
@@ -595,6 +711,13 @@ pub fn place(
             } else {
                 ([panel.x, panel.y], None, Some([panel.w, panel.h]))
             };
+            // The margin strip under the panel takes the coordinates.
+            below_eye = Some(Rect::new(
+                region.x,
+                panel.bottom(),
+                region.w,
+                region.bottom() - panel.bottom(),
+            ));
             placed[index] = Some(PlacedPane {
                 name: spec.name.clone(),
                 src: spec.src,
@@ -611,119 +734,96 @@ pub fn place(
         }
     }
 
-    // Pie and E counter stack in the next region, or the largest one when
-    // EyeZoom is absent.
-    let mut stack: Vec<usize> = [pie_index, e_index].into_iter().flatten().collect();
+    // Coordinates go under the EyeZoom panel; without it they join the stack.
+    let mut stack = stacked;
+    if let Some(index) = coords_index {
+        match below_eye {
+            Some(strip) => {
+                let spec = &widgets[index];
+                match stack_layout(widgets, &[index], strip, 0) {
+                    Some((k, _)) => {
+                        let zoom = stack_zoom(spec, k);
+                        let (w, h) = spec.target(zoom);
+                        placed[index] = Some(stacked_pane(
+                            spec,
+                            [strip.x + (strip.w - w) / 2, strip.y + (strip.h - h) / 2],
+                            zoom,
+                        ));
+                    }
+                    None => warnings.push(format!("{} does not fit in mode {mode}", spec.name)),
+                }
+            }
+            None => stack.push(index),
+        }
+    }
+
+    // The stack (E and C counter, pie with percentages) takes the next region,
+    // or without EyeZoom the largest one; on a tie right before left (Toolscreen
+    // keeps these right of the game) and top before bottom.
     if !stack.is_empty() {
         let region = if eye_index.is_some() {
             regions.get(1).or(regions.first()).copied()
         } else {
-            regions.first().copied()
+            let largest = regions.first().map(Rect::area).unwrap_or(0);
+            regions
+                .iter()
+                .filter(|region| region.area() == largest)
+                .min_by_key(|region| (std::cmp::Reverse(region.x), region.y))
+                .copied()
         };
-        if let Some(region) = region {
-            let gap = ((24.0 * monitor.1 as f64 / 1080.0).round() as i64).max(0);
-            let refs = |indices: &[usize]| {
-                indices
-                    .iter()
-                    .map(|index| &widgets[*index])
-                    .collect::<Vec<_>>()
-            };
-            // An explicit zoom replaces the shared k, so it cannot grow with k.
-            let fixed_zoom = stack.iter().any(|index| widgets[*index].zoom.is_some());
-            let mut k = 0;
-            if fixed_zoom {
-                if stack_fits(&refs(&stack), region, gap, 1) {
-                    k = 1;
-                }
-            } else {
-                while k < 64 && stack_fits(&refs(&stack), region, gap, k + 1) {
-                    k += 1;
-                }
-            }
-            if k == 0 {
-                // Even 1x does not fit: drop the widgets that are too large on
-                // their own, then (if the stack alone is too tall) the pie.
-                let max_w = region.w * 4 / 5;
-                let max_h = region.h * 4 / 5;
-                let before = stack.clone();
-                stack.retain(|index| {
-                    let spec = &widgets[*index];
-                    let (w, h) = spec_stack_size(spec, 1);
-                    let fits = w <= max_w && h <= max_h;
-                    if !fits {
-                        warnings.push(format!("{} does not fit in mode {mode}", spec.name));
-                    }
-                    fits
-                });
-                if stack.len() == before.len() && !stack.is_empty() {
-                    // Each widget fits alone, but the stack does not.
-                    let dropped = stack.remove(0);
-                    warnings.push(format!(
-                        "{} does not fit in mode {mode}",
-                        widgets[dropped].name
-                    ));
-                }
-                if fixed_zoom {
-                    if stack_fits(&refs(&stack), region, gap, 1) {
-                        k = 1;
-                    }
-                } else {
-                    while k < 64 && stack_fits(&refs(&stack), region, gap, k + 1) {
-                        k += 1;
-                    }
-                }
-            }
-            if k > 0 {
-                // Pie above E counter, even if the specs list them differently.
-                stack.sort_by_key(|index| match widgets[*index].builtin {
-                    Some(Builtin::Pie) => 0,
-                    Some(Builtin::ECounter) => 1,
-                    _ => 2,
-                });
-                let sizes: Vec<(i64, i64)> = stack
-                    .iter()
-                    .map(|index| spec_stack_size(&widgets[*index], k))
-                    .collect();
-                let width = sizes.iter().map(|size| size.0).max().unwrap_or(0);
-                let height = sizes.iter().map(|size| size.1).sum::<i64>()
-                    + gap * (sizes.len().saturating_sub(1)) as i64;
-                let mut y = region.y + (region.h - height) / 2;
-                let x = region.x + (region.w - width) / 2;
-                for (index, (w, h)) in stack.iter().zip(sizes) {
-                    let spec = &widgets[*index];
-                    let scale = spec.zoom.unwrap_or_else(|| match spec.builtin {
-                        Some(Builtin::Pie) => [k, 2 * k],
-                        Some(Builtin::ECounter) => [8 * k, 8 * k],
-                        _ => [1, 1],
-                    });
-                    placed[*index] = Some(PlacedPane {
-                        name: spec.name.clone(),
-                        src: spec.src,
-                        dst: [x, y],
-                        scale: Some(scale),
-                        size: None,
-                        cursor: spec.cursor,
-                        overlay: spec.overlay.clone(),
-                        overlay_width: spec.overlay_width,
-                        overlay_box_height: None,
-                    });
-                    debug_assert_eq!((w, h), spec.target(scale));
-                    y += h + gap;
-                }
-            } else {
-                for index in stack {
-                    warnings.push(format!(
-                        "{} does not fit in mode {mode}",
-                        widgets[index].name
-                    ));
-                }
-            }
-        } else {
+        let gap = ((24.0 * monitor.1 as f64 / 1080.0).round() as i64).max(0);
+        let Some(region) = region else {
             for index in stack {
                 warnings.push(format!(
                     "{} does not fit in mode {mode}",
                     widgets[index].name
                 ));
+            }
+            return (placed.into_iter().flatten().collect(), warnings);
+        };
+        // Even 1x does not fit: drop the widgets that are too large on their
+        // own, then the largest ones until the rest fits.
+        if stack_layout(widgets, &stack, region, gap).is_none() {
+            stack.retain(|index| {
+                let fits = stack_layout(widgets, &[*index], region, gap).is_some();
+                if !fits {
+                    warnings.push(format!(
+                        "{} does not fit in mode {mode}",
+                        widgets[*index].name
+                    ));
+                }
+                fits
+            });
+            while !stack.is_empty() && stack_layout(widgets, &stack, region, gap).is_none() {
+                let largest = (0..stack.len())
+                    .max_by_key(|position| {
+                        let (w, h) = spec_stack_size(&widgets[stack[*position]], 1);
+                        (w * h, std::cmp::Reverse(*position))
+                    })
+                    .unwrap_or(0);
+                let dropped = stack.remove(largest);
+                warnings.push(format!(
+                    "{} does not fit in mode {mode}",
+                    widgets[dropped].name
+                ));
+            }
+        }
+        if let Some((k, (width, height))) = stack_layout(widgets, &stack, region, gap) {
+            // Rows are left-aligned in the centred stack; inside a row the
+            // widgets are centred vertically.
+            let left = region.x + (region.w - width) / 2;
+            let mut y = region.y + (region.h - height) / 2;
+            for row in stack_rows(widgets, &stack) {
+                let (_, row_h) = row_size(widgets, &row, gap, k);
+                let mut x = left;
+                for index in row {
+                    let spec = &widgets[index];
+                    let zoom = stack_zoom(spec, k);
+                    let (w, h) = spec.target(zoom);
+                    placed[index] = Some(stacked_pane(spec, [x, y + (row_h - h) / 2], zoom));
+                    x += w + gap;
+                }
+                y += row_h + gap;
             }
         }
     }
@@ -845,7 +945,7 @@ pub fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProjectorSelection;
+    use crate::config::{DEFAULT_PROJECTOR_WIDGETS, ProjectorSelection};
 
     fn geometry(
         window: (u32, u32),
@@ -906,6 +1006,18 @@ mod tests {
     }
 
     #[test]
+    fn only_the_e_counter_scales_with_the_gui() {
+        let full = sources(1920, 1080, effective_gui_scale(1920, 1080, 2));
+        assert_eq!(full.e_counter, Rect::new(28, 76, 46, 14));
+        assert_eq!(full.pie, Rect::new(1590, 680, 319, 169));
+        assert_eq!(full.c_counter, Rect::new(28, 58, 94, 14));
+        assert_eq!(full.coords, Rect::new(4, 184, 420, 32));
+        assert_eq!(full.pie_percent, Rect::new(1828, 860, 11, 31));
+        let wide = sources(1920, 420, effective_gui_scale(1920, 420, 3));
+        assert_eq!(wide.pie, Rect::new(1590, 20, 319, 169));
+    }
+
+    #[test]
     fn the_effective_gui_scale_is_clamped_by_the_window() {
         assert_eq!(effective_gui_scale(384, 16384, 0), 1);
         assert_eq!(effective_gui_scale(384, 16384, 4), 1);
@@ -946,10 +1058,10 @@ mod tests {
             "boat-eye",
             geometry.projector,
             game,
-            &build_specs(&settings, &WIDGETS, &geometry, 1),
+            &build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1),
         );
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(panes.len(), 4);
+        assert_eq!(panes.len(), 5);
 
         let game = by_name(&panes, "game");
         assert_eq!(game.src, Rect::new(0, 7652, 384, 1080));
@@ -966,12 +1078,78 @@ mod tests {
         let pie = by_name(&panes, "pie");
         assert_eq!(pie.src, Rect::new(54, 15984, 319, 169));
         assert_eq!(pie.scale, Some([1, 2]));
-        assert_eq!(pie.rect(), Rect::new(1376, 331, 319, 338));
+        // Like Toolscreen: E counter on top, the pie below with the
+        // percentages to its right, the stack centred right of the band.
+        assert_eq!(pie.rect(), Rect::new(1320, 411, 319, 338));
+
+        let percent = by_name(&panes, "piePercent");
+        assert_eq!(percent.src, Rect::new(292, 16164, 11, 31));
+        assert_eq!(percent.scale, Some([8, 8]));
+        assert_eq!(percent.rect(), Rect::new(1663, 456, 88, 248));
 
         let e = by_name(&panes, "eCounter");
         assert_eq!(e.src, Rect::new(14, 38, 23, 7));
         assert_eq!(e.scale, Some([8, 8]));
-        assert_eq!(e.rect(), Rect::new(1376, 693, 184, 56));
+        assert_eq!(e.rect(), Rect::new(1320, 331, 184, 56));
+    }
+
+    #[test]
+    fn all_widgets_on_1080p_put_the_coordinates_under_the_eye_zoom() {
+        let settings = settings(
+            r#"{"widgets": ["game", "eyeZoom", "pie", "piePercent", "eCounter", "cCounter", "coords"]}"#,
+        );
+        let geometry = boat_eye_geometry((1920, 1080));
+        let game = game_rect(&geometry, true, false);
+        let names = settings.widgets.clone();
+        let (panes, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &widget_specs(&settings, &names, &geometry, 1),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(panes.len(), 7);
+
+        // The strip under the 616x810 panel is (0, 945, 768, 135).
+        let coords = by_name(&panes, "coords");
+        assert_eq!(coords.src, Rect::new(2, 92, 210, 16));
+        assert_eq!(coords.scale, Some([2, 2]));
+        assert_eq!(coords.rect(), Rect::new(174, 996, 420, 32));
+
+        // Rows E, C, pie + percentages: 498 px high, 431 px wide.
+        assert_eq!(
+            by_name(&panes, "eCounter").rect(),
+            Rect::new(1320, 291, 184, 56)
+        );
+        assert_eq!(
+            by_name(&panes, "pie").rect(),
+            Rect::new(1320, 451, 319, 338)
+        );
+        assert_eq!(
+            by_name(&panes, "piePercent").rect(),
+            Rect::new(1663, 496, 88, 248)
+        );
+        let c = by_name(&panes, "cCounter");
+        assert_eq!(c.src, Rect::new(14, 29, 47, 7));
+        assert_eq!(c.rect(), Rect::new(1320, 371, 376, 56));
+    }
+
+    #[test]
+    fn without_the_eye_zoom_the_coordinates_join_the_stack() {
+        let settings = ProjectorConfig::default();
+        let geometry = boat_eye_geometry((1920, 1080));
+        let game = game_rect(&geometry, true, false);
+        let (panes, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &["game", "eCounter", "coords"], &geometry, 1),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let e = by_name(&panes, "eCounter");
+        let coords = by_name(&panes, "coords");
+        assert_eq!(e.dst[0], coords.dst[0]);
+        assert!(coords.dst[1] > e.dst[1], "coordinates below the E counter");
     }
 
     #[test]
@@ -983,7 +1161,7 @@ mod tests {
             "boat-eye",
             geometry.projector,
             game,
-            &build_specs(&settings, &WIDGETS, &geometry, 1),
+            &build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1),
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(by_name(&panes, "game").dst, [1088, 0]);
@@ -994,14 +1172,16 @@ mod tests {
 
         let pie = by_name(&panes, "pie");
         assert_eq!(pie.scale, Some([2, 4]));
-        assert_eq!(pie.rect(), Rect::new(1697, 310, 638, 676));
+        assert_eq!(pie.rect(), Rect::new(1593, 454, 638, 676));
+        let percent = by_name(&panes, "piePercent");
+        assert_eq!(percent.rect(), Rect::new(2263, 544, 176, 496));
         let e = by_name(&panes, "eCounter");
         assert_eq!(e.scale, Some([16, 16]));
-        assert_eq!(e.rect(), Rect::new(1697, 1018, 368, 112));
+        assert_eq!(e.rect(), Rect::new(1593, 310, 368, 112));
     }
 
     #[test]
-    fn tall_with_pie_and_e_counter_on_the_left_region() {
+    fn tall_with_pie_and_e_counter_right_of_the_window() {
         let settings = ProjectorConfig::default();
         let geometry = geometry((350, 750), (1920, 1080), (785, 165), (1920, 1080));
         let game = game_rect(&geometry, false, true);
@@ -1009,16 +1189,19 @@ mod tests {
             "tall",
             geometry.projector,
             game,
-            &build_specs(&settings, &["pie", "eCounter"], &geometry, 1),
+            &build_specs(&settings, &["eCounter", "pie", "piePercent"], &geometry, 1),
         );
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(panes.len(), 2);
-        let pie = by_name(&panes, "pie");
-        assert_eq!(pie.scale, Some([1, 2]));
-        assert_eq!(pie.rect(), Rect::new(233, 331, 319, 338));
+        assert_eq!(panes.len(), 3);
+        // Left and right of the 350 px window are equal: the right one wins.
         let e = by_name(&panes, "eCounter");
         assert_eq!(e.scale, Some([8, 8]));
-        assert_eq!(e.rect(), Rect::new(233, 693, 184, 56));
+        assert_eq!(e.rect(), Rect::new(1312, 331, 184, 56));
+        let pie = by_name(&panes, "pie");
+        assert_eq!(pie.scale, Some([1, 2]));
+        assert_eq!(pie.rect(), Rect::new(1312, 411, 319, 338));
+        let percent = by_name(&panes, "piePercent");
+        assert_eq!(percent.rect(), Rect::new(1655, 456, 88, 248));
     }
 
     #[test]
@@ -1185,7 +1368,7 @@ mod tests {
     fn the_control_file_round_trips_into_the_viewer_schema() {
         let settings = ProjectorConfig::default();
         let geometry = boat_eye_geometry((1920, 1080));
-        let specs = build_specs(&settings, &WIDGETS, &geometry, 1);
+        let specs = build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1);
         let game = game_rect(&geometry, true, false);
         let (placed, _) = place("boat-eye", geometry.projector, game, &specs);
         let (control, _) = control(&placed, &geometry, "HEADLESS-1");
