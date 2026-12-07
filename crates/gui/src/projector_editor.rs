@@ -814,6 +814,40 @@ mod tests {
     }
 
     #[test]
+    fn resizing_the_canvas_keeps_the_monitor_aspect() {
+        let monitor = (1920.0, 1080.0);
+        for available in [
+            (800.0, 600.0),
+            (400.0, 600.0),
+            (1200.0, 300.0),
+            (320.0, 240.0),
+        ] {
+            let fitted = fit_size(monitor, available);
+            assert!(close(fitted.width / fitted.height, 1920.0 / 1080.0));
+            assert!(fitted.width <= available.0 + 0.01);
+            assert!(fitted.height <= available.1 + 0.01);
+            for zoom in [0.5_f32, 1.0, 1.5, 2.0] {
+                let canvas = canvas_size(monitor, available, zoom);
+                assert!(close(canvas.width / canvas.height, 1920.0 / 1080.0));
+            }
+        }
+    }
+
+    #[test]
+    fn centered_mapping_letterboxes_both_axes_evenly() {
+        // Wider canvas than the monitor: the bars are on the left and right.
+        let (scale, origin) = centered_mapping((1920.0, 1080.0), Size::new(1000.0, 400.0));
+        assert!(close(scale, 400.0 / 1080.0));
+        assert!(close(origin.x, (1000.0 - 1920.0 * scale) / 2.0));
+        assert!(close(origin.y, 0.0));
+        // Taller canvas than the monitor: the bars are on the top and bottom.
+        let (scale, origin) = centered_mapping((1920.0, 1080.0), Size::new(800.0, 600.0));
+        assert!(close(scale, 800.0 / 1920.0));
+        assert!(close(origin.x, 0.0));
+        assert!(close(origin.y, (600.0 - 1080.0 * scale) / 2.0));
+    }
+
+    #[test]
     fn centered_mapping_splits_the_letterbox_evenly() {
         // Taller canvas than the monitor ratio: horizontal origin stays 0,
         // vertical letterbox is halved.

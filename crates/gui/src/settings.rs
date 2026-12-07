@@ -1,5 +1,5 @@
 use iced::widget::{Stack, button, column, container, row, scrollable, space, text, text_editor};
-use iced::{Alignment, Element, Fill, Length, Task};
+use iced::{Alignment, Element, Fill, Length, Size, Task};
 
 use crate::app::{self, Shared};
 use crate::client::{CallError, Ignored};
@@ -474,6 +474,31 @@ impl Settings {
         self.advanced_tab.reset();
     }
 
+    /// The projector editor is its own top-level window. This renders its
+    /// content (including the in-app background picker) inside that window.
+    pub fn projector_editor_view(&self, window: Size) -> Element<'_, Message> {
+        let monitors = self
+            .monitors_tab
+            .data
+            .as_ref()
+            .map(|data| data.monitors.as_slice())
+            .unwrap_or(&[]);
+        self.projector_tab
+            .editor_window(&self.data, monitors, window)
+            .map(Message::ProjectorTab)
+    }
+
+    /// A window-manager close or a closed Settings window keeps the pending
+    /// edits and drops the editor snapshot (Done semantics).
+    pub fn close_projector_editor(&mut self) {
+        self.projector_tab.close_editor();
+    }
+
+    #[cfg(test)]
+    pub fn projector_editor_open(&self) -> bool {
+        self.projector_tab.is_editor_open()
+    }
+
     fn editor_expanded(&self) -> bool {
         match self.tab {
             SettingsTab::Advanced => self.advanced_tab.expanded,
@@ -860,6 +885,8 @@ impl Settings {
             Message::NoticeToggle,
             Message::Copy,
         );
+        // The projector editor is a separate top-level window now; only the
+        // Input tab still draws a modal over Settings.
         let modal = if shared.locked() {
             None
         } else {
@@ -868,10 +895,6 @@ impl Settings {
                     .input_tab
                     .modal()
                     .map(|modal| modal.map(Message::InputTab)),
-                SettingsTab::Projector => self
-                    .projector_tab
-                    .modal(&self.data, shared, monitors)
-                    .map(|modal| modal.map(Message::ProjectorTab)),
                 _ => None,
             }
         };

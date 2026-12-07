@@ -5,7 +5,7 @@ use iced::widget::{
     Stack, button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, space,
     text, text_input, toggler,
 };
-use iced::{Alignment, Element, Length, Task};
+use iced::{Alignment, Element, Length, Size, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
@@ -319,6 +319,32 @@ fn dialog_start_dir(current: &str) -> PathBuf {
 
 fn app_message(message: Message) -> app::Message {
     app::Message::Settings(settings::Message::ProjectorTab(message))
+}
+
+/// The running game window's physical framebuffer size, read once when the
+/// editor opens. The daemon's status gives the window address; Hyprland gives
+/// the client size (logical) and its monitor scale. Read-only, no capture.
+fn running_game_window_size(shared: &Shared) -> Option<(u32, u32)> {
+    let address = shared.status.as_ref()?.window.address.as_deref()?;
+    let hyprland = hyprmcsr_core::hyprland::Hyprland::process();
+    let clients = hyprland.clients().ok()?;
+    let client = clients.iter().find(|client| client.address == address)?;
+    let (width, height) = client.size?;
+    let scale = client
+        .monitor
+        .as_deref()
+        .and_then(|id| {
+            let monitors = hyprland.monitors().ok()?;
+            monitors
+                .into_iter()
+                .find(|monitor| monitor.id == id || monitor.name == id)
+        })
+        .map(|monitor| monitor.scale)
+        .filter(|scale| *scale > 0.0)
+        .unwrap_or(1.0);
+    let width = (width * scale).round();
+    let height = (height * scale).round();
+    (width >= 1.0 && height >= 1.0).then_some((width as u32, height as u32))
 }
 
 fn sort_widgets(order: &[String], names: &mut [ProjectorWidget]) {
@@ -648,6 +674,14 @@ pub struct Tab {
     editor_open: bool,
     editor_snapshot: Option<(String, ModeDraft)>,
     client_options: ClientOptions,
+    /// Size of the real game window, read once when the editor opens. It is
+    /// the second session-resolution source after an explicit pixel mode size.
+    game_window_size: Option<(u32, u32)>,
+    /// UI-local session-resolution override. It is never written to the
+    /// profile; it only tells the preview which game-window size to assume.
+    session_override: Option<(u32, u32)>,
+    session_width: String,
+    session_height: String,
     editor_width: String,
     editor_height: String,
 }
@@ -676,6 +710,10 @@ impl Default for Tab {
             editor_open: false,
             editor_snapshot: None,
             client_options: ClientOptions::default(),
+            game_window_size: None,
+            session_override: None,
+            session_width: String::new(),
+            session_height: String::new(),
             editor_width: String::new(),
             editor_height: String::new(),
         }
@@ -743,6 +781,10 @@ pub enum Message {
     EditorOpen,
     EditorClose,
     EditorCancel,
+    SessionWidth(String),
+    SessionHeight(String),
+    SessionApply,
+    SessionReset,
     EditorWidth(String),
     EditorHeight(String),
     EditorApplySize,
@@ -760,6 +802,18 @@ impl Message {
 impl Tab {
     pub fn reset(&mut self) {
         *self = Tab::default();
+    }
+
+    /// Done/close semantics: keep the edits in the tab and drop the snapshot.
+    pub fn close_editor(&mut self) {
+        self.editor_open = false;
+        self.editor_snapshot = None;
+        self.picker = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_editor_open(&self) -> bool {
+        self.editor_open
     }
 
     pub fn sync(&mut self, config: &Option<Profile>) {
@@ -785,6 +839,10 @@ impl Tab {
         self.editor_snapshot = None;
         self.preview_zoom = 1.0;
         self.client_options = ClientOptions::default();
+        self.game_window_size = None;
+        self.session_override = None;
+        self.session_width.clear();
+        self.session_height.clear();
         self.editor_width.clear();
         self.editor_height.clear();
         self.mode_drafts.clear();
@@ -863,17 +921,62 @@ impl Tab {
             })
     }
 
-    /// The game-window size the preview assumes. A pixel mode size is explicit;
-    /// `fullscreen` and unknown sizes default to the session/game monitor's
-    /// resolution, not the projector output. The real window geometry still
-    /// lives in the core.
-    fn preview_window(&self, data: &Data, monitors: &[MonitorInfo]) -> (u32, u32) {
-        let projector = self.preview_monitor(data, monitors);
-        let session = self.game_monitor_size(data, monitors).unwrap_or(projector);
-        match self.active_mode_size(data).as_deref() {
-            Some("fullscreen") | None => session,
-            Some(size) => hyprmcsr_core::modes::parse_dimensions(size).unwrap_or(session),
+    /// The explicit pixel session size from the mode (or the default mode),
+    /// when it is a real `WxH` rather than `fullscreen`.
+    fn active_pixel_size(&self, data: &Data) -> Option<(u32, u32)> {
+        self.active_mode_size(data)
+            .as_deref()
+            .and_then(|size| hyprmcsr_core::modes::parse_dimensions(size).ok())
+    }
+
+    /// The session/game-window resolution the preview assumes when the user
+    /// has not set an override. Priority: explicit pixel mode size, the running
+    /// game window, the game monitor's current mode, and only then the
+    /// projector output. The projector output is never silently used as the
+    /// session size before the last step.
+    fn default_session_size(&self, data: &Data, monitors: &[MonitorInfo]) -> (u32, u32) {
+        if let Some(size) = self.active_pixel_size(data) {
+            return size;
         }
+        if let Some(size) = self.game_window_size {
+            return size;
+        }
+        if let Some(size) = self.game_monitor_size(data, monitors) {
+            return size;
+        }
+        self.preview_monitor(data, monitors)
+    }
+
+    /// The session (source) resolution. An explicit editor override wins; it is
+    /// UI-local and is never written to the profile.
+    fn preview_window(&self, data: &Data, monitors: &[MonitorInfo]) -> (u32, u32) {
+        self.session_override
+            .unwrap_or_else(|| self.default_session_size(data, monitors))
+    }
+
+    /// A short label for where the session resolution came from, shown next to
+    /// the two values in the editor.
+    fn session_source(&self, data: &Data, monitors: &[MonitorInfo]) -> &'static str {
+        if self.session_override.is_some() {
+            "override"
+        } else if self.active_pixel_size(data).is_some() {
+            "mode size"
+        } else if self.game_window_size.is_some() {
+            "game window"
+        } else if self.game_monitor_size(data, monitors).is_some() {
+            "game monitor"
+        } else {
+            "output fallback"
+        }
+    }
+
+    /// Fill the session-resolution inputs with the resolution currently used.
+    /// Called when the editor opens and after Apply/Reset, never on every
+    /// keystroke, so an in-progress edit is not overwritten.
+    fn refresh_session_fields(&mut self, data: &Data, monitors: &[MonitorInfo]) {
+        let (width, height) = self.preview_window(data, monitors);
+        self.session_width = width.to_string();
+        self.session_height = height.to_string();
     }
 
     /// The effective GUI scale the core would use. The editor does not expose
@@ -1488,18 +1591,19 @@ impl Tab {
                     return Task::none();
                 }
                 self.load_client_options(&shared.profile);
+                self.game_window_size = running_game_window_size(shared);
                 if self.detail_widget.is_empty() {
                     self.select_first_widget();
                 }
                 self.editor_open = true;
                 let mode = self.mode.clone();
                 self.editor_snapshot = self.active_draft().cloned().map(|draft| (mode, draft));
+                self.refresh_session_fields(data, monitors);
                 self.refresh_editor_size_fields(data, monitors);
                 Task::none()
             }
             Message::EditorClose => {
-                self.editor_open = false;
-                self.editor_snapshot = None;
+                self.close_editor();
                 Task::none()
             }
             Message::EditorCancel => {
@@ -1508,6 +1612,40 @@ impl Tab {
                 }
                 self.editor_open = false;
                 self.select_first_widget();
+                self.refresh_session_fields(data, monitors);
+                self.refresh_editor_size_fields(data, monitors);
+                Task::none()
+            }
+            Message::SessionWidth(value) => {
+                self.session_width = value;
+                Task::none()
+            }
+            Message::SessionHeight(value) => {
+                self.session_height = value;
+                Task::none()
+            }
+            Message::SessionApply => {
+                let width = self.session_width.trim().parse::<u32>();
+                let height = self.session_height.trim().parse::<u32>();
+                match (width, height) {
+                    (Ok(width), Ok(height)) if width > 0 && height > 0 => {
+                        self.session_override = Some((width, height));
+                    }
+                    _ => {
+                        return shared.fail_settings(
+                            SettingsTab::Projector,
+                            "projector.session",
+                            "Session width and height must be positive whole numbers.",
+                        );
+                    }
+                }
+                self.refresh_session_fields(data, monitors);
+                self.refresh_editor_size_fields(data, monitors);
+                Task::none()
+            }
+            Message::SessionReset => {
+                self.session_override = None;
+                self.refresh_session_fields(data, monitors);
                 self.refresh_editor_size_fields(data, monitors);
                 Task::none()
             }
@@ -1637,50 +1775,54 @@ impl Tab {
         })
     }
 
-    /// The popup editor and the background-file picker as modal layers, like
-    /// the Kanata file picker. They sit over the whole Settings window; the
-    /// picker is stacked on top of the editor so `Choose...` is never hidden.
-    pub fn modal<'a>(
+    /// The editor content, rendered inside its own top-level window. The
+    /// background picker stays an in-window overlay so `Choose...` is never
+    /// hidden behind the editor.
+    pub fn editor_window<'a>(
         &'a self,
         data: &'a Data,
-        shared: &'a Shared,
         monitors: &'a [MonitorInfo],
-    ) -> Option<Element<'a, Message>> {
-        let editor = self.editor_open.then(|| {
-            modal_layer(
-                self.editor_modal(data, shared, monitors),
-                Message::EditorClose,
-            )
-        });
-        let picker = self
-            .picker
-            .as_ref()
-            .map(|picker| modal_layer(picker_card(picker), Message::PickerCancel));
-        match (editor, picker) {
-            (Some(editor), Some(picker)) => Some(
-                Stack::with_children([editor, picker])
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into(),
-            ),
-            (Some(editor), None) => Some(editor),
-            (None, Some(picker)) => Some(picker),
-            (None, None) => None,
+        window: Size,
+    ) -> Element<'a, Message> {
+        if !self.editor_open {
+            return container(t_muted("The projector editor is closed."))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .into();
+        }
+        let content = self.editor_body(data, monitors, window);
+        match self.picker.as_ref() {
+            Some(picker) => Stack::with_children([
+                content,
+                modal_layer(picker_card(picker), Message::PickerCancel),
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+            None => content,
         }
     }
 
-    fn editor_modal<'a>(
+    fn editor_body<'a>(
         &'a self,
         data: &'a Data,
-        shared: &'a Shared,
         monitors: &'a [MonitorInfo],
+        window: Size,
     ) -> Element<'a, Message> {
         let Some(draft) = self.active_draft() else {
             return text("No mode selected.").into();
         };
         let editor = self.preview_editor(data, monitors);
-        let available_width = (shared.settings_width - 430.0).max(360.0);
-        let viewport = (available_width, 520.0_f32);
+        // Reserve the right-hand widget panel and the window padding, then fit
+        // the whole projector into what is left. One uniform scale on both
+        // axes keeps the picture's aspect exact at every window size.
+        let panel_width = 330.0;
+        let padding = 18.0;
+        let gap = 16.0;
+        let available_width = (window.width - panel_width - gap - padding * 4.0).max(320.0);
+        let viewport = (available_width, (window.height - 300.0).max(240.0));
         let preview_size =
             projector_editor::canvas_size(editor.monitor, viewport, self.preview_zoom);
         // Center the canvas while it fits; scroll once the zoom grows past the
@@ -1703,8 +1845,9 @@ impl Tab {
         })
         .height(Length::Fixed(viewport.1));
 
-        let window = self.preview_window(data, monitors);
-        let projector = self.preview_monitor(data, monitors);
+        let session = self.preview_window(data, monitors);
+        let output = self.preview_monitor(data, monitors);
+        let session_source = self.session_source(data, monitors);
         let mode_size = self
             .active_mode_size(data)
             .unwrap_or_else(|| "default".to_string());
@@ -1718,13 +1861,32 @@ impl Tab {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
+            row![
+                text("Session resolution").size(12),
+                text_input("Width", &self.session_width)
+                    .on_input(Message::SessionWidth)
+                    .width(Length::Fixed(78.0)),
+                text("×"),
+                text_input("Height", &self.session_height)
+                    .on_input(Message::SessionHeight)
+                    .width(Length::Fixed(78.0)),
+                button(text("Apply"))
+                    .on_press(Message::SessionApply)
+                    .style(style::secondary_button),
+                button(text("Auto"))
+                    .on_press(Message::SessionReset)
+                    .style(style::secondary_button),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
             toggler(self.preview_snap)
                 .label("Snap to grid and monitor edges")
                 .on_toggle(Message::PreviewSnap),
             preview,
             t_muted(format!(
-                "Session window {}×{} · projector {}×{} (chosen under Output).",
-                window.0, window.1, projector.0, projector.1
+                "Session {}×{} ({session_source}) · Output {}×{}. The session size is \
+                 preview-only and is not saved.",
+                session.0, session.1, output.0, output.1
             ))
             .size(11),
         ]
@@ -1757,15 +1919,16 @@ impl Tab {
             .size(11),
         ]
         .spacing(8)
-        .width(Length::Fixed(330.0));
+        .width(Length::Fixed(panel_width));
 
         let body = column![
-            row![left, right].spacing(16),
+            row![left, right].spacing(gap),
             self.background_field(draft),
             self.custom_card(draft),
             t_muted(
-                "Edits go into the active mode draft. Done keeps them in the tab; Save writes \
-                 the profile; Cancel restores the state from when you opened the editor."
+                "Edits go into the active mode draft. Done or closing this window keeps them in \
+                 the tab; Save writes the profile; Cancel restores the state from when you \
+                 opened the editor."
             )
             .size(11),
         ]
@@ -1789,23 +1952,16 @@ impl Tab {
 
         container(
             column![
-                row![
-                    text("Projector editor").size(20),
-                    space::horizontal(),
-                    button(text("Close"))
-                        .on_press(Message::EditorClose)
-                        .style(style::secondary_button),
-                ]
-                .align_y(Alignment::Center),
+                text("Projector editor").size(20),
                 scrollable(body).height(Length::Fill),
                 footer,
             ]
             .spacing(14),
         )
-        .padding(18)
-        .width(Length::Fixed((shared.settings_width - 60.0).max(760.0)))
+        .padding(padding as u16)
+        .width(Length::Fill)
         .height(Length::Fill)
-        .style(style::card)
+        .style(style::window)
         .into()
     }
 
@@ -3783,6 +3939,193 @@ mod tests {
         let pie = widget(&tab.mode_drafts["boat"], "pie");
         assert_eq!(pie.zoom, Some([2, 2]));
         assert_eq!(pie.src, None);
+    }
+
+    #[test]
+    fn session_resolution_prefers_the_mode_then_game_window_then_monitor() {
+        use hyprmcsr_core::config::Monitors;
+        use hyprmcsr_core::protocol::MonitorInfo;
+
+        let mut profile = profile_with_modes(&[(
+            "default",
+            ModeConfig {
+                size: Some("fullscreen".into()),
+                ..ModeConfig::default()
+            },
+        )]);
+        profile.monitors = Some(Monitors {
+            game_monitor: Some("DP-1".into()),
+            ..Monitors::defaults()
+        });
+        let mut data = data_with(profile);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.monitor = "DP-2".into();
+
+        let monitors = [
+            MonitorInfo {
+                name: "DP-1".into(),
+                width: 2560.0,
+                height: 1440.0,
+                ..MonitorInfo::default()
+            },
+            MonitorInfo {
+                name: "DP-2".into(),
+                width: 2560.0,
+                height: 1440.0,
+                ..MonitorInfo::default()
+            },
+        ];
+        // Fullscreen with no running window falls back to the game monitor's
+        // current 1440p mode; the output is the separate DP-2 choice.
+        assert_eq!(tab.preview_window(&data, &monitors), (2560, 1440));
+        assert_eq!(tab.preview_monitor(&data, &monitors), (2560, 1440));
+        assert_eq!(tab.session_source(&data, &monitors), "game monitor");
+
+        // The running 1080p game window beats the 1440p monitor mode. This is
+        // the issue-125 case: a 1080p session on a 1440p output.
+        tab.game_window_size = Some((1920, 1080));
+        assert_eq!(tab.preview_window(&data, &monitors), (1920, 1080));
+        assert_eq!(tab.preview_monitor(&data, &monitors), (2560, 1440));
+        assert_eq!(tab.session_source(&data, &monitors), "game window");
+
+        // An explicit pixel mode size beats the running window.
+        data.config
+            .as_mut()
+            .unwrap()
+            .mode_switch
+            .modes
+            .get_mut("default")
+            .unwrap()
+            .size = Some("1600x900".into());
+        assert_eq!(tab.preview_window(&data, &monitors), (1600, 900));
+        assert_eq!(tab.session_source(&data, &monitors), "mode size");
+
+        // The UI-local override wins over everything and never touches the
+        // output.
+        tab.session_override = Some((1920, 1080));
+        assert_eq!(tab.preview_window(&data, &monitors), (1920, 1080));
+        assert_eq!(tab.preview_monitor(&data, &monitors), (2560, 1440));
+        assert_eq!(tab.session_source(&data, &monitors), "override");
+    }
+
+    #[test]
+    fn the_session_override_is_ui_local_and_not_saved() {
+        let mut data = data_with(profile_with_modes(&[("boat", setup_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::SessionWidth("1920".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::SessionHeight("1080".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::SessionApply, &mut data, &mut shared);
+        assert_eq!(tab.session_override, Some((1920, 1080)));
+
+        let saved = save(&mut tab, &mut data);
+        assert!(saved.busy, "{}", saved.error_text());
+        let value = serde_json::to_value(data.config.as_ref().unwrap()).unwrap();
+        assert!(
+            !value.to_string().to_ascii_lowercase().contains("session"),
+            "the session override must stay UI-local: {value}"
+        );
+    }
+
+    #[test]
+    fn an_anchored_custom_widget_lands_at_the_core_destination() {
+        use hyprmcsr_core::config::Monitors;
+        use hyprmcsr_core::protocol::MonitorInfo;
+
+        let clock = CustomWidget {
+            name: "clock".into(),
+            src: [0, 0, 50, 20],
+            anchor: ProjectorAnchor::TopLeft,
+            offset: Some([10, 10]),
+            zoom: Some([4, 4]),
+            cursor: None,
+            overlay_width: None,
+            extra: BTreeMap::new(),
+        };
+        let mode = ModeConfig {
+            size: Some("1920x1080".into()),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "clock".into(),
+                    anchor: Some(ProjectorAnchor::TopLeft),
+                    offset: Some([10, 10]),
+                    zoom: Some([4, 4]),
+                    ..ProjectorWidget::default()
+                }],
+                custom: vec![clock],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let mut profile = profile_with_modes(&[("boat", mode)]);
+        profile.monitors = Some(Monitors {
+            game_monitor: Some("DP-1".into()),
+            ..Monitors::defaults()
+        });
+        let data = data_with(profile);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.monitor = "DP-2".into();
+
+        let monitors = [
+            MonitorInfo {
+                name: "DP-1".into(),
+                width: 1920.0,
+                height: 1080.0,
+                ..MonitorInfo::default()
+            },
+            MonitorInfo {
+                name: "DP-2".into(),
+                width: 2560.0,
+                height: 1440.0,
+                ..MonitorInfo::default()
+            },
+        ];
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let shown = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "clock")
+            .expect("the custom widget is in the preview");
+
+        // offset [10, 10] scales by monitorH / 1080 = 1.333 and rounds to 13;
+        // the 50x20 source at zoom 4x4 is 200x80.
+        assert_eq!(shown.dst, [13.0, 13.0]);
+        assert_eq!(shown.size, [200.0, 80.0]);
+        assert_eq!(shown.source_size, [50.0, 20.0]);
+
+        // It matches the exact core result, not a preview cascade.
+        let (geometry, gui_scale) = tab.preview_geometry(&data, &monitors);
+        let draft = &tab.mode_drafts[&tab.mode];
+        let setup = setup_selection(draft);
+        let specs = projector::widget_specs(&setup, &geometry, gui_scale);
+        let (placed, _warnings) =
+            projector::place(&tab.mode, geometry.projector, None, &specs, draft.layout);
+        let expected = placed
+            .iter()
+            .find(|pane| pane.name() == "clock")
+            .expect("core places the anchored custom widget");
+        assert_eq!(shown.dst, expected.dst().map(|value| value as f64));
+        assert_eq!(shown.size, expected.target_size().map(|value| value as f64));
+        assert_eq!(
+            shown.source_size,
+            expected.source_size().map(|value| value as f64)
+        );
     }
 
     #[test]
