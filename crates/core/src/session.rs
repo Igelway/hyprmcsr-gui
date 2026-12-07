@@ -370,9 +370,62 @@ pub fn start(
             .push(format!("could not cache monitor centers: {err}"));
     }
 
+    start_session_projector(paths, profile, hypr, store, &mut report);
+
     report.observe_state = profile.observe_state_enabled();
 
     Ok(report)
+}
+
+/// Starts the projector for the whole session, not for the game window, so it
+/// is already mapped when Minecraft appears. Called last in [`start`], where
+/// nothing can fail any more: a failed start must not leave a viewer behind.
+/// Failures are warnings.
+fn start_session_projector(
+    paths: &Paths,
+    profile: &Profile,
+    hypr: &Hyprland,
+    store: &StateStore,
+    report: &mut SessionReport,
+) {
+    if !profile.wants_projector() {
+        return;
+    }
+    let game_window = store
+        .window_address()
+        .ok()
+        .flatten()
+        .filter(|address| !address.is_empty() && hypr.window_exists(address).unwrap_or(false));
+    let game_monitor = game_window
+        .as_deref()
+        .and_then(|address| hypr.monitor_for_window(address).ok().flatten())
+        .map(|monitor| monitor.name);
+    let monitor = crate::projector_process::resolve_projector_monitor(
+        &profile.projector_settings(),
+        profile,
+        hypr,
+        game_monitor.as_deref(),
+    );
+    match monitor {
+        Some(monitor) => match store.snapshot() {
+            Ok(snapshot) => {
+                let env_base = ChildEnv::from_state(paths, &snapshot);
+                crate::projector_process::start_projector(
+                    profile,
+                    &monitor,
+                    game_window.as_deref(),
+                    store,
+                    &env_base,
+                );
+            }
+            Err(err) => report
+                .warnings
+                .push(format!("could not read the state for the projector: {err}")),
+        },
+        None => report
+            .warnings
+            .push("no monitor to show the projector on".to_string()),
+    }
 }
 
 fn argv_program(ctx: &PrismContext) -> String {
@@ -392,16 +445,17 @@ pub fn destroy(
 ) -> Result<DestroyReport> {
     let mut report = DestroyReport::default();
 
-    let bind_report = binds::unbind_all(hypr, profile)?;
-    report.binds_removed = bind_report.applied;
-    if !bind_report.errors.is_empty() {
-        report.warnings.extend(bind_report.errors);
-    }
-
+    // First, so an error further down never leaves the viewer running.
     if let Err(err) = crate::projector_process::stop(store) {
         report
             .warnings
             .push(format!("could not stop the projector: {err}"));
+    }
+
+    let bind_report = binds::unbind_all(hypr, profile)?;
+    report.binds_removed = bind_report.applied;
+    if !bind_report.errors.is_empty() {
+        report.warnings.extend(bind_report.errors);
     }
 
     if let Err(err) = crate::virtual_output::restore(hypr, store) {

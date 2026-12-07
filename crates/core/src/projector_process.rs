@@ -1,9 +1,10 @@
 //! The projector process: one `hyprmcsr-viewer --control` window per session
-//! that draws panes of the game window. It is preloaded once when the game
-//! window appears and then stays mapped: a mode switch only rewrites a control
-//! file, because mapping a new toplevel would focus its monitor and warp the
-//! cursor in the middle of a run. State is kept in `$STATE_DIR/projector.*`
-//! because mode switches may run in short-lived CLI processes.
+//! that draws panes of the game window. The daemon starts it once at session
+//! start and it stays mapped: a mode switch only rewrites a control file,
+//! because mapping a new toplevel would focus its monitor and warp the cursor
+//! in the middle of a run. State lives in `$STATE_DIR/projector.*`; the daemon
+//! is the only writer of the control file. The viewer polls that file, so it
+//! stays a standalone renderer that can also be started by hand.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -100,11 +101,19 @@ fn game_target(profile: &Profile, hypr: &Hyprland, game_monitor: Option<&str>) -
             return Some(monitor.name.clone());
         }
     }
+    // Before the game window exists, the focused output is the best guess for
+    // where it will appear.
+    if game_monitor.is_none() {
+        if let Some(monitor) = monitors.iter().find(|monitor| monitor.focused) {
+            return Some(monitor.name.clone());
+        }
+    }
     monitors.into_iter().next().map(|monitor| monitor.name)
 }
 
 /// The monitor the projector is shown on: the configured game monitor when it
-/// is connected, otherwise the game's physical monitor, otherwise the first
+/// is connected, otherwise the game's physical monitor, otherwise the focused
+/// output while the game window does not exist yet, otherwise the first
 /// enabled non-headless output. A headless output is never returned.
 pub fn resolve_projector_monitor(
     projector: &ProjectorConfig,
@@ -210,8 +219,8 @@ pub fn prepare_window(hypr: &Hyprland, address: &str, monitor: &str) {
 }
 
 /// Waits for the freshly started projector window, turns it into a panel and
-/// hands the keyboard back to the game.
-fn prepare_later(monitor: String, game_window: String) {
+/// hands the keyboard back to the game when there is a game window.
+fn prepare_later(monitor: String, game_window: Option<String>) {
     std::thread::spawn(move || {
         let hypr = Hyprland::process();
         for _ in 0..30 {
@@ -220,20 +229,22 @@ fn prepare_later(monitor: String, game_window: String) {
                 continue;
             };
             prepare_window(&hypr, &address, &monitor);
-            if let Err(err) = hypr.focus_window(&game_window) {
-                warn!(%err, "could not hand focus back to the game window");
+            if let Some(game_window) = &game_window {
+                if let Err(err) = hypr.focus_window(game_window) {
+                    warn!(%err, "could not hand focus back to the game window");
+                }
             }
             return;
         }
     });
 }
 
-/// Starts the projector once, when the game window is found: initial black
-/// control file, then the window (mapped once and never re-mapped).
-pub fn preload_projector(
+/// Starts the projector once at session start: initial black control file, then
+/// the window (mapped once and never re-mapped).
+pub fn start_projector(
     profile: &Profile,
     monitor: &str,
-    game_window: &str,
+    game_window: Option<&str>,
     store: &StateStore,
     env_base: &ChildEnv,
 ) {
@@ -271,7 +282,7 @@ pub fn preload_projector(
         }
         Err(err) => warn!(%err, "could not start the projector"),
     }
-    prepare_later(monitor.to_string(), game_window.to_string());
+    prepare_later(monitor.to_string(), game_window.map(ToOwned::to_owned));
 }
 
 #[cfg(test)]
@@ -308,6 +319,14 @@ mod tests {
     const MONITORS: &str = r#"[
         {"id":"0","name":"DP-2","width":1920,"height":1080,"scale":1,"refreshRate":60,"disabled":false},
         {"id":"2","name":"DP-4","width":2560,"height":1440,"scale":1,"refreshRate":120,"disabled":false},
+        {"id":"3","name":"HEADLESS-1","x":3000,"width":384,"height":16384,"scale":1,"refreshRate":60,"disabled":false}
+    ]"#;
+
+    /// The focused output is DP-4: while the game window does not exist yet,
+    /// the projector should go there.
+    const FOCUSED_MONITORS: &str = r#"[
+        {"id":"0","name":"DP-2","width":1920,"height":1080,"scale":1,"refreshRate":60,"disabled":false},
+        {"id":"2","name":"DP-4","width":2560,"height":1440,"scale":1,"refreshRate":120,"disabled":false,"focused":true},
         {"id":"3","name":"HEADLESS-1","x":3000,"width":384,"height":16384,"scale":1,"refreshRate":60,"disabled":false}
     ]"#;
 
@@ -387,6 +406,31 @@ mod tests {
             None
         );
         assert!(is_headless("HEADLESS-2") && !is_headless("DP-2"));
+    }
+
+    #[test]
+    fn without_a_game_window_the_projector_takes_the_focused_monitor() {
+        let hypr = hypr(FOCUSED_MONITORS);
+        let projector = ProjectorConfig::default();
+
+        // No game window yet: the game will most likely appear on the focused
+        // output, and that is where a `game` projector goes too.
+        assert_eq!(
+            resolve_projector_monitor(&projector, &Profile::default(), &hypr, None),
+            Some("DP-4".to_string())
+        );
+        // A configured game monitor still wins over the focused output.
+        let profile = Profile {
+            monitors: Some(crate::config::Monitors {
+                game_monitor: Some("DP-2".into()),
+                ..crate::config::Monitors::defaults()
+            }),
+            ..Profile::default()
+        };
+        assert_eq!(
+            resolve_projector_monitor(&projector, &profile, &hypr, None),
+            Some("DP-2".to_string())
+        );
     }
 
     #[test]

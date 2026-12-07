@@ -84,8 +84,8 @@ hyprmcsr run
 - Loads the selected profile and asks the daemon to start a session. The daemon
   is auto-started when its socket is missing.
 - Applies the `monitors` layout first when the profile enables it, installs
-  binds, prepares the launcher wrapper, then runs `onStart` and optionally
-  auto-launches the instance.
+  binds, prepares the launcher wrapper, runs `onStart`, optionally auto-launches
+  the instance and finally starts the projector when a mode can show one.
 - With `autoDestroyOnExit: true` (the default), Ctrl+C stops the session and
   cleans up. With it set to `false`, the session is left running and the CLI
   says so.
