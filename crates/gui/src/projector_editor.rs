@@ -1,9 +1,9 @@
 //! The drag canvas behind the projector widget preview.
 //!
 //! The preview is an approximation: it draws one box per active widget on a
-//! scaled picture of the projector monitor and turns a drag into
-//! `projector.overrides.<name>.{anchor, offset}`. The real geometry still lives
-//! in `crates/core/src/projector.rs`; this module only mirrors the
+//! scaled picture of the projector monitor and turns a drag into that mode's
+//! `projector.widgets[].{anchor, offset}`. The real geometry still lives in
+//! `crates/core/src/projector.rs`; this module only mirrors the
 //! `anchored_dst`/`scaled_offset` formula so the preview and the saved values
 //! agree.
 
