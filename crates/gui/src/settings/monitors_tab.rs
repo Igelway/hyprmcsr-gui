@@ -1053,6 +1053,8 @@ impl Tab {
                 selected: self.editor.selected.clone(),
                 snap: self.editor.snap,
             };
+            let available_width = (shared.settings_width - 96.0).max(360.0);
+            let canvas_height = editor.height_for_width(available_width);
 
             let layout_editor = column![
                 row![
@@ -1069,7 +1071,9 @@ impl Tab {
                     segmented,
                 ]
                 .align_y(Alignment::Center),
-                canvas(editor).width(Fill).height(Length::Fixed(300.0)),
+                canvas(editor)
+                    .width(Fill)
+                    .height(Length::Fixed(canvas_height)),
                 row![
                     toggler(self.editor.snap)
                         .label("Snap to grid and monitor edges")
