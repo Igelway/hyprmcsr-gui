@@ -17,11 +17,6 @@ use crate::settings::projector_tab::Message;
 use crate::style;
 use hyprmcsr_core::config::ProjectorAnchor;
 
-/// Floor for the preview canvas so a wide monitor keeps a usable height.
-const MIN_CANVAS_HEIGHT: f32 = 200.0;
-/// Ceiling for the preview canvas; taller monitors scroll instead.
-const MAX_CANVAS_HEIGHT: f32 = 600.0;
-
 /// Resize-handle hit radius in screen pixels; converted to monitor pixels with
 /// the canvas scale so the handles stay grabbable at every preview size.
 const HANDLE_PX: f64 = 10.0;
@@ -117,33 +112,49 @@ impl Mapping {
     }
 }
 
-impl ProjectorEditor {
-    /// Canvas height that keeps the projector's aspect ratio at the given width.
-    pub fn height_for_width(&self, width: f32) -> f32 {
-        let (w, h) = self.monitor;
-        if w <= 0.0 || h <= 0.0 {
-            return MIN_CANVAS_HEIGHT;
-        }
-        let ratio = (h / w) as f32;
-        (width.max(1.0) * ratio).clamp(MIN_CANVAS_HEIGHT, MAX_CANVAS_HEIGHT)
+/// The largest size that fits `monitor` into `available` while keeping the
+/// monitor's aspect ratio. A degenerate monitor or box keeps the box (at least
+/// 1x1) instead of dividing by zero.
+pub fn fit_size(monitor: (f64, f64), available: (f32, f32)) -> Size {
+    let (w, h) = monitor;
+    if w <= 0.0 || h <= 0.0 || available.0 <= 0.0 || available.1 <= 0.0 {
+        return Size::new(available.0.max(1.0), available.1.max(1.0));
     }
+    let scale = (available.0 as f64 / w).min(available.1 as f64 / h);
+    Size::new((w * scale) as f32, (h * scale) as f32)
+}
 
+/// The canvas size at `zoom`, relative to the fitted size. Both axes are
+/// multiplied by the same zoom, so the monitor's aspect ratio stays exact and
+/// EyeZoom's non-square destination is never squared off.
+pub fn canvas_size(monitor: (f64, f64), available: (f32, f32), zoom: f32) -> Size {
+    let base = fit_size(monitor, available);
+    let zoom = zoom.max(0.01);
+    Size::new((base.width * zoom).max(1.0), (base.height * zoom).max(1.0))
+}
+
+/// The uniform scale and top-left origin that center `monitor` inside `size`.
+/// The leftover letterbox space is split evenly, so the picture cannot drift to
+/// one side as the canvas changes.
+pub fn centered_mapping(monitor: (f64, f64), size: Size) -> (f32, Point) {
+    let (w, h) = monitor;
+    if w <= 0.0 || h <= 0.0 || size.width <= 0.0 || size.height <= 0.0 {
+        return (1.0, Point::new(0.0, 0.0));
+    }
+    let scale = (size.width / w as f32)
+        .min(size.height / h as f32)
+        .max(0.0001);
+    let origin = Point::new(
+        (size.width - w as f32 * scale) / 2.0,
+        (size.height - h as f32 * scale) / 2.0,
+    );
+    (scale, origin)
+}
+
+impl ProjectorEditor {
     fn mapping(&self, size: Size) -> Mapping {
-        let (w, h) = self.monitor;
-        if w <= 0.0 || h <= 0.0 {
-            return Mapping {
-                scale: 1.0,
-                origin: Point::new(0.0, 0.0),
-            };
-        }
-        let scale = (size.width / w as f32).min(size.height / h as f32);
-        Mapping {
-            scale,
-            origin: Point::new(
-                (size.width - w as f32 * scale) / 2.0,
-                (size.height - h as f32 * scale) / 2.0,
-            ),
-        }
+        let (scale, origin) = centered_mapping(self.monitor, size);
+        Mapping { scale, origin }
     }
 
     fn hit(&self, x: f64, y: f64) -> Option<&WidgetBox> {
@@ -770,6 +781,49 @@ mod tests {
         assert_eq!(freeze_zoom([319.0, 169.0], [319.0, 338.0]), Some([1, 2]));
         // EyeZoom's panel is 20.5x wide and 0.62x high: no integer zoom.
         assert_eq!(freeze_zoom([30.0, 1300.0], [616.0, 810.0]), None);
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn fit_size_keeps_the_monitor_aspect_and_fills_one_axis() {
+        let fitted = fit_size((1920.0, 1080.0), (800.0, 600.0));
+        assert!(close(fitted.width, 800.0));
+        assert!(close(fitted.height, 450.0));
+        // A taller box keeps the width-limiting scale and letterboxes the height.
+        let fitted = fit_size((1920.0, 1080.0), (400.0, 600.0));
+        assert!(close(fitted.width, 400.0));
+        assert!(close(fitted.height, 225.0));
+    }
+
+    #[test]
+    fn canvas_size_scales_both_axes_by_the_same_zoom() {
+        let base = fit_size((1920.0, 1080.0), (800.0, 600.0));
+        for zoom in [0.5_f32, 1.0, 1.5, 2.0] {
+            let canvas = canvas_size((1920.0, 1080.0), (800.0, 600.0), zoom);
+            assert!(close(canvas.width, base.width * zoom));
+            assert!(close(canvas.height, base.height * zoom));
+            // Aspect ratio is fixed at every zoom.
+            assert!(close(
+                canvas.width / canvas.height,
+                base.width / base.height
+            ));
+        }
+    }
+
+    #[test]
+    fn centered_mapping_splits_the_letterbox_evenly() {
+        // Taller canvas than the monitor ratio: horizontal origin stays 0,
+        // vertical letterbox is halved.
+        let (scale, origin) = centered_mapping((1920.0, 1080.0), Size::new(800.0, 600.0));
+        assert!(close(scale, 800.0 / 1920.0));
+        assert!(close(origin.x, 0.0));
+        assert!(close(origin.y, 75.0));
+        let (_, origin) = centered_mapping((1920.0, 1080.0), Size::new(800.0, 450.0));
+        assert!(close(origin.x, 0.0));
+        assert!(close(origin.y, 0.0));
     }
 
     #[test]

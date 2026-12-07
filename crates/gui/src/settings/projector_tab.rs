@@ -212,6 +212,115 @@ fn read_background_entries(dir: &Path) -> Result<Vec<BackgroundEntry>, String> {
     Ok(entries)
 }
 
+/// A desktop-native file dialog helper found on `PATH`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileDialogKind {
+    Kdialog,
+    ZenityLike,
+}
+
+#[derive(Debug, Clone)]
+struct FileDialog {
+    program: String,
+    kind: FileDialogKind,
+}
+
+impl FileDialog {
+    /// Picks the dialog the desktop already uses: kdialog on KDE, otherwise
+    /// zenity, then kdialog, then the zenity-compatible forks. No new crate and
+    /// no GTK/DBus build dependency.
+    fn detect() -> Option<Self> {
+        let on_path = |name: &str| {
+            std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
+            })
+        };
+        let kde = std::env::var("XDG_CURRENT_DESKTOP")
+            .map(|desktop| desktop.to_ascii_lowercase().contains("kde"))
+            .unwrap_or(false);
+        if kde && on_path("kdialog") {
+            return Some(Self {
+                program: "kdialog".to_string(),
+                kind: FileDialogKind::Kdialog,
+            });
+        }
+        if on_path("zenity") {
+            return Some(Self {
+                program: "zenity".to_string(),
+                kind: FileDialogKind::ZenityLike,
+            });
+        }
+        if on_path("kdialog") {
+            return Some(Self {
+                program: "kdialog".to_string(),
+                kind: FileDialogKind::Kdialog,
+            });
+        }
+        ["qarma", "matedialog"].into_iter().find_map(|program| {
+            on_path(program).then(|| Self {
+                program: program.to_string(),
+                kind: FileDialogKind::ZenityLike,
+            })
+        })
+    }
+
+    /// Opens the dialog in `start` filtered to PNG. `Ok(None)` is a cancel;
+    /// `Err` means the helper could not run, so the caller falls back to the
+    /// in-app picker.
+    fn run(&self, start: &Path) -> Result<Option<PathBuf>, String> {
+        let start = start.display().to_string();
+        let mut command = std::process::Command::new(&self.program);
+        match self.kind {
+            FileDialogKind::Kdialog => {
+                command
+                    .arg("--getopenfilename")
+                    .arg(&start)
+                    .arg("*.png|PNG");
+            }
+            FileDialogKind::ZenityLike => {
+                let start = if start.ends_with('/') {
+                    start
+                } else {
+                    format!("{start}/")
+                };
+                command
+                    .arg("--file-selection")
+                    .arg("--title=Choose a background image")
+                    .arg(format!("--filename={start}"))
+                    .arg("--file-filter=PNG | *.png");
+            }
+        }
+        let output = command
+            .output()
+            .map_err(|err| format!("Could not run {}: {err}", self.program))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+    }
+}
+
+/// The directory a system dialog should open in for the current value.
+fn dialog_start_dir(current: &str) -> PathBuf {
+    let current = current.trim();
+    if current.is_empty() {
+        return home_dir();
+    }
+    let path = expand_path(current);
+    if path.is_dir() {
+        path
+    } else {
+        path.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(home_dir)
+    }
+}
+
+fn app_message(message: Message) -> app::Message {
+    app::Message::Settings(settings::Message::ProjectorTab(message))
+}
+
 fn sort_widgets(order: &[String], names: &mut [ProjectorWidget]) {
     names.sort_by_key(|known| {
         order
@@ -414,55 +523,6 @@ impl std::fmt::Display for CursorChoice {
     }
 }
 
-/// The GUI scale used only to render the editor preview. The projector itself
-/// still reads `guiScale` from `options.txt` at runtime, so this choice is
-/// never persisted into the profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GuiScaleChoice {
-    #[default]
-    FromFile,
-    One,
-    Two,
-    Three,
-    Four,
-}
-
-impl GuiScaleChoice {
-    const ALL: [GuiScaleChoice; 5] = [
-        GuiScaleChoice::FromFile,
-        GuiScaleChoice::One,
-        GuiScaleChoice::Two,
-        GuiScaleChoice::Three,
-        GuiScaleChoice::Four,
-    ];
-
-    fn value(self) -> Option<u32> {
-        match self {
-            GuiScaleChoice::FromFile => None,
-            GuiScaleChoice::One => Some(1),
-            GuiScaleChoice::Two => Some(2),
-            GuiScaleChoice::Three => Some(3),
-            GuiScaleChoice::Four => Some(4),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            GuiScaleChoice::FromFile => "From options.txt",
-            GuiScaleChoice::One => "1",
-            GuiScaleChoice::Two => "2",
-            GuiScaleChoice::Three => "3",
-            GuiScaleChoice::Four => "4",
-        }
-    }
-}
-
-impl std::fmt::Display for GuiScaleChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct CustomWidgetForm {
     pub original: Option<String>,
@@ -587,7 +647,6 @@ pub struct Tab {
     preview_zoom: f32,
     editor_open: bool,
     editor_snapshot: Option<(String, ModeDraft)>,
-    gui_scale: GuiScaleChoice,
     client_options: ClientOptions,
     editor_width: String,
     editor_height: String,
@@ -611,12 +670,11 @@ impl Default for Tab {
             advanced_open: false,
             mode_open: false,
             preview_selected: None,
-            // Snapping is on by default; the preview card can turn it off.
+            // Snapping is on by default; the editor can turn it off.
             preview_snap: true,
             preview_zoom: 1.0,
             editor_open: false,
             editor_snapshot: None,
-            gui_scale: GuiScaleChoice::default(),
             client_options: ClientOptions::default(),
             editor_width: String::new(),
             editor_height: String::new(),
@@ -636,6 +694,7 @@ pub enum Message {
     PickerUp,
     PickerHome,
     PickerCancel,
+    BackgroundPicked(Result<Option<PathBuf>, String>),
     ModeSelected(String),
     ModeToggle,
     ModeWidget {
@@ -684,7 +743,6 @@ pub enum Message {
     EditorOpen,
     EditorClose,
     EditorCancel,
-    EditorGuiScale(GuiScaleChoice),
     EditorWidth(String),
     EditorHeight(String),
     EditorApplySize,
@@ -726,7 +784,6 @@ impl Tab {
         self.editor_open = false;
         self.editor_snapshot = None;
         self.preview_zoom = 1.0;
-        self.gui_scale = GuiScaleChoice::default();
         self.client_options = ClientOptions::default();
         self.editor_width.clear();
         self.editor_height.clear();
@@ -784,31 +841,46 @@ impl Tab {
             .map(str::to_string)
     }
 
-    /// The game-window size the preview assumes. `fullscreen` and unknown
-    /// sizes use the projector monitor; the real window geometry still lives
-    /// in the core.
+    /// The session/game monitor's resolution, when it can be resolved from the
+    /// Monitors tab. The projector output is a separate choice.
+    fn game_monitor_size(&self, data: &Data, monitors: &[MonitorInfo]) -> Option<(u32, u32)> {
+        let name = data
+            .config
+            .as_ref()?
+            .monitors
+            .as_ref()?
+            .game_monitor()?
+            .to_string();
+        monitors
+            .iter()
+            .find(|monitor| monitor.name == name && !monitor.disabled)
+            .filter(|monitor| monitor.width > 0.0 && monitor.height > 0.0)
+            .map(|monitor| {
+                (
+                    monitor.width.round().max(1.0) as u32,
+                    monitor.height.round().max(1.0) as u32,
+                )
+            })
+    }
+
+    /// The game-window size the preview assumes. A pixel mode size is explicit;
+    /// `fullscreen` and unknown sizes default to the session/game monitor's
+    /// resolution, not the projector output. The real window geometry still
+    /// lives in the core.
     fn preview_window(&self, data: &Data, monitors: &[MonitorInfo]) -> (u32, u32) {
-        let monitor = self.preview_monitor(data, monitors);
+        let projector = self.preview_monitor(data, monitors);
+        let session = self.game_monitor_size(data, monitors).unwrap_or(projector);
         match self.active_mode_size(data).as_deref() {
-            Some("fullscreen") | None => monitor,
-            Some(size) => hyprmcsr_core::modes::parse_dimensions(size).unwrap_or(monitor),
+            Some("fullscreen") | None => session,
+            Some(size) => hyprmcsr_core::modes::parse_dimensions(size).unwrap_or(session),
         }
     }
 
+    /// The effective GUI scale the core would use. The editor does not expose
+    /// a control; it always reads `guiScale` from `options.txt`.
     fn preview_gui_scale(&self, data: &Data, monitors: &[MonitorInfo]) -> u32 {
         let (window_w, window_h) = self.preview_window(data, monitors);
-        let configured = self
-            .gui_scale
-            .value()
-            .unwrap_or(self.client_options.gui_scale);
-        projector::effective_gui_scale(
-            window_w,
-            window_h,
-            ClientOptions {
-                gui_scale: configured,
-                force_unicode_font: self.client_options.force_unicode_font,
-            },
-        )
+        projector::effective_gui_scale(window_w, window_h, self.client_options)
     }
 
     fn projector_on_game_monitor(&self, data: &Data, virtual_mode: bool) -> bool {
@@ -1086,7 +1158,42 @@ impl Tab {
                     .active_draft()
                     .map(|draft| draft.background.clone())
                     .unwrap_or_default();
-                self.picker = Some(BackgroundPicker::open(&current));
+                match FileDialog::detect() {
+                    Some(dialog) => {
+                        let start = dialog_start_dir(&current);
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || dialog.run(&start))
+                                    .await
+                                    .unwrap_or_else(|err| {
+                                        Err(format!("file dialog worker failed: {err}"))
+                                    })
+                            },
+                            Message::BackgroundPicked,
+                        )
+                        .map(app_message)
+                    }
+                    None => {
+                        self.picker = Some(BackgroundPicker::open(&current));
+                        Task::none()
+                    }
+                }
+            }
+            Message::BackgroundPicked(result) => {
+                match result {
+                    Ok(Some(path)) => {
+                        self.edit_draft(|draft| draft.background = path.display().to_string());
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        // No usable system helper: show the in-app picker.
+                        let current = self
+                            .active_draft()
+                            .map(|draft| draft.background.clone())
+                            .unwrap_or_default();
+                        self.picker = Some(BackgroundPicker::open(&current));
+                    }
+                }
                 Task::none()
             }
             Message::PickerDirectory(path) => {
@@ -1404,11 +1511,6 @@ impl Tab {
                 self.refresh_editor_size_fields(data, monitors);
                 Task::none()
             }
-            Message::EditorGuiScale(choice) => {
-                self.gui_scale = choice;
-                self.refresh_editor_size_fields(data, monitors);
-                Task::none()
-            }
             Message::EditorWidth(value) => {
                 self.editor_width = value;
                 Task::none()
@@ -1535,22 +1637,36 @@ impl Tab {
         })
     }
 
-    /// The popup editor or the background-file picker as a modal layer, like
-    /// the Kanata file picker. The editor sits over the whole Settings window.
+    /// The popup editor and the background-file picker as modal layers, like
+    /// the Kanata file picker. They sit over the whole Settings window; the
+    /// picker is stacked on top of the editor so `Choose...` is never hidden.
     pub fn modal<'a>(
         &'a self,
         data: &'a Data,
         shared: &'a Shared,
         monitors: &'a [MonitorInfo],
     ) -> Option<Element<'a, Message>> {
-        if self.editor_open {
-            return Some(modal_layer(
+        let editor = self.editor_open.then(|| {
+            modal_layer(
                 self.editor_modal(data, shared, monitors),
                 Message::EditorClose,
-            ));
+            )
+        });
+        let picker = self
+            .picker
+            .as_ref()
+            .map(|picker| modal_layer(picker_card(picker), Message::PickerCancel));
+        match (editor, picker) {
+            (Some(editor), Some(picker)) => Some(
+                Stack::with_children([editor, picker])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            ),
+            (Some(editor), None) => Some(editor),
+            (None, Some(picker)) => Some(picker),
+            (None, None) => None,
         }
-        let picker = self.picker.as_ref()?;
-        Some(modal_layer(picker_card(picker), Message::PickerCancel))
     }
 
     fn editor_modal<'a>(
@@ -1564,20 +1680,31 @@ impl Tab {
         };
         let editor = self.preview_editor(data, monitors);
         let available_width = (shared.settings_width - 430.0).max(360.0);
-        let canvas_width = (available_width * self.preview_zoom).max(320.0);
-        let canvas_height = editor.height_for_width(canvas_width);
+        let viewport = (available_width, 520.0_f32);
+        let preview_size =
+            projector_editor::canvas_size(editor.monitor, viewport, self.preview_zoom);
+        // Center the canvas while it fits; scroll once the zoom grows past the
+        // viewport. Both axes use one scale, so the picture never drifts or
+        // changes shape when the slider moves.
+        let content_width = preview_size.width.max(available_width);
         let preview = scrollable(
-            canvas(editor)
-                .width(Length::Fixed(canvas_width))
-                .height(Length::Fixed(canvas_height)),
+            container(
+                canvas(editor)
+                    .width(Length::Fixed(preview_size.width))
+                    .height(Length::Fixed(preview_size.height)),
+            )
+            .width(Length::Fixed(content_width))
+            .height(Length::Fixed(preview_size.height))
+            .align_x(Alignment::Center),
         )
         .direction(iced::widget::scrollable::Direction::Both {
             horizontal: iced::widget::scrollable::Scrollbar::default(),
             vertical: iced::widget::scrollable::Scrollbar::default(),
         })
-        .height(Length::Fixed(canvas_height.min(520.0)));
+        .height(Length::Fixed(viewport.1));
 
-        let gui_scale = self.preview_gui_scale(data, monitors);
+        let window = self.preview_window(data, monitors);
+        let projector = self.preview_monitor(data, monitors);
         let mode_size = self
             .active_mode_size(data)
             .unwrap_or_else(|| "default".to_string());
@@ -1591,24 +1718,15 @@ impl Tab {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            row![
-                text("GUI scale").size(12),
-                pick_list(
-                    GuiScaleChoice::ALL,
-                    Some(self.gui_scale),
-                    Message::EditorGuiScale
-                )
-                .style(style::dropdown)
-                .menu_style(style::dropdown_menu),
-                t_muted(format!(
-                    "Preview only: effective {gui_scale}. The projector reads options.txt at \
-                     runtime."
-                ))
-                .size(11),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            toggler(self.preview_snap)
+                .label("Snap to grid and monitor edges")
+                .on_toggle(Message::PreviewSnap),
             preview,
+            t_muted(format!(
+                "Session window {}×{} · projector {}×{} (chosen under Output).",
+                window.0, window.1, projector.0, projector.1
+            ))
+            .size(11),
         ]
         .spacing(8)
         .width(Length::Fill);
@@ -1770,7 +1888,7 @@ impl Tab {
     pub fn view(
         &self,
         data: &Data,
-        shared: &Shared,
+        _shared: &Shared,
         monitors: &[MonitorInfo],
     ) -> Element<'_, Message> {
         let toggle_unsaved = self.toggle_unsaved(data);
@@ -1825,7 +1943,7 @@ impl Tab {
 
         let output_card = self.output_card(monitors);
         let mode_card = self.mode_card(data);
-        let preview_card = self.preview_card(data, monitors, shared);
+        let editor_card = self.editor_card();
         let advanced_toggle = card(
             column![
                 button(
@@ -1851,7 +1969,7 @@ impl Tab {
         let mut page = column![
             master_card,
             mode_card,
-            preview_card,
+            editor_card,
             output_card,
             advanced_toggle
         ]
@@ -2216,50 +2334,27 @@ impl Tab {
         self.load_detail_form();
     }
 
-    fn preview_card(
-        &self,
-        data: &Data,
-        monitors: &[MonitorInfo],
-        shared: &Shared,
-    ) -> Element<'_, Message> {
-        let editor = self.preview_editor(data, monitors);
-        let available_width = (shared.settings_width - 96.0).max(360.0);
-        let canvas_height = editor.height_for_width(available_width);
-        let preview_monitor = self.preview_monitor(data, monitors);
+    /// The inline preview is gone; the tab keeps one entry point into the
+    /// popup editor, which owns the canvas, drag/resize and snap toggle.
+    fn editor_card(&self) -> Element<'_, Message> {
         card(
-            column![
-                row![
-                    text("Preview").size(17),
-                    space::horizontal(),
-                    button(text("Open editor"))
-                        .on_press(Message::EditorOpen)
-                        .style(style::primary_button),
+            row![
+                column![
+                    text("Projector editor").size(17),
+                    t_muted(
+                        "Open the popup editor to preview, place and resize this mode's widgets \
+                         on the projector."
+                    )
+                    .size(12),
                 ]
-                .align_y(Alignment::Center),
-                t_muted(
-                    "Shows the selected mode's widgets and their per-mode positions, using the \
-                     core's placement. Drag a widget to pin it with an anchor and offset; open \
-                     the editor to resize widgets and adjust the preview.",
-                )
-                .size(12),
-                canvas(editor)
-                    .width(Length::Fill)
-                    .height(Length::Fixed(canvas_height)),
-                row![
-                    toggler(self.preview_snap)
-                        .label("Snap to grid and monitor edges")
-                        .on_toggle(Message::PreviewSnap),
-                    space::horizontal(),
-                    t_muted(format!(
-                        "Preview monitor: {}×{}",
-                        preview_monitor.0, preview_monitor.1
-                    ))
-                    .size(11),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+                .spacing(4),
+                space::horizontal(),
+                button(text("Open editor"))
+                    .on_press(Message::EditorOpen)
+                    .style(style::primary_button),
             ]
-            .spacing(10),
+            .spacing(12)
+            .align_y(Alignment::Center),
         )
     }
 
@@ -2521,7 +2616,7 @@ impl Tab {
                     row![
                         column![
                             t_muted("Name"),
-                            text_input("e.g. clock", &self.custom_form.name)
+                            text_input("Unique name (not a built-in)", &self.custom_form.name)
                                 .on_input(Message::CustomName)
                         ]
                         .spacing(4),
@@ -3554,7 +3649,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gui_scale_can_be_previewed_without_persisting() {
+    fn the_preview_reads_gui_scale_from_options() {
         let mut data = data_with(profile_with_modes(&[(
             "boat",
             ModeConfig {
@@ -3564,25 +3659,98 @@ mod tests {
         )]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
-        let mut shared = Shared::default();
 
-        // Default options.txt is auto (4 at 1920x1080).
+        // Default options.txt is auto (4 at 1920x1080); there is no editor
+        // override control and nothing extra is written on save.
         assert_eq!(tab.preview_gui_scale(&data, &[]), 4);
-        let _ = update(
-            &mut tab,
-            Message::EditorGuiScale(GuiScaleChoice::Two),
-            &mut data,
-            &mut shared,
-        );
-        assert_eq!(tab.preview_gui_scale(&data, &[]), 2);
 
         let saved = save(&mut tab, &mut data);
         assert!(saved.busy, "{}", saved.error_text());
         let value = serde_json::to_value(data.config.as_ref().unwrap()).unwrap();
         assert!(
-            !value.to_string().contains("guiScaleChoice"),
-            "preview-only GUI scale must not be persisted: {value}"
+            !value.to_string().to_ascii_lowercase().contains("guiscale"),
+            "the editor must not persist a GUI scale: {value}"
         );
+    }
+
+    #[test]
+    fn a_fullscreen_mode_previews_the_game_monitor_not_the_output() {
+        use hyprmcsr_core::config::Monitors;
+        use hyprmcsr_core::protocol::MonitorInfo;
+
+        let mut profile = profile_with_modes(&[(
+            "default",
+            ModeConfig {
+                size: Some("fullscreen".into()),
+                ..ModeConfig::default()
+            },
+        )]);
+        profile.monitors = Some(Monitors {
+            game_monitor: Some("DP-1".into()),
+            ..Monitors::defaults()
+        });
+        let data = data_with(profile);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.monitor = "DP-2".into();
+
+        let monitors = [
+            MonitorInfo {
+                name: "DP-1".into(),
+                width: 2560.0,
+                height: 1440.0,
+                ..MonitorInfo::default()
+            },
+            MonitorInfo {
+                name: "DP-2".into(),
+                width: 1920.0,
+                height: 1080.0,
+                ..MonitorInfo::default()
+            },
+        ];
+        // The window follows the session/game monitor; the projector output
+        // stays the separate 1920x1080 choice.
+        assert_eq!(tab.preview_window(&data, &monitors), (2560, 1440));
+        assert_eq!(tab.preview_monitor(&data, &monitors), (1920, 1080));
+    }
+
+    #[test]
+    fn eye_zoom_keeps_its_non_square_destination() {
+        let data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                size: Some("384x16384".into()),
+                virtual_output: Some(true),
+                projector_layout: Some(ProjectorLayout::LeftRight),
+                projector: Some(ModeProjector {
+                    widgets: vec![
+                        ProjectorWidget {
+                            name: "game".into(),
+                            ..ProjectorWidget::default()
+                        },
+                        ProjectorWidget {
+                            name: "eyeZoom".into(),
+                            ..ProjectorWidget::default()
+                        },
+                    ],
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let editor = tab.preview_editor(&data, &[]);
+        let eye = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "eyeZoom")
+            .unwrap();
+        // docs/CONFIG.md: 30x1300 source becomes a 616x810 panel on 1920x1080;
+        // the preview must not square it off.
+        assert_eq!(eye.source_size, [30.0, 1300.0]);
+        assert_eq!(eye.size, [616.0, 810.0]);
+        assert!(eye.size[0] / eye.size[1] > 0.7 && eye.size[0] / eye.size[1] < 0.8);
     }
 
     #[test]
