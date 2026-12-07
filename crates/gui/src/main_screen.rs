@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use iced::widget::{
     Column, Stack, button, column, container, pick_list, row, scrollable, space, text,
 };
-use iced::{Alignment, Element, Fill, Length, Task};
+use iced::{Alignment, Element, Fill, Length, Padding, Task};
 
 use crate::app::{self, Shared};
 use crate::client::CallError;
@@ -558,6 +558,10 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
+    let quick_list = container(quick).padding(Padding {
+        right: 16.0,
+        ..Padding::ZERO
+    });
     let quick_card = container(
         column![
             row![
@@ -567,7 +571,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             ]
             .align_y(Alignment::Center),
             t_muted("Runs directly from repositories.json.").size(12),
-            scrollable(quick).spacing(6).height(Fill).width(Fill),
+            scrollable(quick_list).height(Fill).width(Fill),
         ]
         .spacing(10)
         .height(Fill),
