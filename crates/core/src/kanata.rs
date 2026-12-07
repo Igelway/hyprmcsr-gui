@@ -1246,6 +1246,74 @@ mod tests {
     }
 
     #[test]
+    fn reading_the_setup_never_rewrites_an_existing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_engine(dir.path()).paths;
+        let path = config_path(&paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Deliberately different from `render(&setup())` and with a hand edit;
+        // any rewrite with the editor setup would change these bytes.
+        let stored = Setup {
+            toggle_key: "f9".to_string(),
+            remaps: remaps(),
+            raw: None,
+        };
+        let existing = format!("{};; hand edit\n", render(&stored).unwrap());
+        fs::write(&path, &existing).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        // (a) Opening the Input tab asks for status once; it must only read.
+        let loaded = status(&paths, &Profile::default());
+        assert!(loaded.managed);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "tab load rewrote the config"
+        );
+
+        // (b) Switching profiles reads the same shared file through another
+        // profile; it must not rewrite it either.
+        let other = Profile {
+            on_start: vec![Command::Simple("obs".to_string())],
+            ..Profile::default()
+        };
+        let switched = status(&paths, &other);
+        assert_eq!(switched.setup, loaded.setup);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "profile switch rewrote the config"
+        );
+
+        // (c) Seeding the editor and an update/reload only render and read in
+        // memory; only an explicit apply may replace the file.
+        let seeded = render(&switched.setup).unwrap();
+        assert!(seeded.starts_with(MANAGED_MARKER));
+        assert_eq!(status(&paths, &Profile::default()).setup, loaded.setup);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "seeding/update rewrote the config"
+        );
+    }
+
+    #[test]
+    fn reading_the_setup_does_not_seed_a_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_engine(dir.path()).paths;
+        let path = config_path(&paths);
+
+        let report = status(&paths, &Profile::default());
+
+        assert!(!report.managed);
+        assert!(report.config.is_none());
+        assert!(
+            !path.exists(),
+            "reading the setup must not seed a config onto disk"
+        );
+    }
+
+    #[test]
     fn disable_removes_only_managed_entries_and_shared_file() {
         let dir = tempfile::tempdir().unwrap();
         let mut engine = test_engine(dir.path());
