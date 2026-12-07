@@ -318,38 +318,26 @@ impl Profile {
     }
 }
 
-/// Optional session monitor layout. Mirrors the user-facing behavior of the
-/// `mcsr-monitors.sh` helper: switch the primary monitor to a lower mode for
-/// the session and align the secondary monitor, then restore both on destroy.
+/// Optional session monitor layout. The GUI configures every connected output
+/// individually through `startLayout`/`restoreLayout`; `gameMonitor` is the
+/// only named role and marks the output where Minecraft should run.
 ///
-/// All values are optional so existing profiles are untouched. Missing values
-/// fall back to [`Monitors::defaults`].
+/// All values are optional so existing profiles are untouched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Monitors {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Output where Minecraft should run. There is deliberately no
+    /// primary/secondary pair: with three or more displays those roles stop
+    /// making sense, so every other output is addressed by name in the
+    /// per-monitor layouts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primary: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primary_start_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primary_restore_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primary_position: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scale: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secondary: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub align_secondary: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restore_secondary: Option<bool>,
-    /// Explicit visual layout for session start. When present (and non-empty),
-    /// it overrides the primary/secondary mode/position fields for that state.
+    pub game_monitor: Option<String>,
+    /// Visual layout applied when a session starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_layout: Option<MonitorLayout>,
-    /// Explicit visual layout restored on session destroy.
+    /// Visual layout restored on session destroy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_layout: Option<MonitorLayout>,
     #[serde(default, flatten)]
@@ -388,14 +376,7 @@ impl Monitors {
     pub fn defaults() -> Self {
         Self {
             enabled: Some(false),
-            primary: Some("DP-1".to_string()),
-            primary_start_mode: Some("1920x1080@144".to_string()),
-            primary_restore_mode: Some("2560x1440@144".to_string()),
-            primary_position: Some("2560x0".to_string()),
-            scale: Some(1.0),
-            secondary: Some("HDMI-A-1".to_string()),
-            align_secondary: Some(true),
-            restore_secondary: Some(true),
+            game_monitor: None,
             start_layout: None,
             restore_layout: None,
             extra: BTreeMap::new(),
@@ -406,70 +387,18 @@ impl Monitors {
         self.enabled.unwrap_or(false)
     }
 
-    pub fn primary(&self) -> &str {
-        self.primary
+    pub fn game_monitor(&self) -> Option<&str> {
+        self.game_monitor
             .as_deref()
             .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or("DP-1")
-    }
-
-    pub fn primary_start_mode(&self) -> &str {
-        self.primary_start_mode
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or("1920x1080@144")
-    }
-
-    pub fn primary_restore_mode(&self) -> &str {
-        self.primary_restore_mode
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or("2560x1440@144")
-    }
-
-    pub fn primary_position(&self) -> &str {
-        self.primary_position
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or("2560x0")
-    }
-
-    pub fn scale(&self) -> f64 {
-        self.scale.unwrap_or(1.0)
-    }
-
-    pub fn secondary(&self) -> &str {
-        self.secondary
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or("HDMI-A-1")
-    }
-
-    pub fn align_secondary(&self) -> bool {
-        self.align_secondary.unwrap_or(true)
-    }
-
-    pub fn restore_secondary(&self) -> bool {
-        self.restore_secondary.unwrap_or(true)
+            .filter(|value| !value.is_empty())
     }
 
     /// Fills missing fields with defaults without discarding unknown fields.
     pub fn with_defaults(&self) -> Self {
         Self {
             enabled: Some(self.enabled()),
-            primary: Some(self.primary().to_string()),
-            primary_start_mode: Some(self.primary_start_mode().to_string()),
-            primary_restore_mode: Some(self.primary_restore_mode().to_string()),
-            primary_position: Some(self.primary_position().to_string()),
-            scale: Some(self.scale()),
-            secondary: Some(self.secondary().to_string()),
-            align_secondary: Some(self.align_secondary()),
-            restore_secondary: Some(self.restore_secondary()),
+            game_monitor: self.game_monitor().map(ToOwned::to_owned),
             start_layout: self.start_layout.clone(),
             restore_layout: self.restore_layout.clone(),
             extra: self.extra.clone(),
@@ -634,9 +563,9 @@ pub struct ModeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectorConfig {
-    /// Output to show the projector on: name, index, `primary` (the game's
-    /// physical monitor, the Monitors tab's primary output when connected) or
-    /// `secondary`. Default `primary`. Never a headless output.
+    /// Output to show the projector on: name, index, or `game` (the
+    /// Monitors tab's game monitor, otherwise the game's physical monitor).
+    /// Default `game`. Never a headless output.
     pub monitor: Option<String>,
     /// Frame rate cap, default: uncapped, damage-driven.
     pub fps: Option<u32>,
@@ -665,9 +594,9 @@ impl Default for ProjectorConfig {
 }
 
 impl ProjectorConfig {
-    /// The effective monitor selector; `primary` when unset.
+    /// The effective monitor selector; `game` when unset.
     pub fn monitor(&self) -> &str {
-        self.monitor.as_deref().map(str::trim).unwrap_or("primary")
+        self.monitor.as_deref().map(str::trim).unwrap_or("game")
     }
 }
 
@@ -1576,24 +1505,8 @@ pub fn validate_world_cleanup(cleanup: &WorldCleanup) -> Result<()> {
 }
 
 pub fn validate_monitors(monitors: &Monitors) -> Result<()> {
-    validate_monitor_name("monitors.primary", monitors.primary())?;
-    validate_monitor_name("monitors.secondary", monitors.secondary())?;
-    validate_monitor_mode("monitors.primaryStartMode", monitors.primary_start_mode())?;
-    validate_monitor_mode(
-        "monitors.primaryRestoreMode",
-        monitors.primary_restore_mode(),
-    )?;
-    validate_monitor_position("monitors.primaryPosition", monitors.primary_position())?;
-    let scale = monitors.scale();
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(Error::Config(format!(
-            "invalid monitors.scale {scale:?}: expected a positive number"
-        )));
-    }
-    if monitors.enabled() && monitors.primary() == monitors.secondary() {
-        return Err(Error::Config(
-            "monitors.primary and monitors.secondary must be different outputs".to_string(),
-        ));
+    if let Some(game_monitor) = monitors.game_monitor() {
+        validate_monitor_name("monitors.gameMonitor", game_monitor)?;
     }
     for (state, layout) in [
         ("startLayout", monitors.start_layout.as_ref()),
@@ -1898,33 +1811,23 @@ mod tests {
         let raw = r#"{
           "monitors": {
             "enabled": true,
-            "primary": "DP-2",
-            "primaryStartMode": "1920x1080@144",
-            "primaryRestoreMode": "2560x1440@144",
-            "primaryPosition": "0x0",
-            "secondary": "HDMI-A-1",
+            "gameMonitor": "DP-2",
             "futureMonitorField": {"a": 1}
           }
         }"#;
         let value = roundtrip(raw);
-        assert_eq!(value["monitors"]["primary"], "DP-2");
+        assert_eq!(value["monitors"]["gameMonitor"], "DP-2");
         assert_eq!(value["monitors"]["futureMonitorField"]["a"], 1);
         let profile: Profile = serde_json::from_str(raw).unwrap();
         let monitors = profile.monitors.unwrap().with_defaults();
         assert!(monitors.enabled());
-        assert_eq!(monitors.secondary(), "HDMI-A-1");
-        assert_eq!(monitors.primary_position(), "0x0");
-        assert_eq!(monitors.scale(), 1.0);
+        assert_eq!(monitors.game_monitor(), Some("DP-2"));
     }
 
     #[test]
     fn monitors_reject_invalid_values() {
         for raw in [
-            r#"{"monitors":{"enabled":true,"primary":"DP-1","primaryStartMode":"full"}}"#,
-            r#"{"monitors":{"enabled":true,"primary":"DP-1","primaryPosition":"0,0"}}"#,
-            r#"{"monitors":{"enabled":true,"primary":"DP-1","secondary":"DP-1"}}"#,
-            r#"{"monitors":{"enabled":true,"primary":"DP 1"}}"#,
-            r#"{"monitors":{"enabled":true,"primary":"DP-1","scale":0}}"#,
+            r#"{"monitors":{"enabled":true,"gameMonitor":"DP 1"}}"#,
             r#"{"monitors":{"enabled":true,"startLayout":{"outputs":{"DP-1":{"mode":"full"}}}}}"#,
             r#"{"monitors":{"enabled":true,"startLayout":{"outputs":{"DP-1":{"position":"bad"}}}}}"#,
             r#"{"monitors":{"enabled":true,"startLayout":{"outputs":{"DP 1":{"mode":"1920x1080"}}}}}"#,
@@ -2097,7 +2000,7 @@ mod tests {
     #[test]
     fn projector_settings_round_trip_and_keep_unknown_fields() {
         let raw = r#"{
-          "monitor": "secondary",
+          "monitor": "DP-2",
           "fps": 144,
           "widgets": ["game", "eyeZoom"],
           "overrides": {"eCounter": {"src": [14, 38, 23, 7], "overlayWidth": 6}},
@@ -2108,7 +2011,7 @@ mod tests {
           "future": 1
         }"#;
         let settings: ProjectorConfig = serde_json::from_str(raw).unwrap();
-        assert_eq!(settings.monitor(), "secondary");
+        assert_eq!(settings.monitor(), "DP-2");
         assert_eq!(settings.fps, Some(144));
         assert_eq!(settings.widgets, ["game", "eyeZoom"]);
         assert_eq!(settings.custom.len(), 1);
@@ -2127,7 +2030,7 @@ mod tests {
         let text = serde_json::to_string(&profile).unwrap();
         assert!(!text.contains("\"projector\":{"), "{text}");
         // Without a block everything uses the defaults.
-        assert_eq!(profile.projector_settings().monitor(), "primary");
+        assert_eq!(profile.projector_settings().monitor(), "game");
         assert_eq!(
             profile.projector_widgets("boat-eye"),
             DEFAULT_PROJECTOR_WIDGETS.map(String::from)
@@ -2143,9 +2046,9 @@ mod tests {
     }
 
     #[test]
-    fn the_projector_monitor_defaults_to_primary() {
+    fn the_projector_monitor_defaults_to_game() {
         let mut profile = projector_profile();
-        assert_eq!(profile.projector.as_ref().unwrap().monitor(), "primary");
+        assert_eq!(profile.projector.as_ref().unwrap().monitor(), "game");
         profile.projector.as_mut().unwrap().monitor = Some("DP-2".into());
         assert_eq!(profile.projector.unwrap().monitor(), "DP-2");
     }

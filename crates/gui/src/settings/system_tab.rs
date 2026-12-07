@@ -143,9 +143,9 @@ impl Tab {
                 data.begin_save();
                 let profile = data.config.as_mut().expect("profile checked above");
                 let mut projector = profile.projector.take().unwrap_or_default();
-                // `primary` is the default, so keep the profile free of a
+                // `game` is the default, so keep the profile free of a
                 // redundant selector (and drop a block that only held it).
-                projector.monitor = if value.eq_ignore_ascii_case("primary") {
+                projector.monitor = if value.eq_ignore_ascii_case("game") {
                     None
                 } else {
                     Some(value)
@@ -284,8 +284,8 @@ impl Tab {
             .config
             .as_ref()
             .map(|profile| profile.projector_settings().monitor().to_string())
-            .unwrap_or_else(|| "primary".to_string());
-        let mut projector_outputs = vec!["primary".to_string(), "secondary".to_string()];
+            .unwrap_or_else(|| "game".to_string());
+        let mut projector_outputs = vec!["game".to_string()];
         for monitor in monitors
             .iter()
             .filter(|monitor| !monitor.disabled && !monitor.name.is_empty())
@@ -314,9 +314,9 @@ impl Tab {
                 ]
                 .spacing(4),
                 t_muted(
-                    "\"primary\" is the game's physical monitor (or the Monitors tab's primary \
-                     output); \"secondary\" prefers the Monitors tab's secondary output. A \
-                     monitor name pins one output. Headless outputs are never used."
+                    "\"game\" follows the Monitors tab's game monitor, then the game's \
+                     physical monitor. A monitor name pins one output. Headless outputs are \
+                     never used."
                 )
                 .size(11),
             ]
@@ -474,7 +474,7 @@ mod tests {
     use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport};
 
     #[test]
-    fn choosing_the_projector_monitor_normalises_primary_and_keeps_other_fields() {
+    fn choosing_the_projector_monitor_keeps_other_fields() {
         let projector = ProjectorConfig {
             fps: Some(144),
             ..ProjectorConfig::default()
@@ -490,7 +490,7 @@ mod tests {
         let mut tab = Tab::default();
 
         let _ = tab.update(
-            Message::ProjectorMonitor("secondary".into()),
+            Message::ProjectorMonitor("DP-2".into()),
             &mut data,
             &mut shared,
         );
@@ -501,11 +501,11 @@ mod tests {
             .projector
             .as_ref()
             .expect("projector block");
-        assert_eq!(projector.monitor.as_deref(), Some("secondary"));
+        assert_eq!(projector.monitor.as_deref(), Some("DP-2"));
         assert_eq!(projector.fps, Some(144));
 
         let _ = tab.update(
-            Message::ProjectorMonitor("primary".into()),
+            Message::ProjectorMonitor("game".into()),
             &mut data,
             &mut shared,
         );
@@ -516,11 +516,11 @@ mod tests {
             .projector
             .as_ref()
             .expect("the fps field keeps the block");
-        assert_eq!(projector.monitor, None, "primary is the implicit default");
+        assert_eq!(projector.monitor, None, "game is the implicit default");
     }
 
     #[test]
-    fn choosing_the_primary_projector_monitor_drops_an_empty_block() {
+    fn choosing_the_game_projector_monitor_drops_an_empty_block() {
         let mut data = Data {
             config: Some(Profile::default()),
             ..Data::default()
@@ -529,14 +529,14 @@ mod tests {
         let mut tab = Tab::default();
 
         let _ = tab.update(
-            Message::ProjectorMonitor("secondary".into()),
+            Message::ProjectorMonitor("DP-2".into()),
             &mut data,
             &mut shared,
         );
         assert!(data.config.as_ref().unwrap().projector.is_some());
 
         let _ = tab.update(
-            Message::ProjectorMonitor("primary".into()),
+            Message::ProjectorMonitor("game".into()),
             &mut data,
             &mut shared,
         );

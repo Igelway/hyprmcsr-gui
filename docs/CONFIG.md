@@ -38,7 +38,6 @@ single source of truth scoped to the profile whose state files it owns.
 | `original_sensitivity` | pre-session `input:sensitivity` | session |
 | `last_monitor` | last monitor id | session |
 | `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
-| `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
 | `projector.pid`, `projector.log`, `projector.args`, `projector.json` | running projector window, its arguments and the panes it draws (`projector.json` is the control file) | session |
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
@@ -114,17 +113,9 @@ current contract.
   "stateDir": "",                      // optional string
   "monitors": {                        // optional session monitor layout
     "enabled": false,
-    // The GUI writes per-monitor session/restore modes to startLayout and
-    // restoreLayout (below). The legacy primary/secondary fields are still
-    // read for older profiles; explicit layouts take precedence.
-    "primary": "DP-1",
-    "primaryStartMode": "1920x1080@144",
-    "primaryRestoreMode": "2560x1440@144",
-    "primaryPosition": "2560x0",
-    "scale": 1.0,
-    "secondary": "HDMI-A-1",
-    "alignSecondary": true,
-    "restoreSecondary": true,
+    // The only named role: the output where Minecraft should run. Every other
+    // output is addressed by name in startLayout/restoreLayout.
+    "gameMonitor": "DP-1",
     "startLayout": {
       "outputs": {
         "DP-1": { "mode": "1920x1080@144", "position": "2560x0", "scale": 1.0 },
@@ -339,11 +330,11 @@ Projector settings are an optional top-level `projector` block in the
 profile, read on every mode switch like the rest of the profile. Because every
 place and size is computed, the block is usually absent: then the five default
 widgets (`game`, `eyeZoom`, `pie`, `piePercent`, `eCounter`) are enabled on the
-`primary` monitor; `cCounter` and `coords` are opt-in. All fields are optional:
+game monitor; `cCounter` and `coords` are opt-in. All fields are optional:
 
 ```jsonc
 "projector": {
-  "monitor": "primary",              // name, index, "primary" (default) or "secondary"; never a headless output
+  "monitor": "game",                 // name, index or "game" (default); never a headless output
   "fps": 144,                        // optional frame cap, default uncapped (damage-driven)
   "widgets": ["game", "eyeZoom", "pie", "piePercent", "eCounter", "cCounter", "coords"],   // default: the first five
   "overrides": {                     // optional, per widget name
@@ -357,11 +348,10 @@ widgets (`game`, `eyeZoom`, `pie`, `piePercent`, `eCounter`) are enabled on the
 }
 ```
 
-`monitor: "primary"` resolves to the Monitors tab's primary output when it is
+`monitor: "game"` resolves to the Monitors tab's `gameMonitor` when it is
 connected, otherwise the game window's physical monitor (for a virtual mode the
-monitor the game came from), otherwise the first enabled output. `secondary`
-skips the game's monitor and prefers the Monitors tab's secondary output.
-Headless outputs are never used.
+monitor the game came from), otherwise the first enabled output. A concrete
+monitor name pins that output. Headless outputs are never used.
 
 A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
 
@@ -615,40 +605,32 @@ calling the script or parsing shell output.
 The GUI's **Monitors** tab configures each detected monitor directly: a
 *session* mode (applied when a session starts) and a *restore* mode (applied
 when it ends). Both are written to `startLayout`/`restoreLayout`, with one entry
-per output. The legacy `primary`/`secondary` fields below are still read so
-older profiles keep working; explicit layouts take precedence.
+per output. There is deliberately no primary/secondary pair: with three or more
+displays those roles stop making sense. `gameMonitor` is the only named role
+and marks where Minecraft should run.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Apply/restore the layout with sessions |
-| `primary` | string | `"DP-1"` | Legacy: output switched for the session |
-| `primaryStartMode` | string | `"1920x1080@144"` | Legacy: mode on session start (`WxH` or `WxH@Hz`) |
-| `primaryRestoreMode` | string | `"2560x1440@144"` | Legacy: mode on destroy |
-| `primaryPosition` | string | `"2560x0"` | Legacy: position of the primary output (`XxY`) |
-| `scale` | number | `1.0` | Legacy: scale applied to the primary output |
-| `secondary` | string | `"HDMI-A-1"` | Legacy: output aligned next to the primary |
-| `alignSecondary` | bool | `true` | Legacy: move the secondary to the right of the primary |
-| `restoreSecondary` | bool | `true` | Legacy: remember/restore the secondary's Y position |
+| `gameMonitor` | string | none | Output where Minecraft should run (optional) |
 | `startLayout` | object | none | Per-monitor session layout |
 | `restoreLayout` | object | none | Per-monitor restore layout |
 
 Each layout has `outputs`, keyed by Hyprland output name:
 `{ "mode": "WxH@Hz", "position": "XxY", "scale": 1.0 }`. Missing mode/position/
 scale fields are filled from the connected monitor; an output that is not
-connected must supply at least mode and position. An empty/absent layout falls
-back to the legacy primary/secondary fields above.
+connected must supply at least mode and position. An empty/absent layout applies
+nothing.
 
 When `enabled` is true, `session.start` applies every output in `startLayout`
 before `onStart` and before Minecraft is launched, and `session.destroy` applies
 every output in `restoreLayout`. Setting all monitors means the session mode is
 already in place whichever monitor is focused when the game window appears, so
-it does not matter that Minecraft launches later. If `startLayout`/`restoreLayout`
-are absent, the legacy flow applies the primary mode/position/scale, remembers
-the secondary's Y in `<stateDir>/monitors_restore`, and aligns the secondary
-next to the primary; destroy restores both.
+it does not matter that Minecraft launches later. A missing
+`startLayout`/`restoreLayout` applies nothing (the daemon reports a warning).
 
-The GUI never edits the legacy fields and preserves them (and any unknown keys)
-when it saves the per-monitor layouts. The `monitors.apply` / `monitors.restore`
+Old primary/secondary keys are ignored; as unknown fields they are preserved but
+have no effect. The `monitors.apply` / `monitors.restore`
 RPC methods remain available for debugging, but the GUI no longer exposes them
 as normal actions. If a profile already runs `mcsr-monitors.sh` from
 `onStart`/`onDestroy`, remove those entries when enabling the built-in layout to

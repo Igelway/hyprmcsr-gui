@@ -343,21 +343,21 @@ fn monitor_validation_errors_are_invalid_params_only_for_monitors_set() {
     // monitors.set treats it as an invalid parameter.
     let validate = send_raw(
         &socket,
-        r#"{"jsonrpc":"2.0","id":13,"method":"config.validateValue","params":{"value":{"monitors":{"primary":"DP 1"}}}}"#,
+        r#"{"jsonrpc":"2.0","id":13,"method":"config.validateValue","params":{"value":{"monitors":{"gameMonitor":"DP 1"}}}}"#,
     );
     assert!(validate.get("error").is_none(), "{validate}");
     assert_eq!(validate["result"]["valid"], false, "{validate}");
 
     let bad_name = send_raw(
         &socket,
-        r#"{"jsonrpc":"2.0","id":14,"method":"monitors.set","params":{"config":{"primary":"DP 1","secondary":"HDMI-A-1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":14,"method":"monitors.set","params":{"config":{"gameMonitor":"DP 1"}}}"#,
     );
     assert_eq!(bad_name["error"]["code"], -32602);
     assert_eq!(bad_name["error"]["data"]["kind"], "invalid_params");
 
     let bad_mode = send_raw(
         &socket,
-        r#"{"jsonrpc":"2.0","id":15,"method":"monitors.set","params":{"config":{"primaryStartMode":"nope"}}}"#,
+        r#"{"jsonrpc":"2.0","id":15,"method":"monitors.set","params":{"config":{"startLayout":{"outputs":{"DP-1":{"mode":"nope"}}}}}}"#,
     );
     assert_eq!(bad_mode["error"]["code"], -32602);
     assert_eq!(bad_mode["error"]["data"]["kind"], "invalid_params");
@@ -365,7 +365,7 @@ fn monitor_validation_errors_are_invalid_params_only_for_monitors_set() {
     // config.replace validates a whole profile and stays a Config error.
     let replace = send_raw(
         &socket,
-        r#"{"jsonrpc":"2.0","id":16,"method":"config.replace","params":{"value":{"monitors":{"primary":"DP 1"}}}}"#,
+        r#"{"jsonrpc":"2.0","id":16,"method":"config.replace","params":{"value":{"monitors":{"gameMonitor":"DP 1"}}}}"#,
     );
     assert_eq!(replace["error"]["code"], -32002);
     assert_eq!(replace["error"]["data"]["kind"], "Config");
