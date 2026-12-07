@@ -7,6 +7,12 @@ use iced::{Color, Pixels, Point, Rectangle, Size};
 use crate::settings::monitors_tab::Message;
 use crate::style;
 
+/// Floor for the editor canvas so wide layouts keep their current size.
+const MIN_CANVAS_HEIGHT: f32 = 300.0;
+/// Ceiling for the editor canvas: taller layouts stay reachable through the
+/// surrounding scrollable instead of squeezing every box into a sliver.
+const MAX_CANVAS_HEIGHT: f32 = 900.0;
+
 /// One monitor as drawn in the visual layout editor.
 #[derive(Debug, Clone)]
 pub struct MonitorBox {
@@ -109,6 +115,14 @@ impl LayoutEditor {
             w: (max_x - min_x + pad * 2.0).max(1.0),
             h: (max_y - min_y + pad * 2.0).max(1.0),
         }
+    }
+
+    /// Canvas height that keeps the layout's aspect ratio at the given width.
+    /// Tall stacks get a taller canvas; wide layouts keep the fixed minimum.
+    pub fn height_for_width(&self, width: f32) -> f32 {
+        let view = self.view();
+        let ratio = (view.h / view.w) as f32;
+        (width.max(1.0) * ratio).clamp(MIN_CANVAS_HEIGHT, MAX_CANVAS_HEIGHT)
     }
 
     fn mapping(&self, size: Size) -> Mapping {
@@ -370,5 +384,124 @@ impl canvas::Program<Message> for LayoutEditor {
             }
         }
         mouse::Interaction::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LayoutEditor, MAX_CANVAS_HEIGHT, MIN_CANVAS_HEIGHT, MonitorBox, Size};
+
+    fn monitor(name: &str, x: f64, y: f64) -> MonitorBox {
+        MonitorBox {
+            name: name.to_string(),
+            x,
+            y,
+            width: 1920.0,
+            height: 1080.0,
+            mode: "1920x1080".to_string(),
+            scale: 1.0,
+            connected: true,
+            in_layout: true,
+            modes: vec!["1920x1080".to_string()],
+        }
+    }
+
+    fn editor(boxes: Vec<MonitorBox>) -> LayoutEditor {
+        LayoutEditor {
+            boxes,
+            selected: None,
+            snap: false,
+        }
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.001,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn a_vertical_stack_gets_a_taller_canvas_than_a_wide_row() {
+        let width = 1000.0;
+        let wide = editor(vec![
+            monitor("A", 0.0, 0.0),
+            monitor("B", 1920.0, 0.0),
+            monitor("C", 3840.0, 0.0),
+        ]);
+        let tall = editor(vec![
+            monitor("A", 0.0, 0.0),
+            monitor("B", 0.0, 1080.0),
+            monitor("C", 0.0, 2160.0),
+        ]);
+
+        assert_close(wide.height_for_width(width), MIN_CANVAS_HEIGHT);
+        assert_close(tall.height_for_width(width), MAX_CANVAS_HEIGHT);
+        assert!(tall.height_for_width(width) > wide.height_for_width(width));
+    }
+
+    #[test]
+    fn canvas_height_is_clamped_for_all_layout_shapes() {
+        let width = 1000.0;
+        for boxes in [
+            Vec::new(),
+            vec![monitor("only", 0.0, 0.0)],
+            vec![
+                monitor("A", 0.0, 0.0),
+                monitor("B", 1920.0, 0.0),
+                monitor("C", 3840.0, 0.0),
+                monitor("D", 5760.0, 0.0),
+            ],
+            vec![
+                monitor("A", 0.0, 0.0),
+                monitor("B", 0.0, 1080.0),
+                monitor("C", 0.0, 2160.0),
+                monitor("D", 0.0, 3240.0),
+            ],
+        ] {
+            let height = editor(boxes).height_for_width(width);
+            assert!(
+                (MIN_CANVAS_HEIGHT..=MAX_CANVAS_HEIGHT).contains(&height),
+                "height {height} outside the clamp"
+            );
+        }
+    }
+
+    #[test]
+    fn the_adaptive_canvas_keeps_every_box_visible() {
+        let editor = editor(vec![
+            monitor("A", 0.0, 0.0),
+            monitor("B", 0.0, 1080.0),
+            monitor("C", 0.0, 2160.0),
+        ]);
+        let size = Size::new(1000.0, editor.height_for_width(1000.0));
+        let mapping = editor.mapping(size);
+
+        for monitor in &editor.boxes {
+            for (x, y) in [
+                (monitor.x, monitor.y),
+                (monitor.x + monitor.width, monitor.y),
+                (monitor.x, monitor.y + monitor.height),
+                (monitor.x + monitor.width, monitor.y + monitor.height),
+            ] {
+                let point = mapping.project(x, y);
+                assert!(point.x >= -0.001 && point.x <= size.width + 0.001);
+                assert!(point.y >= -0.001 && point.y <= size.height + 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn drag_mapping_round_trips_world_coordinates() {
+        let editor = editor(vec![monitor("A", 0.0, 0.0), monitor("B", 0.0, 1080.0)]);
+        let size = Size::new(1000.0, editor.height_for_width(1000.0));
+        let mapping = editor.mapping(size);
+
+        for (x, y) in [(0.0, 0.0), (960.0, 540.0), (1920.0, 2160.0)] {
+            let point = mapping.project(x, y);
+            let (round_trip_x, round_trip_y) = mapping.unproject(point);
+            assert_close(round_trip_x as f32, x as f32);
+            assert_close(round_trip_y as f32, y as f32);
+        }
     }
 }
