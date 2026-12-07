@@ -302,6 +302,10 @@ the core creates a headless output exactly the size of the mode, moves the game
 window onto it and the projector captures that output. The mode needs a real
 pixel size; `virtualOutput` with `size: "fullscreen"` is an error.
 
+In the GUI this per-mode switch lives on the Projector tab, next to that mode's
+widgets and layout. The Modes tab edits only size, sensitivity and hotkey and
+leaves an existing `virtualOutput` untouched, also when a mode is renamed.
+
 - One output is reused for all virtual modes; a mode with a different size
   reconfigures it. It is placed to the right of every enabled output, with a gap
   so the pointer cannot walk onto it. Scale is always 1, so a mode size is
@@ -365,6 +369,14 @@ monitor the game came from). While the game window does not exist yet, the
 focused output is the best guess for where it will appear, then the first
 enabled output. A concrete monitor name pins that output. Headless outputs are
 never used.
+
+The GUI Projector tab edits one mode at a time: choose the mode, then its
+widgets, virtual output (`modeSwitch.modes.<mode>.virtualOutput`) and layout.
+The profile-wide list `widgets` stays as the fallback for modes without their
+own selection and is only under Advanced. Monitor, FPS and background are global
+per profile, and overrides (positions) are global too. The GUI's built-in
+presets are a read-only convenience that only prefill the existing mode fields;
+they add no config key.
 
 A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
 

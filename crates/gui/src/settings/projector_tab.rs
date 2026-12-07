@@ -29,6 +29,67 @@ fn default_widgets() -> Vec<String> {
         .collect()
 }
 
+/// A built-in, read-only starting point for a mode's projector setup. Presets
+/// are a GUI convenience over the existing mode fields; they add no config key.
+#[derive(Debug, Clone, Copy)]
+struct ProjectorPreset {
+    name: &'static str,
+    /// `None` means "use the mode default" (the profile's widget list).
+    widgets: Option<&'static [&'static str]>,
+    layout: ProjectorLayout,
+    virtual_output: bool,
+}
+
+const PROJECTOR_PRESETS: [ProjectorPreset; 4] = [
+    ProjectorPreset {
+        name: "Default",
+        widgets: None,
+        layout: ProjectorLayout::Auto,
+        virtual_output: false,
+    },
+    ProjectorPreset {
+        name: "Boat Eye",
+        widgets: None,
+        layout: ProjectorLayout::Auto,
+        virtual_output: true,
+    },
+    ProjectorPreset {
+        name: "Tall",
+        widgets: None,
+        layout: ProjectorLayout::LeftRight,
+        virtual_output: false,
+    },
+    ProjectorPreset {
+        name: "Compact",
+        widgets: Some(&["eCounter", "pie", "piePercent"]),
+        layout: ProjectorLayout::Auto,
+        virtual_output: false,
+    },
+];
+
+/// Whether a draft's effective selection, layout and virtual-output state still
+/// match a built-in preset exactly.
+fn preset_matches(
+    preset: &ProjectorPreset,
+    selection: &str,
+    layout: ProjectorLayout,
+    virtual_output: bool,
+) -> bool {
+    let widgets_match = match preset.widgets {
+        None => selection_is_default(selection),
+        Some(names) => {
+            !selection_is_default(selection)
+                && !selection_is_off(selection)
+                && projector_names(selection)
+                    == names
+                        .iter()
+                        .map(|name| (*name).to_string())
+                        .collect::<Vec<_>>()
+        }
+    };
+    widgets_match && layout == preset.layout && virtual_output == preset.virtual_output
+}
+
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -430,7 +491,21 @@ pub struct OverrideForm {
 pub struct ModeDraft {
     pub selection: String,
     pub layout: ProjectorLayout,
+    /// `None` inherits `modeSwitch.default.virtualOutput`; `Some` is an
+    /// explicit deviation that is written to the mode.
+    pub virtual_output: Option<bool>,
+    /// The built-in preset this draft was based on, if any. In-memory only;
+    /// the visible state is derived by comparing against the presets.
+    pub base_preset: Option<String>,
     pub dirty: bool,
+}
+
+/// The fields a dirty per-mode draft writes back to `modeSwitch.modes.<mode>`.
+struct ModeDraftUpdate {
+    name: String,
+    selection: Option<ProjectorSelection>,
+    layout: Option<ProjectorLayout>,
+    virtual_output: Option<bool>,
 }
 
 pub struct Tab {
@@ -450,6 +525,8 @@ pub struct Tab {
     override_form: OverrideForm,
     pub mode: String,
     mode_drafts: BTreeMap<String, ModeDraft>,
+    default_virtual_output: bool,
+    advanced_open: bool,
     pub mode_open: bool,
     preview_selected: Option<String>,
     preview_snap: bool,
@@ -474,6 +551,8 @@ impl Default for Tab {
             override_form: OverrideForm::default(),
             mode: String::new(),
             mode_drafts: BTreeMap::new(),
+            default_virtual_output: false,
+            advanced_open: false,
             mode_open: false,
             preview_selected: None,
             // Snapping is on by default; the preview card can turn it off.
@@ -534,6 +613,10 @@ pub enum Message {
         selected: bool,
     },
     ModeLayout(ProjectorLayout),
+    ModeVirtualOutput(bool),
+    PresetSelected(String),
+    SaveAsCustom,
+    AdvancedToggle,
     Save,
 }
 
@@ -582,20 +665,48 @@ impl Tab {
         self.load_override_form();
         self.preview_selected = None;
 
+        self.default_virtual_output = profile.mode_switch.default.virtual_output.unwrap_or(false);
+        self.advanced_open = false;
         self.mode_drafts.clear();
         for (name, mode) in &profile.mode_switch.modes {
-            self.mode_drafts.insert(
-                name.clone(),
-                ModeDraft {
-                    selection: selection_text(mode.projector.as_ref()),
-                    layout: mode.projector_layout.unwrap_or_default(),
-                    dirty: false,
-                },
-            );
+            let mut draft = ModeDraft {
+                selection: selection_text(mode.projector.as_ref()),
+                layout: mode.projector_layout.unwrap_or_default(),
+                virtual_output: mode.virtual_output,
+                base_preset: None,
+                dirty: false,
+            };
+            draft.base_preset = self.matching_preset(&draft).map(str::to_string);
+            self.mode_drafts.insert(name.clone(), draft);
         }
         if !self.mode_drafts.contains_key(&self.mode) {
             self.mode = self.mode_drafts.keys().next().cloned().unwrap_or_default();
         }
+    }
+
+    /// The built-in preset this draft matches exactly, if any.
+    fn matching_preset(&self, draft: &ModeDraft) -> Option<&'static str> {
+        let virtual_output = draft.virtual_output.unwrap_or(self.default_virtual_output);
+        PROJECTOR_PRESETS
+            .iter()
+            .find(|preset| preset_matches(preset, &draft.selection, draft.layout, virtual_output))
+            .map(|preset| preset.name)
+    }
+
+    /// A short, visible state for the selected mode's template/custom setup.
+    fn mode_preset_state(&self, draft: &ModeDraft) -> String {
+        if let Some(name) = self.matching_preset(draft) {
+            return format!("Template: {name}");
+        }
+        match &draft.base_preset {
+            Some(name) => format!("Custom (based on {name})"),
+            None => "Custom".to_string(),
+        }
+    }
+
+    /// The effective virtual-output value of a mode draft.
+    fn draft_virtual_output(&self, draft: &ModeDraft) -> bool {
+        draft.virtual_output.unwrap_or(self.default_virtual_output)
     }
 
     fn available_widgets(&self) -> Vec<String> {
@@ -1067,6 +1178,53 @@ impl Tab {
                 self.edit_mode(move |draft| draft.layout = layout);
                 Task::none()
             }
+            Message::ModeVirtualOutput(on) => {
+                // Only an explicit deviation from the default is written.
+                let value = (on != self.default_virtual_output).then_some(on);
+                self.edit_mode(move |draft| draft.virtual_output = value);
+                Task::none()
+            }
+            Message::PresetSelected(name) => {
+                let Some(preset) = PROJECTOR_PRESETS.iter().find(|preset| preset.name == name)
+                else {
+                    return Task::none();
+                };
+                let selection = match preset.widgets {
+                    None => String::new(),
+                    Some(names) => names.join(", "),
+                };
+                let layout = preset.layout;
+                let virtual_output = (preset.virtual_output != self.default_virtual_output)
+                    .then_some(preset.virtual_output);
+                let base_preset = preset.name.to_string();
+                self.edit_mode(move |draft| {
+                    draft.selection = selection;
+                    draft.layout = layout;
+                    draft.virtual_output = virtual_output;
+                    draft.base_preset = Some(base_preset);
+                });
+                Task::none()
+            }
+            Message::SaveAsCustom => {
+                let widgets = self.widgets.clone();
+                let virtual_output = self
+                    .mode_drafts
+                    .get(&self.mode)
+                    .is_some_and(|draft| self.draft_virtual_output(draft));
+                self.edit_mode(move |draft| {
+                    // A virtual-output mode default is the profile list; write
+                    // it explicitly so the saved mode is no longer a template.
+                    if virtual_output && selection_is_default(&draft.selection) {
+                        draft.selection = widgets.join(", ");
+                    }
+                    draft.base_preset = None;
+                });
+                self.save(data, shared)
+            }
+            Message::AdvancedToggle => {
+                self.advanced_open = !self.advanced_open;
+                Task::none()
+            }
             Message::Save => self.save(data, shared),
         }
     }
@@ -1108,6 +1266,9 @@ impl Tab {
                 Some(expand_path(raw).display().to_string())
             }
         };
+        if let Some(message) = self.invalid_virtual_output(data) {
+            return shared.fail_settings(SettingsTab::Projector, "projector.save", message);
+        }
         let config = ProjectorConfig {
             monitor: if monitor.is_empty() || monitor.eq_ignore_ascii_case("game") {
                 None
@@ -1121,26 +1282,26 @@ impl Tab {
             custom: self.custom.clone(),
             extra: self.extra.clone(),
         };
-        let mode_updates: Vec<(String, Option<ProjectorSelection>, Option<ProjectorLayout>)> = self
+        let mode_updates: Vec<ModeDraftUpdate> = self
             .mode_drafts
             .iter()
             .filter(|(_, draft)| draft.dirty)
-            .map(|(name, draft)| {
-                (
-                    name.clone(),
-                    selection_from_text(&draft.selection),
-                    Some(draft.layout).filter(|layout| *layout != ProjectorLayout::Auto),
-                )
+            .map(|(name, draft)| ModeDraftUpdate {
+                name: name.clone(),
+                selection: selection_from_text(&draft.selection),
+                layout: Some(draft.layout).filter(|layout| *layout != ProjectorLayout::Auto),
+                virtual_output: draft.virtual_output,
             })
             .collect();
         let had_block = self.had_block;
 
         data.begin_save();
         let profile = data.config.as_mut().expect("profile checked above");
-        for (name, selection, layout) in mode_updates {
-            if let Some(mode) = profile.mode_switch.modes.get_mut(&name) {
-                mode.projector = selection;
-                mode.projector_layout = layout;
+        for update in mode_updates {
+            if let Some(mode) = profile.mode_switch.modes.get_mut(&update.name) {
+                mode.projector = update.selection;
+                mode.projector_layout = update.layout;
+                mode.virtual_output = update.virtual_output;
             }
         }
         profile.projector = if config == ProjectorConfig::default() && !had_block {
@@ -1157,6 +1318,34 @@ impl Tab {
             SettingsTab::Projector,
             Reload::Config,
         )
+    }
+
+    /// Validate the dirty per-mode virtual-output choices before a save. A
+    /// virtual output needs a real pixel size; this mirrors the core's check
+    /// with a clear GUI message.
+    fn invalid_virtual_output(&self, data: &Data) -> Option<String> {
+        let profile = data.config.as_ref()?;
+        self.mode_drafts.iter().find_map(|(name, draft)| {
+            if !draft.dirty || !self.draft_virtual_output(draft) {
+                return None;
+            }
+            let size = profile
+                .mode_switch
+                .modes
+                .get(name)
+                .and_then(|mode| mode.size.as_deref())
+                .or(profile.mode_switch.default.size.as_deref())
+                .map(str::trim);
+            match size {
+                Some("fullscreen") => Some(format!(
+                    "Mode “{name}” cannot use a virtual output with a fullscreen size."
+                )),
+                Some(size) if !size.is_empty() => None,
+                _ => Some(format!(
+                    "Mode “{name}” needs a pixel size before it can use a virtual output."
+                )),
+            }
+        })
     }
 
     /// The background-file picker as a modal layer, like the Kanata file picker.
@@ -1232,9 +1421,14 @@ impl Tab {
             ));
         }
 
-        let settings_card = card(
+        let output_card = card(
             column![
-                text("Output & widgets").size(15),
+                text("Output & appearance").size(17),
+                t_muted(
+                    "Monitor, frame cap and background are global for the whole profile. \
+                     Only the widgets, virtual output and layout above are per mode.",
+                )
+                .size(11),
                 row![
                     column![
                         t_muted("Monitor"),
@@ -1283,14 +1477,11 @@ impl Tab {
                     },
                 ]
                 .spacing(4),
-                column![t_muted("Enabled widgets"), widget_list].spacing(6),
             ]
             .spacing(10),
         );
 
-        let custom_card = self.custom_card();
-        let override_card = self.override_card(available);
-        let mode_card = self.mode_card();
+        let mode_card = self.mode_card(data);
 
         let editor = self.preview_editor(data, monitors);
         let available_width = (shared.settings_width - 96.0).max(360.0);
@@ -1298,11 +1489,12 @@ impl Tab {
         let preview_monitor = self.preview_monitor(data, monitors);
         let preview_card = card(
             column![
-                text("Widget preview").size(17),
+                text("Preview").size(17),
                 t_muted(
-                    "Drag a widget on the projector preview to pin it with an anchor and an \
-                     offset. The preview approximates the real place; the core still computes \
-                     the geometry. Per-mode overrides are a follow-up.",
+                    "Shows the selected mode's effective widgets. Drag a widget to pin it \
+                     with an anchor and an offset. Positions are global (projector.overrides) \
+                     and apply to every mode; per-mode overrides are a follow-up. The preview \
+                     approximates the real place; the core computes the geometry.",
                 )
                 .size(12),
                 canvas(editor)
@@ -1325,17 +1517,54 @@ impl Tab {
             .spacing(10),
         );
 
-        column![
+        let advanced_toggle = card(
+            column![
+                button(
+                    row![
+                        text("Advanced").size(17),
+                        space::horizontal(),
+                        text(if self.advanced_open { "▴" } else { "▾" }).size(14),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::AdvancedToggle)
+                .style(style::secondary_button)
+                .width(Length::Fill),
+                t_muted(
+                    "Default widget list for modes without their own selection, plus custom \
+                     widgets and global overrides. Usually not needed after the mode is set up.",
+                )
+                .size(11),
+            ]
+            .spacing(8),
+        );
+
+        let mut page = column![
             master_card,
-            settings_card,
-            preview_card,
-            custom_card,
-            override_card,
             mode_card,
-            save_row,
+            preview_card,
+            output_card,
+            advanced_toggle,
         ]
-        .spacing(14)
-        .into()
+        .spacing(14);
+        if self.advanced_open {
+            page = page.push(card(
+                column![
+                    text("Default widgets").size(15),
+                    t_muted(
+                        "projector.widgets. This is the fallback for modes that use the mode \
+                         default; a mode with its own list replaces it. Changing this list \
+                         does not edit any mode.",
+                    )
+                    .size(11),
+                    widget_list,
+                ]
+                .spacing(8),
+            ));
+            page = page.push(self.custom_card());
+            page = page.push(self.override_card(available));
+        }
+        page.push(save_row).into()
     }
 
     fn monitor_options(&self, monitors: &[MonitorInfo]) -> Vec<String> {
@@ -1390,15 +1619,24 @@ impl Tab {
         }
     }
 
-    /// The enabled widgets plus the draft's custom widgets, without duplicate
-    /// names. Custom widgets can be positioned even before they are checked in
-    /// the enabled list.
+    /// The selected mode's effective widget list for the preview. The mode
+    /// default mirrors the profile list; a mode default in a virtual-output
+    /// mode also shows the profile's custom widgets, like the core does.
+    /// Explicit lists stay exactly as chosen, and "No projector" shows nothing.
     fn preview_names(&self) -> Vec<String> {
-        let mut names = self.widgets.clone();
-        for custom in &self.custom {
-            let name = custom.name.trim();
-            if !name.is_empty() && !names.iter().any(|known| known == name) {
-                names.push(name.to_string());
+        let Some(draft) = self.mode_drafts.get(&self.mode) else {
+            return self.widgets.clone();
+        };
+        if selection_is_off(&draft.selection) {
+            return Vec::new();
+        }
+        let mut names = self.mode_checked_names(&draft.selection);
+        if selection_is_default(&draft.selection) {
+            for custom in &self.custom {
+                let name = custom.name.trim();
+                if !name.is_empty() && !names.iter().any(|known| known == name) {
+                    names.push(name.to_string());
+                }
             }
         }
         names
@@ -1715,19 +1953,19 @@ impl Tab {
         )
     }
 
-    fn mode_card(&self) -> Element<'_, Message> {
+    fn mode_card(&self, data: &Data) -> Element<'_, Message> {
         if self.mode_drafts.is_empty() {
             return card(
                 column![
-                    text("Per-mode widget selection").size(17),
-                    t_muted("No modes configured yet.").size(12),
+                    text("Mode").size(17),
+                    t_muted("No modes configured yet. Add a mode on the Modes tab first.").size(12),
                 ]
                 .spacing(10),
             );
         }
         let modes: Vec<String> = self.mode_drafts.keys().cloned().collect();
         let Some(draft) = self.mode_drafts.get(&self.mode) else {
-            return card(text("Per-mode widget selection").size(17));
+            return card(text("Mode").size(17));
         };
         let checked = self.mode_checked_names(&draft.selection);
         let summary = selection_summary(&draft.selection);
@@ -1745,10 +1983,10 @@ impl Tab {
 
         let mut list = column![
             checkbox(selection_is_default(&draft.selection))
-                .label("Mode default")
+                .label("Mode default (use the profile widget list)")
                 .on_toggle(|_| Message::ModeDefault),
             checkbox(selection_is_off(&draft.selection))
-                .label("No projector")
+                .label("No projector for this mode")
                 .on_toggle(|_| Message::ModeNone),
         ]
         .spacing(6)
@@ -1766,7 +2004,65 @@ impl Tab {
             );
         }
 
+        let preset_state = self.mode_preset_state(draft);
+        let mut preset_row = row![].spacing(8).align_y(Alignment::Center);
+        for preset in &PROJECTOR_PRESETS {
+            preset_row = preset_row.push(
+                button(text(preset.name))
+                    .on_press(Message::PresetSelected(preset.name.to_string()))
+                    .style(style::secondary_button),
+            );
+        }
+        if self.matching_preset(draft).is_none() {
+            preset_row = preset_row.push(
+                button(text("Save as custom layout"))
+                    .on_press(Message::SaveAsCustom)
+                    .style(style::secondary_button),
+            );
+        }
+
+        let virtual_output = self.draft_virtual_output(draft);
+        let effective_size = data
+            .config
+            .as_ref()
+            .and_then(|profile| {
+                profile
+                    .mode_switch
+                    .modes
+                    .get(&self.mode)
+                    .and_then(|mode| mode.size.as_deref())
+                    .or(profile.mode_switch.default.size.as_deref())
+            })
+            .map(str::trim)
+            .unwrap_or("");
+        let virtual_note = if !virtual_output {
+            "Off: the game stays on its physical monitor."
+        } else if effective_size.is_empty() {
+            "A virtual output needs a pixel size. Set a size on the Modes tab."
+        } else if effective_size == "fullscreen" {
+            "A virtual output cannot use a fullscreen size. Set a pixel size on the Modes tab."
+        } else {
+            "On: the game moves to a headless output exactly the mode size, so the projector \
+             can show the whole window (F3 HUD above and below)."
+        };
+        let inheritance = match draft.virtual_output {
+            None => format!(
+                "Inherits modeSwitch.default.virtualOutput (currently {}).",
+                if self.default_virtual_output {
+                    "on"
+                } else {
+                    "off"
+                }
+            ),
+            Some(_) => "Overrides modeSwitch.default.virtualOutput for this mode.".to_string(),
+        };
+
         let mut fields = column![
+            t_muted(
+                "The mode is the main object: choose it first, then edit exactly this mode. \
+                 Monitor, FPS and background stay global.",
+            )
+            .size(11),
             row![
                 column![
                     t_muted("Mode"),
@@ -1778,6 +2074,13 @@ impl Tab {
                 column![t_muted("Widgets"), toggle].spacing(4),
             ]
             .spacing(10),
+            t_muted(format!("State: {preset_state}")).size(12),
+            preset_row,
+            t_muted(
+                "Presets are built-in and read-only templates. Changing widgets, layout or \
+                 virtual output marks the mode Custom without modifying the template.",
+            )
+            .size(11),
         ]
         .spacing(8);
         if self.mode_open {
@@ -1788,6 +2091,9 @@ impl Tab {
                     .style(style::inset),
             );
         }
+        if draft.dirty {
+            fields = fields.push(t_warn("Unsaved changes for this mode.").size(11));
+        }
         fields = fields.push(
             t_muted(
                 "Mode default shows all enabled widgets on a virtual output, nothing otherwise. \
@@ -1795,6 +2101,13 @@ impl Tab {
             )
             .size(11),
         );
+        fields = fields.push(
+            checkbox(virtual_output)
+                .label("Run on a virtual output")
+                .on_toggle(Message::ModeVirtualOutput),
+        );
+        fields = fields.push(t_muted(inheritance).size(11));
+        fields = fields.push(t_muted(virtual_note).size(11));
         fields = fields.push(t_muted("Projector layout"));
         fields = fields.push(
             pick_list(
@@ -1819,8 +2132,8 @@ impl Tab {
 
         card(
             column![
-                text("Per-mode widget selection").size(17),
-                t_muted("Each mode can show a different set of widgets.").size(12),
+                text("Mode").size(17),
+                t_muted("Widgets, virtual output and layout for the selected mode.").size(12),
                 fields,
             ]
             .spacing(10),
@@ -2568,5 +2881,271 @@ mod tests {
 
         // custom_widget("clock") uses src [0, 0, 50, 20].
         assert_eq!(tab.preview_widget_size("clock"), (100.0, 60.0));
+    }
+
+    #[test]
+    fn the_virtual_output_is_edited_per_mode_in_the_projector_tab() {
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                size: Some("384x16384".into()),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+        assert_eq!(tab.mode_drafts["boat"].virtual_output, None);
+
+        let _ = tab.update(Message::ModeVirtualOutput(true), &mut data, &mut shared);
+        assert_eq!(tab.mode_drafts["boat"].virtual_output, Some(true));
+
+        let shared = save(&mut tab, &mut data);
+
+        assert!(shared.busy, "{}", shared.error_text());
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["boat"].virtual_output,
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_mode_inherits_the_default_virtual_output_without_a_key() {
+        let mut data = data_with(Profile {
+            mode_switch: ModeSwitch {
+                default: ModeConfig {
+                    virtual_output: Some(true),
+                    ..ModeConfig::default()
+                },
+                modes: BTreeMap::from([(
+                    "boat".to_string(),
+                    ModeConfig {
+                        size: Some("384x16384".into()),
+                        ..ModeConfig::default()
+                    },
+                )]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        });
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        assert_eq!(tab.mode_drafts["boat"].virtual_output, None);
+        assert!(tab.draft_virtual_output(&tab.mode_drafts["boat"]));
+
+        // Turning it off is an explicit deviation from the default.
+        let _ = tab.update(Message::ModeVirtualOutput(false), &mut data, &mut shared);
+        assert_eq!(tab.mode_drafts["boat"].virtual_output, Some(false));
+
+        let saved = save(&mut tab, &mut data);
+        assert!(saved.busy, "{}", saved.error_text());
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["boat"].virtual_output,
+            Some(false)
+        );
+
+        // Turning it back on matches the default again, so no key is written.
+        let _ = tab.update(Message::ModeVirtualOutput(true), &mut data, &mut shared);
+        assert_eq!(tab.mode_drafts["boat"].virtual_output, None);
+        let saved = save(&mut tab, &mut data);
+        assert!(saved.busy, "{}", saved.error_text());
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["boat"].virtual_output,
+            None
+        );
+    }
+
+    #[test]
+    fn a_virtual_output_needs_a_pixel_size() {
+        let mut data = data_with(profile_with_modes(&[(
+            "full",
+            ModeConfig {
+                size: Some("fullscreen".into()),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::ModeVirtualOutput(true), &mut data, &mut shared);
+        let shared = save(&mut tab, &mut data);
+
+        assert!(
+            shared.error_text().contains("virtual output"),
+            "{}",
+            shared.error_text()
+        );
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["full"].virtual_output,
+            None
+        );
+    }
+
+    #[test]
+    fn a_builtin_preset_is_a_read_only_template() {
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                size: Some("384x16384".into()),
+                virtual_output: Some(true),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        assert_eq!(
+            tab.mode_preset_state(&tab.mode_drafts["boat"]),
+            "Template: Boat Eye"
+        );
+
+        let _ = tab.update(
+            Message::ModeWidget {
+                name: "coords".into(),
+                selected: true,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(
+            tab.mode_preset_state(&tab.mode_drafts["boat"]),
+            "Custom (based on Boat Eye)"
+        );
+
+        // The template itself never changes.
+        let boat_eye = PROJECTOR_PRESETS
+            .iter()
+            .find(|preset| preset.name == "Boat Eye")
+            .expect("Boat Eye preset");
+        assert!(boat_eye.widgets.is_none());
+        assert!(boat_eye.virtual_output);
+    }
+
+    #[test]
+    fn save_as_custom_writes_the_mode_and_keeps_the_template() {
+        let defaults = default_widgets();
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                size: Some("384x16384".into()),
+                virtual_output: Some(true),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::SaveAsCustom, &mut data, &mut shared);
+
+        assert!(shared.busy, "{}", shared.error_text());
+        let mode = &data.config.as_ref().unwrap().mode_switch.modes["boat"];
+        assert_eq!(
+            mode.projector,
+            Some(ProjectorSelection::Widgets(defaults.clone()))
+        );
+        assert_eq!(mode.virtual_output, Some(true));
+        // The built-in template is still the same read-only default.
+        assert!(
+            PROJECTOR_PRESETS
+                .iter()
+                .find(|preset| preset.name == "Boat Eye")
+                .is_some_and(|preset| preset.widgets.is_none())
+        );
+    }
+
+    #[test]
+    fn the_preview_follows_the_selected_mode() {
+        let data = data_with(Profile {
+            mode_switch: ModeSwitch {
+                modes: BTreeMap::from([
+                    (
+                        "boat".to_string(),
+                        ModeConfig {
+                            size: Some("384x16384".into()),
+                            virtual_output: Some(true),
+                            ..ModeConfig::default()
+                        },
+                    ),
+                    (
+                        "tall".to_string(),
+                        ModeConfig {
+                            size: Some("350x750".into()),
+                            projector: Some(ProjectorSelection::Widgets(vec![
+                                "game".into(),
+                                "eCounter".into(),
+                            ])),
+                            ..ModeConfig::default()
+                        },
+                    ),
+                ]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        });
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+
+        tab.mode = "tall".into();
+        assert_eq!(tab.preview_names(), ["game", "eCounter"]);
+
+        tab.mode = "boat".into();
+        assert_eq!(tab.preview_names(), default_widgets());
+    }
+
+    #[test]
+    fn switching_modes_keeps_unsaved_per_mode_edits() {
+        let mut data = data_with(Profile {
+            mode_switch: ModeSwitch {
+                modes: BTreeMap::from([
+                    (
+                        "boat".to_string(),
+                        ModeConfig {
+                            size: Some("384x16384".into()),
+                            ..ModeConfig::default()
+                        },
+                    ),
+                    (
+                        "tall".to_string(),
+                        ModeConfig {
+                            size: Some("350x750".into()),
+                            ..ModeConfig::default()
+                        },
+                    ),
+                ]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        });
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::ModeLayout(ProjectorLayout::AboveBelow),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ModeSelected("tall".into()), &mut data, &mut shared);
+        let _ = tab.update(Message::ModeVirtualOutput(true), &mut data, &mut shared);
+
+        assert!(tab.mode_drafts["boat"].dirty);
+        assert!(tab.mode_drafts["tall"].dirty);
+        assert_eq!(tab.mode_drafts["boat"].layout, ProjectorLayout::AboveBelow);
+        assert_eq!(tab.mode_drafts["tall"].virtual_output, Some(true));
+
+        let shared = save(&mut tab, &mut data);
+
+        assert!(shared.busy, "{}", shared.error_text());
+        let modes = &data.config.as_ref().unwrap().mode_switch.modes;
+        assert_eq!(
+            modes["boat"].projector_layout,
+            Some(ProjectorLayout::AboveBelow)
+        );
+        assert_eq!(modes["tall"].virtual_output, Some(true));
     }
 }

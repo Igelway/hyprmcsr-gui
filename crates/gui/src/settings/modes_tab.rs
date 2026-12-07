@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use iced::widget::{button, checkbox, column, row, space, text, text_editor, text_input};
+use iced::widget::{button, column, row, space, text, text_editor, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::{self, Shared};
@@ -26,38 +26,6 @@ fn parse_sensitivity(value: &str) -> Sensitivity {
         .and_then(serde_json::Number::from_f64)
         .map(Sensitivity::Number)
         .unwrap_or_else(|| Sensitivity::Text(value.to_string()))
-}
-
-/// Applies the form's virtual-output field to `mode`. `Err` carries a message
-/// for the settings banner. The projector selection is owned by the Projector
-/// tab, so saving the form leaves it untouched.
-fn apply_mode_form(
-    form: &ModeForm,
-    default_size: Option<&str>,
-    default_virtual: bool,
-    mode: &mut ModeConfig,
-) -> Result<(), &'static str> {
-    let size = form.size.trim();
-    let effective = if size.is_empty() {
-        default_size.unwrap_or("").trim()
-    } else {
-        size
-    };
-    if form.virtual_output {
-        if effective == "fullscreen" {
-            return Err("A virtual output needs a real pixel size, not fullscreen.");
-        }
-        if effective.is_empty() {
-            return Err("A virtual output needs a size.");
-        }
-    }
-    // Keep profiles clean: no key when the mode just uses the default.
-    mode.virtual_output = if form.virtual_output == default_virtual {
-        None
-    } else {
-        Some(form.virtual_output)
-    };
-    Ok(())
 }
 
 /// The mode row's second line: `virtual output · projector: <widgets>`.
@@ -117,8 +85,6 @@ pub struct ModeForm {
     pub size: String,
     pub sensitivity: String,
     pub hotkey: String,
-    /// Move the game to a headless output exactly the mode size.
-    pub virtual_output: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -162,7 +128,6 @@ pub enum Message {
     ModeSize(String),
     ModeSensitivity(String),
     ModeHotkey(String),
-    ModeVirtualOutput(bool),
     ModeEdit(String),
     ModeReset,
     ModeSave,
@@ -188,7 +153,6 @@ impl Message {
                 | Message::ModeSize(_)
                 | Message::ModeSensitivity(_)
                 | Message::ModeHotkey(_)
-                | Message::ModeVirtualOutput(_)
                 | Message::ModeEdit(_)
                 | Message::ModeReset
                 | Message::ModeSave
@@ -272,23 +236,11 @@ impl Tab {
                 self.mode_form.hotkey = value;
                 Task::none()
             }
-            Message::ModeVirtualOutput(on) => {
-                self.mode_form.virtual_output = on;
-                Task::none()
-            }
             Message::ModeEdit(name) => {
                 let mode = data
                     .config
                     .as_ref()
                     .and_then(|profile| profile.mode_switch.modes.get(&name));
-                let default_virtual = data
-                    .config
-                    .as_ref()
-                    .and_then(|profile| profile.mode_switch.default.virtual_output)
-                    .unwrap_or(false);
-                let virtual_output = mode
-                    .and_then(|mode| mode.virtual_output)
-                    .unwrap_or(default_virtual);
                 self.mode_form = ModeForm {
                     original: Some(name.clone()),
                     name: name.clone(),
@@ -300,7 +252,6 @@ impl Tab {
                         .and_then(|binds| binds.mode_switch.get(&name))
                         .cloned()
                         .unwrap_or_default(),
-                    virtual_output,
                 };
                 Task::none()
             }
@@ -358,19 +309,12 @@ impl Tab {
                     Some(_) => profile.mode_switch.modes.remove(&name).unwrap_or_default(),
                     None => ModeConfig::default(),
                 };
+                // Size and sensitivity are the only fields this form owns. The
+                // projector selection, layout and virtual output stay exactly as
+                // they were, even when a mode is renamed.
                 mode.size = (!size.is_empty()).then_some(size);
                 mode.sensitivity =
                     (!sensitivity.is_empty()).then(|| parse_sensitivity(&sensitivity));
-                let default_size = profile.mode_switch.default.size.clone();
-                let default_virtual = profile.mode_switch.default.virtual_output.unwrap_or(false);
-                if let Err(message) = apply_mode_form(
-                    &self.mode_form,
-                    default_size.as_deref(),
-                    default_virtual,
-                    &mut mode,
-                ) {
-                    return shared.fail_settings(SettingsTab::Modes, "modes.save", message);
-                }
                 profile.mode_switch.modes.insert(name.clone(), mode);
                 if hotkey.is_empty() {
                     profile.binds.mode_switch.remove(&name);
@@ -649,22 +593,6 @@ impl Tab {
             None => "Add mode".to_string(),
         };
 
-        let mut extras = column![
-            checkbox(self.mode_form.virtual_output)
-                .label("Run on a virtual output")
-                .on_toggle(Message::ModeVirtualOutput)
-        ]
-        .spacing(8);
-        extras = extras.push(
-            t_muted(
-                "On: the game moves to a headless output exactly the mode size, so the projector \
-                 can show the whole window (F3 HUD above and below). The output uses the game \
-                 monitor's refresh rate. Needs a pixel size, not fullscreen. Off: the game stays \
-                 on its monitor.",
-            )
-            .size(11),
-        );
-
         let form = card(
             column![
                 text(form_title).size(17),
@@ -698,7 +626,11 @@ impl Tab {
                     "Enter hotkeys in Hyprland syntax; there is no key capture in the native window.",
                 )
                 .size(11),
-                extras,
+                t_muted(
+                    "Projector widgets, layout and the virtual output are configured per mode \
+                     on the Projector tab; saving this form leaves them untouched.",
+                )
+                .size(11),
                 row![
                     tip(
                         button(text(if self.mode_form.original.is_some() {
@@ -1071,6 +1003,7 @@ mod tests {
         assert!(mode.on_enter.is_empty());
         assert!(mode.on_exit.is_empty());
         assert!(mode.extra.is_empty());
+        assert_eq!(mode.virtual_output, None);
         assert_eq!(
             profile.binds.mode_switch.get("tall").map(String::as_str),
             Some(",H")
@@ -1110,46 +1043,29 @@ mod tests {
         );
     }
 
-    fn form() -> ModeForm {
-        ModeForm {
-            name: "boat".into(),
-            size: "384x16384".into(),
-            virtual_output: true,
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn the_form_applies_the_virtual_output() {
-        let mut mode = ModeConfig::default();
-        apply_mode_form(&form(), None, false, &mut mode).unwrap();
-        assert_eq!(mode.virtual_output, Some(true));
-    }
-
-    #[test]
-    fn the_default_virtual_output_is_not_repeated() {
-        let mut mode = ModeConfig::default();
-        apply_mode_form(&ModeForm::default(), None, false, &mut mode).unwrap();
-        assert_eq!(mode.virtual_output, None);
-        // A mode that turns off a default virtual output is explicit.
-        apply_mode_form(&ModeForm::default(), None, true, &mut mode).unwrap();
-        assert_eq!(mode.virtual_output, Some(false));
-    }
-
-    #[test]
-    fn virtual_output_needs_a_pixel_size() {
-        let bad = ModeForm {
-            virtual_output: true,
+    fn saving_the_form_preserves_the_virtual_output() {
+        let mode = ModeConfig {
+            size: Some("384x16384".into()),
+            virtual_output: Some(true),
             ..Default::default()
         };
-        let mut mode = ModeConfig::default();
-        let err = apply_mode_form(&bad, Some("fullscreen"), false, &mut mode).unwrap_err();
-        assert!(err.contains("fullscreen"), "{err}");
-        let err = apply_mode_form(&bad, None, false, &mut mode).unwrap_err();
-        assert!(err.contains("size"), "{err}");
-        // A pixel size from the default is enough.
-        apply_mode_form(&bad, Some("350x750"), false, &mut mode).unwrap();
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("boat", mode)], &[("boat", ",H")])),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        begin_edit(&mut tab, "boat", &mut data, &mut shared);
+        let _ = tab.update(Message::ModeSize("400x800".into()), &mut data, &mut shared);
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let mode = &data.config.as_ref().expect("profile").mode_switch.modes["boat"];
+        assert_eq!(mode.size.as_deref(), Some("400x800"));
         assert_eq!(mode.virtual_output, Some(true));
+        assert_eq!(mode_extras(mode), "virtual output");
     }
 
     #[test]
@@ -1214,38 +1130,6 @@ mod tests {
         let mode = &data.config.as_ref().expect("profile").mode_switch.modes["wide"];
         assert_eq!(mode.projector, Some(ProjectorSelection::Off(false)));
         assert_eq!(mode.projector_layout, Some(ProjectorLayout::AboveBelow));
-    }
-
-    #[test]
-    fn saving_a_fullscreen_virtual_mode_is_refused() {
-        let mut data = Data {
-            config: Some(profile_with_modes(&[], &[])),
-            ..Default::default()
-        };
-        let mut shared = Shared::default();
-        let mut tab = Tab::default();
-        let _ = tab.update(Message::ModeName("boat".into()), &mut data, &mut shared);
-        let _ = tab.update(
-            Message::ModeSize("fullscreen".into()),
-            &mut data,
-            &mut shared,
-        );
-        let _ = tab.update(Message::ModeVirtualOutput(true), &mut data, &mut shared);
-        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
-        assert!(
-            shared.error_text().contains("virtual output"),
-            "{}",
-            shared.error_text()
-        );
-        assert!(
-            !data
-                .config
-                .as_ref()
-                .unwrap()
-                .mode_switch
-                .modes
-                .contains_key("boat")
-        );
     }
 
     fn custom_form(key: &str, commands: &str) -> CustomBindForm {
