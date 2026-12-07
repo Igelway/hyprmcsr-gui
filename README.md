@@ -229,9 +229,9 @@ report it with the instance layout and the state file (`hermes/state.json` or
 
 ## Known limitations
 
-- Hyprland's legacy and Lua IPC dialects are golden-tested but were not run
-  against a live Hyprland session during development; they can drift between
-  Hyprland releases.
+- Hyprland's legacy and Lua IPC dialects are golden-tested and have been
+  exercised on a live Hyprland session, but Hyprland can still change its IPC
+  between releases; re-check after upgrading Hyprland.
 - Lua bind commands are embedded in `[==[ ... ]==]` strings, matching the Bash
   reference. A command containing `]==]` would break the generated script.
 - The built-in `monitors` session layout replaces the old `mcsr-monitors.sh`
