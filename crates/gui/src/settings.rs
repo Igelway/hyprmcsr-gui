@@ -17,6 +17,7 @@ pub mod modes_tab;
 pub mod monitors_tab;
 pub mod profile_tab;
 pub mod programs_tab;
+pub mod projector_tab;
 pub mod system_tab;
 pub mod tools_tab;
 
@@ -25,6 +26,7 @@ pub enum SettingsTab {
     #[default]
     Profile,
     Modes,
+    Projector,
     Input,
     Programs,
     Monitors,
@@ -34,9 +36,10 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 8] = [
+    pub const ALL: [SettingsTab; 9] = [
         SettingsTab::Profile,
         SettingsTab::Modes,
+        SettingsTab::Projector,
         SettingsTab::Input,
         SettingsTab::Programs,
         SettingsTab::Monitors,
@@ -49,6 +52,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Profile => "Profile",
             SettingsTab::Modes => "Modes",
+            SettingsTab::Projector => "Projector",
             SettingsTab::Input => "Input",
             SettingsTab::Programs => "Programs",
             SettingsTab::Monitors => "Monitors",
@@ -237,6 +241,7 @@ pub struct Settings {
     pub data: Data,
     pub profile_tab: profile_tab::Tab,
     pub modes_tab: modes_tab::Tab,
+    pub projector_tab: projector_tab::Tab,
     pub input_tab: input_tab::Tab,
     pub programs_tab: programs_tab::Tab,
     pub monitors_tab: monitors_tab::Tab,
@@ -274,6 +279,7 @@ pub enum Message {
 
     ProfileTab(profile_tab::Message),
     ModesTab(modes_tab::Message),
+    ProjectorTab(projector_tab::Message),
     InputTab(input_tab::Message),
     ProgramsTab(programs_tab::Message),
     MonitorsTab(monitors_tab::Message),
@@ -433,6 +439,7 @@ fn requires_unlocked(message: &Message) -> bool {
     match message {
         Message::ProfileTab(message) => message.requires_unlocked(),
         Message::ModesTab(message) => message.requires_unlocked(),
+        Message::ProjectorTab(message) => message.requires_unlocked(),
         Message::InputTab(message) => message.requires_unlocked(),
         Message::ProgramsTab(message) => message.requires_unlocked(),
         Message::MonitorsTab(message) => message.requires_unlocked(),
@@ -460,7 +467,7 @@ impl Settings {
         self.data.clear_save();
         self.modes_tab.binds = None;
         self.modes_tab.mode_form = modes_tab::ModeForm::default();
-        self.modes_tab.projector_open = false;
+        self.projector_tab.reset();
         self.modes_tab.custom_form = modes_tab::CustomBindForm::default();
         self.input_tab.profile_switch();
         self.monitors_tab.reset();
@@ -536,6 +543,7 @@ impl Settings {
                         self.data.config = Some(detail.config);
                         self.data.warnings = detail.warnings;
                         self.data.sync_advanced();
+                        self.projector_tab.sync(&self.data.config);
                         self.system_tab.sync_world_cleanup(&self.data.config);
                         shared.busy = false;
                         Task::none()
@@ -700,6 +708,9 @@ impl Settings {
                 self.profile_tab.update(message, &mut self.data, shared)
             }
             Message::ModesTab(message) => self.modes_tab.update(message, &mut self.data, shared),
+            Message::ProjectorTab(message) => {
+                self.projector_tab.update(message, &mut self.data, shared)
+            }
             Message::InputTab(message) => self.input_tab.update(message, &mut self.data, shared),
             Message::ProgramsTab(message) => {
                 self.programs_tab.update(message, &mut self.data, shared)
@@ -763,6 +774,18 @@ impl Settings {
                     .modes_tab
                     .view(&self.data, shared)
                     .map(Message::ModesTab),
+                SettingsTab::Projector => self
+                    .projector_tab
+                    .view(
+                        &self.data,
+                        shared,
+                        self.monitors_tab
+                            .data
+                            .as_ref()
+                            .map(|data| data.monitors.as_slice())
+                            .unwrap_or(&[]),
+                    )
+                    .map(Message::ProjectorTab),
                 SettingsTab::Input => self
                     .input_tab
                     .view(&self.data, shared)
@@ -785,15 +808,7 @@ impl Settings {
                     .map(Message::AdvancedTab),
                 SettingsTab::System => self
                     .system_tab
-                    .view(
-                        &self.data,
-                        shared,
-                        self.monitors_tab
-                            .data
-                            .as_ref()
-                            .map(|data| data.monitors.as_slice())
-                            .unwrap_or(&[]),
-                    )
+                    .view(&self.data, shared)
                     .map(Message::SystemTab),
             }
         };

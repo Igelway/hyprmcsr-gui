@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use iced::widget::{
-    button, checkbox, column, container, pick_list, row, rule, space, text, text_editor, text_input,
-};
+use iced::widget::{button, checkbox, column, row, space, text, text_editor, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use crate::app::{self, Shared};
@@ -14,9 +12,6 @@ use hyprmcsr_core::config::{
     BindCommands, ModeConfig, ProjectorLayout, ProjectorSelection, Sensitivity,
 };
 use hyprmcsr_core::protocol::Request;
-
-/// Form value for "this mode shows no projector widgets".
-const NO_PROJECTOR: &str = "none";
 
 fn sensitivity_text(sensitivity: Option<&Sensitivity>) -> String {
     sensitivity
@@ -33,8 +28,9 @@ fn parse_sensitivity(value: &str) -> Sensitivity {
         .unwrap_or_else(|| Sensitivity::Text(value.to_string()))
 }
 
-/// Applies the form's virtual-output and projector fields to `mode`. `Err`
-/// carries a message for the settings banner.
+/// Applies the form's virtual-output field to `mode`. `Err` carries a message
+/// for the settings banner. The projector selection is owned by the Projector
+/// tab, so saving the form leaves it untouched.
 fn apply_mode_form(
     form: &ModeForm,
     default_size: Option<&str>,
@@ -61,88 +57,7 @@ fn apply_mode_form(
     } else {
         Some(form.virtual_output)
     };
-    let projector = form.projector.trim();
-    mode.projector = if projector.is_empty() {
-        None
-    } else if projector_is_off(projector) {
-        Some(ProjectorSelection::Off(false))
-    } else {
-        Some(ProjectorSelection::Widgets(projector_names(projector)))
-    };
-    // `auto` is the default: no key.
-    mode.projector_layout =
-        Some(form.projector_layout).filter(|layout| *layout != ProjectorLayout::Auto);
     Ok(())
-}
-
-/// True when the form uses the mode default (no per-mode override).
-fn projector_uses_default(value: &str) -> bool {
-    value.trim().is_empty()
-}
-
-/// True when the form disables the projector for this mode.
-fn projector_is_off(value: &str) -> bool {
-    let value = value.trim();
-    value.eq_ignore_ascii_case(NO_PROJECTOR) || value.eq_ignore_ascii_case("false")
-}
-
-/// The widget names in the form value (the comma-separated text shape).
-fn projector_names(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// All widgets a mode can select: the built-ins plus the profile's custom
-/// widgets, in the order the selection is saved in.
-fn available_projector_widgets(data: &Data) -> Vec<String> {
-    let mut names: Vec<String> = hyprmcsr_core::projector::BUILTIN_WIDGETS
-        .iter()
-        .map(|name| (*name).to_string())
-        .collect();
-    if let Some(projector) = data
-        .config
-        .as_ref()
-        .and_then(|profile| profile.projector.as_ref())
-    {
-        for custom in &projector.custom {
-            let name = custom.name.trim();
-            if !name.is_empty() && !names.iter().any(|known| known == name) {
-                names.push(name.to_string());
-            }
-        }
-    }
-    names
-}
-
-/// The widgets the current form selection shows. The mode default resolves to
-/// the profile's global widget list, so the checkboxes mirror what the mode
-/// actually displays before any override.
-fn projector_checked_names(value: &str, data: &Data) -> Vec<String> {
-    if projector_uses_default(value) {
-        data.config
-            .as_ref()
-            .map(|profile| profile.projector_settings().widgets.clone())
-            .unwrap_or_default()
-    } else if projector_is_off(value) {
-        Vec::new()
-    } else {
-        projector_names(value)
-    }
-}
-
-/// The closed dropdown's label.
-fn projector_summary(value: &str) -> String {
-    if projector_uses_default(value) {
-        "Mode default".to_string()
-    } else if projector_is_off(value) {
-        "No projector".to_string()
-    } else {
-        projector_names(value).join(", ")
-    }
 }
 
 /// The mode row's second line: `virtual output · projector: <widgets>`.
@@ -204,11 +119,6 @@ pub struct ModeForm {
     pub hotkey: String,
     /// Move the game to a headless output exactly the mode size.
     pub virtual_output: bool,
-    /// Projector widget names, comma separated; empty = mode default, `none`
-    /// = no projector in this mode.
-    pub projector: String,
-    /// Where the projector widgets go relative to the game.
-    pub projector_layout: ProjectorLayout,
 }
 
 #[derive(Debug, Clone)]
@@ -243,8 +153,6 @@ pub struct Tab {
     pub binds: Option<Binds>,
     pub toggle_key: String,
     pub mode_form: ModeForm,
-    /// The mode form's projector dropdown is expanded.
-    pub projector_open: bool,
     pub custom_form: CustomBindForm,
 }
 
@@ -255,11 +163,6 @@ pub enum Message {
     ModeSensitivity(String),
     ModeHotkey(String),
     ModeVirtualOutput(bool),
-    ModeProjectorToggle,
-    ModeProjectorDefault,
-    ModeProjectorNone,
-    ModeProjectorWidget { name: String, selected: bool },
-    ModeProjectorLayout(ProjectorLayout),
     ModeEdit(String),
     ModeReset,
     ModeSave,
@@ -286,10 +189,6 @@ impl Message {
                 | Message::ModeSensitivity(_)
                 | Message::ModeHotkey(_)
                 | Message::ModeVirtualOutput(_)
-                | Message::ModeProjectorToggle
-                | Message::ModeProjectorDefault
-                | Message::ModeProjectorNone
-                | Message::ModeProjectorWidget { .. }
                 | Message::ModeEdit(_)
                 | Message::ModeReset
                 | Message::ModeSave
@@ -377,52 +276,7 @@ impl Tab {
                 self.mode_form.virtual_output = on;
                 Task::none()
             }
-            Message::ModeProjectorToggle => {
-                self.projector_open = !self.projector_open;
-                Task::none()
-            }
-            Message::ModeProjectorDefault => {
-                self.mode_form.projector.clear();
-                Task::none()
-            }
-            Message::ModeProjectorNone => {
-                self.mode_form.projector = NO_PROJECTOR.to_string();
-                Task::none()
-            }
-            Message::ModeProjectorWidget { name, selected } => {
-                // Start from what the dropdown currently shows: the profile's
-                // global list for the mode default, nothing for "no projector".
-                let mut names = projector_checked_names(&self.mode_form.projector, data);
-                if selected {
-                    if !names.contains(&name) {
-                        names.push(name.clone());
-                    }
-                } else {
-                    names.retain(|known| known != &name);
-                }
-                let order = available_projector_widgets(data);
-                names.sort_by_key(|known| {
-                    order
-                        .iter()
-                        .position(|candidate| candidate == known)
-                        .unwrap_or(usize::MAX)
-                });
-                self.mode_form.projector = if names.is_empty() {
-                    // Unchecking the last widget means "no projector"; an empty
-                    // value would fall back to the mode default and show
-                    // widgets again.
-                    NO_PROJECTOR.to_string()
-                } else {
-                    names.join(", ")
-                };
-                Task::none()
-            }
-            Message::ModeProjectorLayout(layout) => {
-                self.mode_form.projector_layout = layout;
-                Task::none()
-            }
             Message::ModeEdit(name) => {
-                self.projector_open = false;
                 let mode = data
                     .config
                     .as_ref()
@@ -447,19 +301,10 @@ impl Tab {
                         .cloned()
                         .unwrap_or_default(),
                     virtual_output,
-                    projector: match mode.and_then(|mode| mode.projector.as_ref()) {
-                        None => String::new(),
-                        Some(ProjectorSelection::Off(_)) => NO_PROJECTOR.to_string(),
-                        Some(ProjectorSelection::Widgets(names)) => names.join(", "),
-                    },
-                    projector_layout: mode
-                        .and_then(|mode| mode.projector_layout)
-                        .unwrap_or_default(),
                 };
                 Task::none()
             }
             Message::ModeReset => {
-                self.projector_open = false;
                 self.mode_form = ModeForm::default();
                 Task::none()
             }
@@ -820,82 +665,6 @@ impl Tab {
             .size(11),
         );
 
-        let projector_summary = projector_summary(&self.mode_form.projector);
-        let projector_toggle = button(
-            row![
-                text(projector_summary).size(14),
-                space::horizontal(),
-                text(if self.projector_open { "▴" } else { "▾" }).size(14),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::ModeProjectorToggle)
-        .style(style::secondary_button)
-        .width(Length::Fill);
-
-        let checked = projector_checked_names(&self.mode_form.projector, data);
-        let mut projector_list = column![
-            checkbox(projector_uses_default(&self.mode_form.projector))
-                .label("Mode default")
-                .on_toggle(|_| Message::ModeProjectorDefault),
-            checkbox(projector_is_off(&self.mode_form.projector))
-                .label("No projector")
-                .on_toggle(|_| Message::ModeProjectorNone),
-            rule::horizontal(1),
-        ]
-        .spacing(6)
-        .width(Length::Fill);
-        for name in available_projector_widgets(data) {
-            let selected = checked.iter().any(|known| known == &name);
-            projector_list = projector_list.push(checkbox(selected).label(name.clone()).on_toggle(
-                move |selected| Message::ModeProjectorWidget {
-                    name: name.clone(),
-                    selected,
-                },
-            ));
-        }
-
-        let mut projector_fields =
-            column![t_muted("Projector widgets"), projector_toggle,].spacing(4);
-        if self.projector_open {
-            projector_fields = projector_fields.push(
-                container(projector_list)
-                    .padding(8)
-                    .width(Length::Fill)
-                    .style(style::inset),
-            );
-        }
-        projector_fields = projector_fields.push(
-            t_muted(
-                "Mode default shows all enabled projector widgets on a virtual output, \
-                 nothing otherwise. A selection replaces that list for this mode; \
-                 \"No projector\" hides it.",
-            )
-            .size(11),
-        );
-        projector_fields = projector_fields.push(t_muted("Projector layout"));
-        projector_fields = projector_fields.push(
-            pick_list(
-                ProjectorLayout::ALL,
-                Some(self.mode_form.projector_layout),
-                Message::ModeProjectorLayout,
-            )
-            .width(Length::Fill)
-            .style(style::dropdown)
-            .menu_style(style::dropdown_menu),
-        );
-        projector_fields = projector_fields.push(
-            t_muted(
-                "Where the widgets go. Auto: left and right when the middle is narrower than \
-                 the monitor, above and below otherwise. Left and right / Above and below: \
-                 force that side. The middle is the game window when it is on the projector \
-                 monitor, otherwise the game band (virtual output); without one the whole \
-                 monitor is free.",
-            )
-            .size(11),
-        );
-        let projector_fields: Element<'_, Message> = projector_fields.into();
-
         let form = card(
             column![
                 text(form_title).size(17),
@@ -930,7 +699,6 @@ impl Tab {
                 )
                 .size(11),
                 extras,
-                projector_fields,
                 row![
                     tip(
                         button(text(if self.mode_form.original.is_some() {
@@ -1347,23 +1115,15 @@ mod tests {
             name: "boat".into(),
             size: "384x16384".into(),
             virtual_output: true,
-            projector: "game, eyeZoom".into(),
             ..Default::default()
         }
     }
 
     #[test]
-    fn the_form_applies_virtual_output_and_projector() {
+    fn the_form_applies_the_virtual_output() {
         let mut mode = ModeConfig::default();
         apply_mode_form(&form(), None, false, &mut mode).unwrap();
         assert_eq!(mode.virtual_output, Some(true));
-        assert_eq!(
-            mode.projector,
-            Some(ProjectorSelection::Widgets(vec![
-                "game".into(),
-                "eyeZoom".into()
-            ]))
-        );
     }
 
     #[test]
@@ -1393,79 +1153,30 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_projector_field_removes_the_mode_override() {
-        let mut mode = ModeConfig {
-            projector: Some(ProjectorSelection::Widgets(vec!["game".into()])),
-            ..Default::default()
-        };
-        apply_mode_form(&ModeForm::default(), None, false, &mut mode).unwrap();
-        assert_eq!(mode.projector, None);
-    }
-
-    #[test]
-    fn the_projector_layout_is_saved_unless_it_is_auto() {
-        let mut mode = ModeConfig::default();
-        let left_right = ModeForm {
-            projector_layout: ProjectorLayout::LeftRight,
-            ..Default::default()
-        };
-        apply_mode_form(&left_right, None, false, &mut mode).unwrap();
-        assert_eq!(mode.projector_layout, Some(ProjectorLayout::LeftRight));
-        assert_eq!(mode_extras(&mode), "layout: left and right");
-        apply_mode_form(&ModeForm::default(), None, false, &mut mode).unwrap();
-        assert_eq!(mode.projector_layout, None);
-    }
-
-    #[test]
-    fn the_projector_field_parses_none_and_widget_lists() {
-        let mut mode = ModeConfig::default();
-        let none = ModeForm {
-            projector: " none ".into(),
-            ..Default::default()
-        };
-        apply_mode_form(&none, None, false, &mut mode).unwrap();
-        assert_eq!(mode.projector, Some(ProjectorSelection::Off(false)));
-        let list = ModeForm {
-            projector: " game , eyeZoom ".into(),
-            ..Default::default()
-        };
-        apply_mode_form(&list, None, false, &mut mode).unwrap();
-        assert_eq!(
-            mode.projector,
-            Some(ProjectorSelection::Widgets(vec![
-                "game".into(),
-                "eyeZoom".into()
-            ]))
-        );
-    }
-
-    #[test]
-    fn a_mode_round_trips_the_projector_fields() {
+    fn saving_the_form_preserves_the_projector_selection() {
         let mode = ModeConfig {
-            size: Some("384x16384".into()),
-            virtual_output: Some(true),
+            size: Some("350x750".into()),
             projector: Some(ProjectorSelection::Widgets(vec![
                 "game".into(),
                 "eyeZoom".into(),
             ])),
+            projector_layout: Some(ProjectorLayout::LeftRight),
             ..Default::default()
         };
         let mut data = Data {
-            config: Some(profile_with_modes(&[("boat", mode)], &[])),
+            config: Some(profile_with_modes(&[("tall", mode)], &[("tall", ",H")])),
             ..Default::default()
         };
         let mut shared = Shared::default();
         let mut tab = Tab::default();
 
-        begin_edit(&mut tab, "boat", &mut data, &mut shared);
-        assert!(tab.mode_form.virtual_output);
-        assert_eq!(tab.mode_form.projector, "game, eyeZoom");
-
+        begin_edit(&mut tab, "tall", &mut data, &mut shared);
+        let _ = tab.update(Message::ModeSize("400x800".into()), &mut data, &mut shared);
         let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
         assert!(shared.error_text().is_empty(), "{}", shared.error_text());
-        let profile = data.config.as_ref().expect("profile");
-        let mode = profile.mode_switch.modes.get("boat").expect("mode");
-        assert_eq!(mode.virtual_output, Some(true));
+        let mode = &data.config.as_ref().expect("profile").mode_switch.modes["tall"];
+        assert_eq!(mode.size.as_deref(), Some("400x800"));
         assert_eq!(
             mode.projector,
             Some(ProjectorSelection::Widgets(vec![
@@ -1473,10 +1184,36 @@ mod tests {
                 "eyeZoom".into()
             ]))
         );
+        assert_eq!(mode.projector_layout, Some(ProjectorLayout::LeftRight));
         assert_eq!(
             mode_extras(mode),
-            "virtual output · projector: game, eyeZoom"
+            "projector: game, eyeZoom · layout: left and right"
         );
+    }
+
+    #[test]
+    fn renaming_a_mode_preserves_its_projector_selection() {
+        let mode = ModeConfig {
+            size: Some("350x750".into()),
+            projector: Some(ProjectorSelection::Off(false)),
+            projector_layout: Some(ProjectorLayout::AboveBelow),
+            ..Default::default()
+        };
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("tall", mode)], &[("tall", ",H")])),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        begin_edit(&mut tab, "tall", &mut data, &mut shared);
+        let _ = tab.update(Message::ModeName("wide".into()), &mut data, &mut shared);
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let mode = &data.config.as_ref().expect("profile").mode_switch.modes["wide"];
+        assert_eq!(mode.projector, Some(ProjectorSelection::Off(false)));
+        assert_eq!(mode.projector_layout, Some(ProjectorLayout::AboveBelow));
     }
 
     #[test]
@@ -1509,122 +1246,6 @@ mod tests {
                 .modes
                 .contains_key("boat")
         );
-    }
-
-    #[test]
-    fn selecting_none_disables_the_projector_for_the_mode() {
-        let mut data = Data {
-            config: Some(profile_with_modes(
-                &[(
-                    "boat",
-                    ModeConfig {
-                        size: Some("384x16384".into()),
-                        projector: Some(ProjectorSelection::Widgets(vec!["game".into()])),
-                        ..Default::default()
-                    },
-                )],
-                &[],
-            )),
-            ..Default::default()
-        };
-        let mut shared = Shared::default();
-        let mut tab = Tab::default();
-        begin_edit(&mut tab, "boat", &mut data, &mut shared);
-        let _ = tab.update(Message::ModeProjectorNone, &mut data, &mut shared);
-        assert_eq!(tab.mode_form.projector, NO_PROJECTOR);
-        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
-        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
-        assert_eq!(
-            data.config.as_ref().unwrap().mode_switch.modes["boat"].projector,
-            Some(ProjectorSelection::Off(false))
-        );
-    }
-
-    #[test]
-    fn projector_checkboxes_start_from_the_mode_default_list() {
-        let mut data = Data {
-            config: Some(profile_with_modes(&[("boat", ModeConfig::default())], &[])),
-            ..Default::default()
-        };
-        let mut shared = Shared::default();
-        let mut tab = Tab::default();
-        begin_edit(&mut tab, "boat", &mut data, &mut shared);
-        assert!(projector_uses_default(&tab.mode_form.projector));
-        assert_eq!(
-            projector_checked_names(&tab.mode_form.projector, &data),
-            hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS
-                .map(String::from)
-                .to_vec()
-        );
-
-        let _ = tab.update(
-            Message::ModeProjectorWidget {
-                name: "eyeZoom".into(),
-                selected: false,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert_eq!(tab.mode_form.projector, "game, pie, piePercent, eCounter");
-    }
-
-    #[test]
-    fn unchecking_every_widget_means_no_projector() {
-        let mut data = Data {
-            config: Some(profile_with_modes(&[("boat", ModeConfig::default())], &[])),
-            ..Default::default()
-        };
-        let mut shared = Shared::default();
-        let mut tab = Tab::default();
-        begin_edit(&mut tab, "boat", &mut data, &mut shared);
-
-        for name in hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS {
-            let _ = tab.update(
-                Message::ModeProjectorWidget {
-                    name: name.to_string(),
-                    selected: false,
-                },
-                &mut data,
-                &mut shared,
-            );
-        }
-        assert_eq!(tab.mode_form.projector, NO_PROJECTOR);
-        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
-        assert_eq!(
-            data.config.as_ref().unwrap().mode_switch.modes["boat"].projector,
-            Some(ProjectorSelection::Off(false))
-        );
-    }
-
-    #[test]
-    fn the_projector_dropdown_switches_default_none_and_widgets() {
-        let mut data = Data {
-            config: Some(profile_with_modes(&[("boat", ModeConfig::default())], &[])),
-            ..Default::default()
-        };
-        let mut shared = Shared::default();
-        let mut tab = Tab::default();
-        begin_edit(&mut tab, "boat", &mut data, &mut shared);
-
-        let _ = tab.update(Message::ModeProjectorToggle, &mut data, &mut shared);
-        assert!(tab.projector_open);
-
-        let _ = tab.update(Message::ModeProjectorNone, &mut data, &mut shared);
-        assert_eq!(tab.mode_form.projector, NO_PROJECTOR);
-        assert!(projector_is_off(&tab.mode_form.projector));
-
-        let _ = tab.update(
-            Message::ModeProjectorWidget {
-                name: "coords".into(),
-                selected: true,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert_eq!(tab.mode_form.projector, "coords");
-
-        let _ = tab.update(Message::ModeProjectorDefault, &mut data, &mut shared);
-        assert!(projector_uses_default(&tab.mode_form.projector));
     }
 
     fn custom_form(key: &str, commands: &str) -> CustomBindForm {
