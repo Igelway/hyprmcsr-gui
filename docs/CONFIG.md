@@ -165,8 +165,7 @@ current contract.
       "onEnter": [ Command, ... ],
       "onExit":  [ Command, ... ],
       "projector": false,              // optional: false or a widget list, see "Projector"
-      "virtualOutput": true,           // optional, see "Virtual output"
-      "virtualRefresh": 144            // optional, see "Virtual output"
+      "virtualOutput": true            // optional, see "Virtual output"
     },
     "modes": {
       "normal": {},
@@ -317,9 +316,8 @@ pixel size; `virtualOutput` with `size: "fullscreen"` is an error.
 - The game window is moved to the output when the mode is entered and back to
   the last physical monitor when it is left. The output is removed when the
   session ends and stale ones are cleaned up when the daemon starts.
-- `virtualRefresh` sets the refresh rate (a number above 1); the default is the
-  refresh rate of the monitor the game was on. Both fields also work on
-  `modeSwitch.default`.
+- The output uses the refresh rate of the monitor the game was on (60 when it
+  cannot be read). `virtualOutput` also works on `modeSwitch.default`.
 - A top bar on the new output (waybar) is drawn above the game window's top
   edge, where the E counter sits. Configure bars with `layer: bottom` or exclude
   the headless output.
@@ -681,9 +679,8 @@ renames/edits and deletes `jar` entries through the daemon
 
 The Rust project adds profile keys the reference does not have: the optional
 `monitors` object, the optional `worldCleanup` object and the per-mode
-`modeSwitch.*.projector`, `modeSwitch.*.virtualOutput` and
-`modeSwitch.*.virtualRefresh` fields and the top-level `projector` block, all
-described above. These keys are documented with defaults and absent from profiles
-unless the GUI or a JSON edit writes them.
+`modeSwitch.*.projector` and `modeSwitch.*.virtualOutput` fields plus the
+top-level `projector` block, all described above. These keys are documented with
+defaults and absent from profiles unless the GUI or a JSON edit writes them.
 Daemon metadata lives in separate runtime files listed above and is not written
 into profile JSON.

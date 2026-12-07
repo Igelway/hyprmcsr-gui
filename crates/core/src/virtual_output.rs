@@ -175,12 +175,8 @@ pub fn next_position(monitors: &[Monitor]) -> f64 {
         + GAP
 }
 
-/// Refresh rate for the virtual output: the mode's `virtualRefresh`, else the
-/// monitor the game was on, else 60.
-pub fn refresh_for(hypr: &Hyprland, origin: Option<&str>, explicit: Option<f64>) -> f64 {
-    if let Some(rate) = explicit.filter(|rate| *rate > 1.0) {
-        return rate;
-    }
+/// Refresh rate for the virtual output: the monitor the game was on, else 60.
+pub fn refresh_for(hypr: &Hyprland, origin: Option<&str>) -> f64 {
     let monitors = hypr.monitors().unwrap_or_default();
     for name in [origin].into_iter().flatten() {
         if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == name) {
@@ -251,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_prefers_explicit_then_the_game_monitor() {
+    fn rate_follows_the_game_monitor() {
         struct Fake;
         impl crate::hyprland::HyprctlRunner for Fake {
             fn run(&self, args: &[String]) -> Result<String> {
@@ -264,10 +260,9 @@ mod tests {
             }
         }
         let hypr = Hyprland::with_runner(crate::hyprland::IpcMode::Lua, Box::new(Fake));
-        assert_eq!(refresh_for(&hypr, Some("DP-2"), Some(120.0)), 120.0);
-        assert_eq!(refresh_for(&hypr, Some("DP-2"), None), 60.0);
-        assert_eq!(refresh_for(&hypr, Some("DP-9"), None), 144.0);
-        assert_eq!(refresh_for(&hypr, Some("missing"), None), 60.0);
-        assert_eq!(refresh_for(&hypr, None, None), 60.0);
+        assert_eq!(refresh_for(&hypr, Some("DP-2")), 60.0);
+        assert_eq!(refresh_for(&hypr, Some("DP-9")), 144.0);
+        assert_eq!(refresh_for(&hypr, Some("missing")), 60.0);
+        assert_eq!(refresh_for(&hypr, None), 60.0);
     }
 }

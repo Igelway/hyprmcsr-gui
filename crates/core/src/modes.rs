@@ -159,8 +159,7 @@ fn switch_impl(
             .as_deref()
             .and_then(|id| hypr.monitor_by_id_or_name(id).ok().flatten())
             .map(|monitor| monitor.name);
-        let explicit = resolved_mode(profile, &next).virtual_refresh;
-        let refresh = virtual_output::refresh_for(hypr, origin_name.as_deref(), explicit);
+        let refresh = virtual_output::refresh_for(hypr, origin_name.as_deref());
         let output = virtual_output::ensure(hypr, store, w, h, refresh)?;
         // Remember the physical monitor on the switch *into* the virtual mode:
         // once the window is there, its monitor is the headless output.
@@ -389,7 +388,6 @@ fn is_whole(value: f64) -> bool {
 pub struct ResolvedMode {
     pub size: Option<String>,
     pub sensitivity: Option<crate::config::Sensitivity>,
-    pub virtual_refresh: Option<f64>,
 }
 
 /// Per-field fallback to `modeSwitch.default`, matching jq's `//`.
@@ -402,14 +400,7 @@ pub fn resolved_mode(profile: &Profile, mode: &str) -> ResolvedMode {
         Some(value) => Some(value),
         None => profile.mode_switch.default.sensitivity.clone(),
     };
-    let virtual_refresh = specific
-        .and_then(|config| config.virtual_refresh)
-        .or(profile.mode_switch.default.virtual_refresh);
-    ResolvedMode {
-        size,
-        sensitivity,
-        virtual_refresh,
-    }
+    ResolvedMode { size, sensitivity }
 }
 
 /// Whole-array fallback exactly like jq's `a[]? // default[]?`.

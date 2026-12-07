@@ -64,8 +64,8 @@ through the daemon; it preserves unknown top-level fields.
 - **`modeSwitch.default`**: the default mode (window size, optional sensitivity
   and optional `onEnter`/`onExit` hooks).
 - **`modeSwitch.modes`**: per-mode overrides for size, sensitivity and hooks,
-  plus an optional `virtualOutput`, `virtualRefresh` and `projector` widget
-  selection (see [../CONFIG.md](../CONFIG.md)).
+  plus an optional `virtualOutput` and `projector` widget selection (see
+  [../CONFIG.md](../CONFIG.md)).
 - **`projector`**: optional projector settings (monitor, frame cap, default
   widgets, overrides, custom widgets). Usually absent: places and sizes are
   computed, see [../CONFIG.md](../CONFIG.md).

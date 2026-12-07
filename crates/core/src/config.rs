@@ -623,10 +623,6 @@ pub struct ModeConfig {
     /// window (including what a monitor cannot show) is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_output: Option<bool>,
-    /// Refresh rate of the headless output, e.g. `144`. Default: the refresh
-    /// rate of the monitor the game was on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub virtual_refresh: Option<f64>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1490,13 +1486,6 @@ fn validate_projector_mode(profile: &Profile, path: &str, config: &ModeConfig) -
         .size
         .clone()
         .or_else(|| profile.mode_switch.default.size.clone());
-    if let Some(rate) = config.virtual_refresh {
-        if !(rate.is_finite() && rate > 1.0) {
-            return Err(Error::Config(format!(
-                "{path}.virtualRefresh must be a number > 1"
-            )));
-        }
-    }
     if config.virtual_output == Some(true) {
         match size.as_deref().map(str::trim) {
             Some("fullscreen") => {
@@ -2516,33 +2505,22 @@ mod tests {
     }
 
     #[test]
-    fn virtual_refresh_round_trips_on_the_mode() {
+    fn a_legacy_virtual_refresh_is_preserved_but_has_no_effect() {
         let mut profile = projector_profile();
         profile
             .mode_switch
             .modes
             .get_mut("boat-eye")
             .unwrap()
-            .virtual_refresh = Some(144.0);
+            .extra
+            .insert("virtualRefresh".into(), serde_json::json!(144.0));
         let text = serde_json::to_string(&profile).unwrap();
         assert!(text.contains(r#""virtualRefresh":144"#), "{text}");
         let back: Profile = serde_json::from_str(&text).unwrap();
         assert_eq!(
-            back.mode_switch.modes["boat-eye"].virtual_refresh,
-            Some(144.0)
+            back.mode_switch.modes["boat-eye"].extra["virtualRefresh"],
+            serde_json::json!(144.0)
         );
         validate_profile(&back).unwrap();
-
-        profile
-            .mode_switch
-            .modes
-            .get_mut("boat-eye")
-            .unwrap()
-            .virtual_refresh = Some(0.5);
-        let err = validate_profile(&profile).unwrap_err().to_string();
-        assert!(
-            err.contains("modeSwitch.modes.boat-eye.virtualRefresh"),
-            "{err}"
-        );
     }
 }

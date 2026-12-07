@@ -263,6 +263,18 @@ enum Builtin {
     Coords,
 }
 
+/// The built-in widget names in their default order. The GUI offers this list
+/// for the per-mode projector selection; keep it in sync with [`Builtin`].
+pub const BUILTIN_WIDGETS: [&str; 7] = [
+    "game",
+    "eyeZoom",
+    "pie",
+    "piePercent",
+    "eCounter",
+    "cCounter",
+    "coords",
+];
+
 impl Builtin {
     fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -987,6 +999,19 @@ mod tests {
 
     fn boat_eye_geometry(projector: (u32, u32)) -> Geometry {
         geometry((384, 16384), (384, 16384), (0, 0), projector)
+    }
+
+    #[test]
+    fn builtin_widget_names_all_parse() {
+        for name in BUILTIN_WIDGETS {
+            assert!(Builtin::from_name(name).is_some(), "unknown builtin {name}");
+        }
+        for name in DEFAULT_PROJECTOR_WIDGETS {
+            assert!(
+                BUILTIN_WIDGETS.contains(&name),
+                "default widget {name} is not built in"
+            );
+        }
     }
 
     #[test]

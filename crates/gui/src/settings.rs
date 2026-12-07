@@ -460,6 +460,7 @@ impl Settings {
         self.data.clear_save();
         self.modes_tab.binds = None;
         self.modes_tab.mode_form = modes_tab::ModeForm::default();
+        self.modes_tab.projector_open = false;
         self.modes_tab.custom_form = modes_tab::CustomBindForm::default();
         self.input_tab.profile_switch();
         self.monitors_tab.reset();
@@ -784,7 +785,15 @@ impl Settings {
                     .map(Message::AdvancedTab),
                 SettingsTab::System => self
                     .system_tab
-                    .view(&self.data, shared)
+                    .view(
+                        &self.data,
+                        shared,
+                        self.monitors_tab
+                            .data
+                            .as_ref()
+                            .map(|data| data.monitors.as_slice())
+                            .unwrap_or(&[]),
+                    )
                     .map(Message::SystemTab),
             }
         };
