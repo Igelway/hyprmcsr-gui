@@ -142,6 +142,11 @@ impl Profile {
     /// Projector tab writes the per-mode form and clears the legacy fields, so
     /// the fallback disappears after the next save.
     pub fn projector_setup(&self, mode: &str) -> Option<ModeProjector> {
+        // The global switch wins: an explicit off shows nothing and leaves the
+        // per-mode state untouched.
+        if !self.projector_settings().enabled() {
+            return None;
+        }
         let config = self.mode_switch.modes.get(mode);
         let size = config
             .and_then(|config| config.size.as_deref())
@@ -185,6 +190,9 @@ impl Profile {
     /// Whether any mode can show at least one widget. Without a mode that can
     /// display something, no projector window is started.
     pub fn wants_projector(&self) -> bool {
+        if !self.projector_settings().enabled() {
+            return false;
+        }
         let mut modes: Vec<String> = self.mode_switch.modes.keys().cloned().collect();
         if !modes.iter().any(|mode| mode == "normal") {
             modes.push("normal".to_string());
@@ -683,6 +691,11 @@ pub struct ModeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectorConfig {
+    /// Explicit on/off switch. `None` (absent) means on, so profiles written
+    /// before the flag keep working. Only an explicit `false` is persisted;
+    /// turning the projector back on removes the key again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// Output to show the projector on: name, index, or `game` (the
     /// Monitors tab's game monitor, otherwise the game's physical monitor).
     /// Default `game`. Never a headless output.
@@ -707,6 +720,12 @@ pub struct ProjectorConfig {
 }
 
 impl ProjectorConfig {
+    /// Whether the projector is enabled. An absent flag means on, so this is
+    /// backwards compatible with profiles written before the switch existed.
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
     /// The effective monitor selector; `game` when unset.
     pub fn monitor(&self) -> &str {
         self.monitor.as_deref().map(str::trim).unwrap_or("game")
@@ -805,6 +824,7 @@ impl ModeProjector {
             })
             .collect();
         ProjectorConfig {
+            enabled: None,
             monitor: None,
             fps: None,
             widgets: Some(self.widget_names()),
@@ -2474,6 +2494,54 @@ mod tests {
     }
 
     #[test]
+    fn the_enabled_flag_is_absent_when_on_and_false_when_off() {
+        let on: ProjectorConfig = serde_json::from_str("{}").unwrap();
+        assert!(on.enabled());
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(!text.contains("enabled"), "{text}");
+
+        let off: ProjectorConfig = serde_json::from_str(r#"{"enabled": false}"#).unwrap();
+        assert!(!off.enabled());
+        let text = serde_json::to_string(&off).unwrap();
+        assert!(text.contains("\"enabled\":false"), "{text}");
+        let back: ProjectorConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, off);
+    }
+
+    #[test]
+    fn an_explicit_off_hides_the_projector_and_keeps_the_mode_setup() {
+        let mut profile = Profile::default();
+        profile.mode_switch.modes.insert(
+            "boat-eye".into(),
+            ModeConfig {
+                size: Some("384x16384".into()),
+                virtual_output: Some(true),
+                projector: Some(ProjectorSelection::Setup(mode_setup())),
+                ..ModeConfig::default()
+            },
+        );
+        assert!(profile.wants_projector());
+
+        profile.projector = Some(ProjectorConfig {
+            enabled: Some(false),
+            ..ProjectorConfig::default()
+        });
+        assert!(!profile.wants_projector());
+        assert!(profile.projector_setup("boat-eye").is_none());
+        assert!(profile.projector_widgets("boat-eye").is_empty());
+
+        // The global switch never rewrites the per-mode setup.
+        let value = serde_json::to_value(&profile).unwrap();
+        assert_eq!(
+            value["modeSwitch"]["modes"]["boat-eye"]["projector"]["widgets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn a_fullscreen_mode_shows_nothing() {
         let mut profile = projector_profile();
         profile.mode_switch.modes.insert(
@@ -2915,6 +2983,7 @@ mod tests {
             },
         );
         profile.projector = Some(ProjectorConfig {
+            enabled: None,
             monitor: Some("DP-2".into()),
             fps: Some(144),
             background: Some("/home/player/bg.png".into()),

@@ -635,7 +635,7 @@ impl Tab {
         if !self.mode_drafts.contains_key(&self.mode) {
             self.mode = self.mode_drafts.keys().next().cloned().unwrap_or_default();
         }
-        self.enabled = profile.wants_projector();
+        self.enabled = profile.projector_settings().enabled();
         self.select_first_widget();
     }
 
@@ -832,7 +832,10 @@ impl Tab {
     }
 
     fn toggle_unsaved(&self, data: &Data) -> bool {
-        let persisted = data.config.as_ref().is_some_and(Profile::wants_projector);
+        let persisted = data
+            .config
+            .as_ref()
+            .is_some_and(|profile| profile.projector_settings().enabled());
         self.enabled != persisted
     }
 
@@ -1155,7 +1158,10 @@ impl Tab {
             Some(monitor.to_string())
         };
 
+        let enabled = self.enabled;
         let config = ProjectorConfig {
+            // Only an explicit off is persisted; on removes the key again.
+            enabled: (!enabled).then_some(false),
             monitor,
             fps,
             widgets: None,
@@ -1165,7 +1171,6 @@ impl Tab {
             extra: self.global_extra.clone(),
         };
         let had_block = self.had_block;
-        let enabled = self.enabled;
         let drafts: Vec<(String, ModeDraft)> = self
             .mode_drafts
             .iter()
@@ -1180,16 +1185,9 @@ impl Tab {
                 continue;
             };
             let legacy_selection = matches!(mode.projector, Some(ProjectorSelection::Widgets(_)));
-            if !enabled {
-                mode.projector = Some(off_selection(&draft));
-                if draft.dirty {
-                    mode.projector_layout =
-                        Some(draft.layout).filter(|layout| *layout != ProjectorLayout::Auto);
-                    mode.virtual_output = draft.virtual_output;
-                }
-                continue;
-            }
-            if !draft.dirty && !legacy_selection {
+            // A draft synced while the switch was off has no widgets for a bare
+            // legacy list; leave that selection untouched instead of wiping it.
+            if !draft.dirty && (!legacy_selection || draft.widgets.is_empty()) {
                 continue;
             }
             mode.projector = Some(setup_selection(&draft));
@@ -1258,7 +1256,7 @@ impl Tab {
             "Every mode owns its widgets, positions, background and custom widgets. Monitor and \
              FPS are global."
         } else {
-            "Editor paused and hidden; the saved settings are kept. Save writes the off state."
+            "Editor paused and hidden; every mode setup is kept. Save turns the projector off."
         };
         let mut header = column![
             text("Projector").size(17),
@@ -1671,13 +1669,7 @@ impl Tab {
         if draft.dirty {
             fields = fields.push(t_warn("Unsaved changes for this mode.").size(11));
         }
-        fields = fields.push(
-            t_muted(
-                "Select exactly the widgets this mode shows. An empty list hides the projector \
-                 for the mode.",
-            )
-            .size(11),
-        );
+        fields = fields.push(t_muted("Select exactly the widgets this mode shows.").size(11));
         fields = fields.push(
             checkbox(virtual_output)
                 .label("Run on a virtual output")
@@ -1989,21 +1981,6 @@ fn setup_selection(draft: &ModeDraft) -> ProjectorSelection {
     })
 }
 
-fn off_selection(draft: &ModeDraft) -> ProjectorSelection {
-    // Keep custom definitions and the background in an empty setup so they are
-    // not destroyed by the global off switch; an empty widget list hides the
-    // projector at runtime.
-    if draft.custom.is_empty() && draft.background.trim().is_empty() {
-        ProjectorSelection::Off(false)
-    } else {
-        let mut setup = setup_selection(draft);
-        if let ProjectorSelection::Setup(ref mut setup) = setup {
-            setup.widgets.clear();
-        }
-        setup
-    }
-}
-
 /// Approximate on-projector size (pixels) of a built-in widget at its default
 /// zoom. These match the documented 1080p destinations in `docs/CONFIG.md`.
 /// They only shape the preview; the core still computes the real rects from the
@@ -2262,6 +2239,7 @@ mod tests {
     fn legacy_global_fields_migrate_into_the_modes_on_save() {
         let mut data = data_with(Profile {
             projector: Some(ProjectorConfig {
+                enabled: None,
                 monitor: Some("DP-2".into()),
                 fps: None,
                 background: Some("/home/player/bg.png".into()),
@@ -2312,14 +2290,88 @@ mod tests {
         let shared = save(&mut tab, &mut data);
         assert!(shared.busy, "{}", shared.error_text());
         assert!(!tab.toggle_unsaved(&data));
-        let selection = &data.config.as_ref().unwrap().mode_switch.modes["boat"].projector;
+        let profile = data.config.as_ref().unwrap();
+        // Only the global flag changes; the complete per-mode setup survives.
+        assert_eq!(profile.projector_settings().enabled, Some(false));
+        let selection = &profile.mode_switch.modes["boat"].projector;
+        let setup = match selection {
+            Some(ProjectorSelection::Setup(setup)) => setup,
+            other => panic!("expected the untouched setup, got {other:?}"),
+        };
+        assert_eq!(setup.widget_names(), ["game", "pie"]);
+        assert_eq!(setup.background.as_deref(), Some("/home/player/bg.png"));
+        assert_eq!(setup.custom[0].name, "clock");
+        let value = serde_json::to_value(profile).unwrap();
+        assert_eq!(value["projector"]["enabled"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn turning_back_on_removes_the_enabled_key_and_keeps_the_setup() {
+        let mut profile = profile_with_modes(&[("boat", setup_mode())]);
+        profile.projector = Some(ProjectorConfig {
+            enabled: Some(false),
+            ..ProjectorConfig::default()
+        });
+        let mut data = data_with(profile);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        assert!(!tab.enabled);
+
+        let _ = tab.update(Message::Toggle(true), &mut data, &mut Shared::default());
+        assert!(tab.enabled);
+        let shared = save(&mut tab, &mut data);
+        assert!(shared.busy, "{}", shared.error_text());
+
+        let profile = data.config.as_ref().unwrap();
+        assert_eq!(profile.projector_settings().enabled, None);
+        let value = serde_json::to_value(profile).unwrap();
         assert!(
-            matches!(selection, Some(ProjectorSelection::Off(false)))
-                || matches!(
-                    selection,
-                    Some(ProjectorSelection::Setup(setup)) if setup.widgets.is_empty()
-                ),
-            "{selection:?}"
+            !value["projector"]
+                .as_object()
+                .unwrap()
+                .contains_key("enabled"),
+            "{value}"
+        );
+        assert_eq!(
+            profile.mode_switch.modes["boat"].projector,
+            setup_mode().projector
+        );
+    }
+
+    #[test]
+    fn turning_on_keeps_a_bare_legacy_mode_selection() {
+        let mut profile = Profile::default();
+        profile.mode_switch.modes.insert(
+            "boat".into(),
+            ModeConfig {
+                size: Some("384x16384".into()),
+                projector: Some(ProjectorSelection::Widgets(vec![
+                    "game".into(),
+                    "pie".into(),
+                ])),
+                ..ModeConfig::default()
+            },
+        );
+        profile.projector = Some(ProjectorConfig {
+            enabled: Some(false),
+            ..ProjectorConfig::default()
+        });
+        let mut data = data_with(profile);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+
+        let _ = tab.update(Message::Toggle(true), &mut data, &mut Shared::default());
+        let shared = save(&mut tab, &mut data);
+        assert!(shared.busy, "{}", shared.error_text());
+
+        let profile = data.config.as_ref().unwrap();
+        assert_eq!(profile.projector_settings().enabled, None);
+        assert_eq!(
+            profile.mode_switch.modes["boat"].projector,
+            Some(ProjectorSelection::Widgets(vec![
+                "game".into(),
+                "pie".into()
+            ]))
         );
     }
 

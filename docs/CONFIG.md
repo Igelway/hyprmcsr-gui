@@ -338,15 +338,26 @@ for the game window; entering or leaving a mode only rewrites a control file,
 so the window is never re-mapped, never steals focus and never warps the
 cursor.
 
-The optional top-level `projector` block holds **only** the output and the
-frame cap. Everything that belongs to the picture lives in the mode:
+The optional top-level `projector` block holds **only** the output, the frame
+cap and the global on/off switch. Everything that belongs to the picture lives
+in the mode:
 
 ```jsonc
 "projector": {
+  // "enabled": false,               // optional global switch: absent = on, false = off;
+                                     // true is never written (turning it on drops the key)
   "monitor": "game",                 // name, index or "game" (default); never a headless output
   "fps": 144                         // optional frame cap, default uncapped (damage-driven)
 }
 ```
+
+`enabled` is the global on/off switch. It is optional and a missing key means
+the projector is **on**, so profiles written before the switch keep working.
+Only an explicit `false` is persisted; turning the projector back on removes the
+key again. While it is `false`, no projector window starts and every mode's
+setup looks absent to the runtime, but nothing is rewritten: widgets, positions,
+`background` and `custom` widgets of every mode stay in the profile exactly as
+they were.
 
 A mode owns its complete projector state with
 `modeSwitch.modes.<mode>.projector`:
@@ -392,8 +403,10 @@ deviates from that default. Monitor and FPS stay global per profile.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
 widgets, positions, background, custom widgets, virtual output and layout. The
-Output section only holds Monitor and FPS. The built-in presets are a read-only
-GUI convenience that prefill the mode fields; they add no config key. Editing a
+Output section holds Monitor, FPS and the global on/off switch. Turning the
+switch off hides the per-mode editor and writes only `enabled: false`; it never
+clears or rewrites a mode setup. The built-in presets are a read-only GUI
+convenience that prefill the mode fields; they add no config key. Editing a
 preset makes the mode "Custom"; Save writes the full per-mode setup. The Modes
 tab edits only size, sensitivity and hotkey and leaves the whole projector
 state untouched, also when a mode is renamed.
@@ -423,8 +436,9 @@ area a bar (waybar) leaves free, so the projector reads the window position
 from Hyprland instead of assuming the monitor centre.
 
 A `fullscreen` mode always shows nothing, because the game covers the
-projector. `session.start` only starts the projector window when at least one
-mode can show a widget; it is never started, stopped or moved by a mode switch.
+projector. `session.start` only starts the projector window when the global
+switch is not off and at least one mode can show a widget; it is never started,
+stopped or moved by a mode switch.
 
 The built-in widgets:
 
