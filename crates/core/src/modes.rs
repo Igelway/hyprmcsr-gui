@@ -338,7 +338,7 @@ fn switch_impl(
 }
 
 /// Parses a `WxH` mode size into its two pixel dimensions.
-fn parse_dimensions(size: &str) -> Result<(u32, u32)> {
+pub fn parse_dimensions(size: &str) -> Result<(u32, u32)> {
     let (width, height) = size
         .split_once('x')
         .ok_or_else(|| Error::Mode(format!("invalid size {size:?}")))?;

@@ -22,6 +22,10 @@ const MIN_CANVAS_HEIGHT: f32 = 200.0;
 /// Ceiling for the preview canvas; taller monitors scroll instead.
 const MAX_CANVAS_HEIGHT: f32 = 600.0;
 
+/// Resize-handle hit radius in screen pixels; converted to monitor pixels with
+/// the canvas scale so the handles stay grabbable at every preview size.
+const HANDLE_PX: f64 = 10.0;
+
 /// Snap grid in 1080p pixels; scaled by `monitorH / 1080` like the offsets.
 const GRID_1080: f64 = 10.0;
 /// Distance in 1080p pixels within which a box snaps to a monitor edge.
@@ -35,6 +39,15 @@ pub struct WidgetBox {
     pub dst: [f64; 2],
     /// Approximate target size in projector-monitor pixels.
     pub size: [f64; 2],
+    /// Source-rect size in game-window pixels. Resizing maps the dragged
+    /// target size back to an integer `zoom` through this, never through the
+    /// source rect itself.
+    pub source_size: [f64; 2],
+    /// The widget's configured anchor, when it already has one.
+    pub anchor: Option<ProjectorAnchor>,
+    /// `game` is centred automatically and cannot be moved or resized.
+    pub movable: bool,
+    pub resizable: bool,
 }
 
 /// The interactive canvas program behind the widget preview.
@@ -51,12 +64,30 @@ pub struct EditorState {
     drag: Option<DragState>,
 }
 
+/// A corner a resize drag starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DragKind {
+    Move,
+    Resize(Corner),
+}
+
 #[derive(Debug)]
 struct DragState {
     name: String,
+    kind: DragKind,
     start: (f64, f64),
     orig_dst: [f64; 2],
     size: [f64; 2],
+    source_size: [f64; 2],
+    anchor: Option<ProjectorAnchor>,
     mapping: Mapping,
 }
 
@@ -123,6 +154,39 @@ impl ProjectorEditor {
                 && y <= widget.dst[1] + widget.size[1]
         })
     }
+
+    /// The resize handle under the pointer, if any. `threshold` is in
+    /// projector-monitor pixels (convert from [`HANDLE_PX`] with the mapping).
+    fn handle_at(&self, x: f64, y: f64, threshold: f64) -> Option<(&WidgetBox, Corner)> {
+        self.widgets.iter().rev().find_map(|widget| {
+            if !widget.resizable {
+                return None;
+            }
+            corner_positions(widget.dst, widget.size)
+                .into_iter()
+                .find(|(_, position)| {
+                    (x - position[0]).abs() <= threshold && (y - position[1]).abs() <= threshold
+                })
+                .map(|(corner, _)| (widget, corner))
+        })
+    }
+}
+
+/// The four corner positions of a widget, in projector-monitor pixels.
+fn corner_positions(dst: [f64; 2], size: [f64; 2]) -> [(Corner, [f64; 2]); 4] {
+    [
+        (Corner::TopLeft, dst),
+        (Corner::TopRight, [dst[0] + size[0], dst[1]]),
+        (Corner::BottomLeft, [dst[0], dst[1] + size[1]]),
+        (Corner::BottomRight, [dst[0] + size[0], dst[1] + size[1]]),
+    ]
+}
+
+fn resize_interaction(corner: Corner) -> mouse::Interaction {
+    match corner {
+        Corner::TopLeft | Corner::BottomRight => mouse::Interaction::ResizingDiagonallyDown,
+        Corner::TopRight | Corner::BottomLeft => mouse::Interaction::ResizingDiagonallyUp,
+    }
 }
 
 impl canvas::Program<Message> for ProjectorEditor {
@@ -140,16 +204,38 @@ impl canvas::Program<Message> for ProjectorEditor {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let local = cursor.position_in(bounds)?;
                 let (world_x, world_y) = mapping.unproject(local);
+                let threshold = (HANDLE_PX / mapping.scale.max(0.001) as f64).max(1.0);
+                if let Some((widget, corner)) = self.handle_at(world_x, world_y, threshold) {
+                    let name = widget.name.clone();
+                    state.drag = Some(DragState {
+                        name: name.clone(),
+                        kind: DragKind::Resize(corner),
+                        start: (world_x, world_y),
+                        orig_dst: widget.dst,
+                        size: widget.size,
+                        source_size: widget.source_size,
+                        anchor: widget.anchor,
+                        mapping,
+                    });
+                    return Some(Action::publish(Message::PreviewSelect(name)).and_capture());
+                }
                 let hit = self.hit(world_x, world_y)?;
                 let name = hit.name.clone();
-                state.drag = Some(DragState {
-                    name: name.clone(),
-                    start: (world_x, world_y),
-                    orig_dst: hit.dst,
-                    size: hit.size,
-                    mapping,
-                });
-                Some(Action::publish(Message::PreviewSelect(name)).and_capture())
+                if hit.movable {
+                    state.drag = Some(DragState {
+                        name: name.clone(),
+                        kind: DragKind::Move,
+                        start: (world_x, world_y),
+                        orig_dst: hit.dst,
+                        size: hit.size,
+                        source_size: hit.source_size,
+                        anchor: hit.anchor,
+                        mapping,
+                    });
+                    Some(Action::publish(Message::PreviewSelect(name)).and_capture())
+                } else {
+                    Some(Action::publish(Message::PreviewSelect(name)))
+                }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(drag) = &state.drag else {
@@ -159,20 +245,46 @@ impl canvas::Program<Message> for ProjectorEditor {
                     return Some(Action::capture());
                 };
                 let (world_x, world_y) = drag.mapping.unproject(local);
-                let raw = [
-                    drag.orig_dst[0] + (world_x - drag.start.0),
-                    drag.orig_dst[1] + (world_y - drag.start.1),
-                ];
-                let target = (drag.size[0].round() as i64, drag.size[1].round() as i64);
-                let (anchor, offset) = drag_to_override(self.monitor, target, raw, self.snap);
-                Some(
-                    Action::publish(Message::PreviewDrag {
-                        name: drag.name.clone(),
-                        anchor,
-                        offset,
-                    })
-                    .and_capture(),
-                )
+                match drag.kind {
+                    DragKind::Move => {
+                        let raw = [
+                            drag.orig_dst[0] + (world_x - drag.start.0),
+                            drag.orig_dst[1] + (world_y - drag.start.1),
+                        ];
+                        let target = (drag.size[0].round() as i64, drag.size[1].round() as i64);
+                        let (anchor, offset) =
+                            drag_to_override(self.monitor, target, raw, self.snap);
+                        // Freeze the current effective zoom when moving a widget
+                        // that the automatic layout had sized for us, so pinning
+                        // it does not silently shrink it to 1x.
+                        let zoom = freeze_zoom(drag.source_size, drag.size);
+                        Some(
+                            Action::publish(Message::PreviewDrag {
+                                name: drag.name.clone(),
+                                anchor,
+                                offset,
+                                zoom,
+                            })
+                            .and_capture(),
+                        )
+                    }
+                    DragKind::Resize(_) => {
+                        let target = resize_target(
+                            drag.anchor,
+                            drag.orig_dst,
+                            drag.size,
+                            [world_x, world_y],
+                        );
+                        let zoom = zoom_for_target(drag.source_size, target);
+                        Some(
+                            Action::publish(Message::PreviewResize {
+                                name: drag.name.clone(),
+                                zoom,
+                            })
+                            .and_capture(),
+                        )
+                    }
+                }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if state.drag.take().is_some() {
@@ -215,7 +327,14 @@ impl canvas::Program<Message> for ProjectorEditor {
             let top_left = mapping.project(widget.dst[0], widget.dst[1]);
             let box_size = mapping.size(widget.size[0], widget.size[1]);
             let selected = self.selected.as_deref() == Some(widget.name.as_str());
-            let fill = if selected {
+            // The game widget is centred and size-derived; draw it muted so
+            // the fixed special case is visible at a glance.
+            let fill = if !widget.resizable {
+                Color {
+                    a: 0.10,
+                    ..style::muted()
+                }
+            } else if selected {
                 Color {
                     a: 0.32,
                     ..style::accent()
@@ -226,24 +345,54 @@ impl canvas::Program<Message> for ProjectorEditor {
                     ..style::accent()
                 }
             };
+            let border = if !widget.resizable {
+                style::border_strong()
+            } else if selected {
+                style::accent_strong()
+            } else {
+                style::accent()
+            };
             frame.fill_rectangle(top_left, box_size, fill);
             frame.stroke_rectangle(
                 top_left,
                 box_size,
                 Stroke::default()
-                    .with_color(if selected {
-                        style::accent_strong()
+                    .with_color(border)
+                    .with_width(if selected && widget.resizable {
+                        2.0
                     } else {
-                        style::accent()
-                    })
-                    .with_width(if selected { 2.0 } else { 1.0 }),
+                        1.0
+                    }),
             );
+
+            if selected && widget.resizable {
+                let handle = (box_size.width.min(box_size.height) * 0.10).clamp(4.0, 10.0);
+                for position in [
+                    top_left,
+                    Point::new(top_left.x + box_size.width, top_left.y),
+                    Point::new(top_left.x, top_left.y + box_size.height),
+                    Point::new(top_left.x + box_size.width, top_left.y + box_size.height),
+                ] {
+                    let corner = Point::new(position.x - handle / 2.0, position.y - handle / 2.0);
+                    frame.fill_rectangle(corner, Size::new(handle, handle), style::accent_strong());
+                    frame.stroke_rectangle(
+                        corner,
+                        Size::new(handle, handle),
+                        Stroke::default().with_color(style::text_color()),
+                    );
+                }
+            }
 
             let drawn = box_size.width.min(box_size.height);
             if drawn >= 14.0 {
                 let font = (drawn * 0.22).clamp(9.0, 16.0);
+                let label = if widget.resizable {
+                    widget.name.clone()
+                } else {
+                    format!("{} (fixed)", widget.name)
+                };
                 frame.fill_text(Text {
-                    content: widget.name.clone(),
+                    content: label,
                     position: Point::new(
                         top_left.x + box_size.width / 2.0,
                         top_left.y + box_size.height / 2.0,
@@ -266,18 +415,81 @@ impl canvas::Program<Message> for ProjectorEditor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if state.drag.is_some() {
-            return mouse::Interaction::Grabbing;
+        if let Some(drag) = &state.drag {
+            return match drag.kind {
+                DragKind::Move => mouse::Interaction::Grabbing,
+                DragKind::Resize(corner) => resize_interaction(corner),
+            };
         }
         let mapping = self.mapping(bounds.size());
         if let Some(point) = cursor.position_in(bounds) {
             let (x, y) = mapping.unproject(point);
-            if self.hit(x, y).is_some() {
-                return mouse::Interaction::Grab;
+            let threshold = (HANDLE_PX / mapping.scale.max(0.001) as f64).max(1.0);
+            if let Some((_, corner)) = self.handle_at(x, y, threshold) {
+                return resize_interaction(corner);
+            }
+            if let Some(widget) = self.hit(x, y) {
+                return if widget.movable {
+                    mouse::Interaction::Grab
+                } else {
+                    mouse::Interaction::NotAllowed
+                };
             }
         }
         mouse::Interaction::default()
     }
+}
+
+/// Rounds a dragged target size to an integer zoom. `zoom` is the only size
+/// knob in the per-mode schema; `src` stays the source crop, so a resize must
+/// never rewrite it.
+pub fn zoom_for_target(source: [f64; 2], target: [f64; 2]) -> [u32; 2] {
+    let axis = |source: f64, target: f64| {
+        if source <= 0.0 {
+            return 1;
+        }
+        (target / source).round().clamp(1.0, 4096.0) as u32
+    };
+    [axis(source[0], target[0]), axis(source[1], target[1])]
+}
+
+/// The zoom to freeze when a drag pins an automatically sized widget, if its
+/// current size is a whole multiple of the source. EyeZoom's panel and the
+/// fractional pie have no representable integer zoom; they stay as they are.
+pub fn freeze_zoom(source: [f64; 2], size: [f64; 2]) -> Option<[u32; 2]> {
+    let axis = |source: f64, size: f64| -> Option<u32> {
+        if source <= 0.0 {
+            return None;
+        }
+        let ratio = size / source;
+        let rounded = ratio.round();
+        (rounded >= 1.0 && (ratio - rounded).abs() <= 0.05).then_some(rounded as u32)
+    };
+    Some([axis(source[0], size[0])?, axis(source[1], size[1])?])
+}
+
+/// The target size for a resize, keeping the widget's anchor reference fixed.
+/// Auto-placed widgets use their centre, like the automatic layout.
+pub fn resize_target(
+    anchor: Option<ProjectorAnchor>,
+    dst: [f64; 2],
+    size: [f64; 2],
+    pointer: [f64; 2],
+) -> [f64; 2] {
+    let (reference, symmetric) = match anchor {
+        Some(ProjectorAnchor::TopLeft) => (dst, false),
+        Some(ProjectorAnchor::TopRight) => ([dst[0] + size[0], dst[1]], false),
+        Some(ProjectorAnchor::BottomLeft) => ([dst[0], dst[1] + size[1]], false),
+        Some(ProjectorAnchor::BottomRight) => ([dst[0] + size[0], dst[1] + size[1]], false),
+        Some(ProjectorAnchor::Center) | None => {
+            ([dst[0] + size[0] / 2.0, dst[1] + size[1] / 2.0], true)
+        }
+    };
+    let factor = if symmetric { 2.0 } else { 1.0 };
+    [
+        (pointer[0] - reference[0]).abs() * factor,
+        (pointer[1] - reference[1]).abs() * factor,
+    ]
 }
 
 /// `offset * monitorH / 1080`, rounded, exactly like the core's
@@ -542,5 +754,50 @@ mod tests {
     fn snapping_keeps_the_box_inside_the_monitor() {
         let dst = snap_dst(monitor(), (184, 56), [-40.0, 5000.0], 10.0, 24.0);
         assert_eq!(dst, [0, 1024]);
+    }
+
+    #[test]
+    fn zoom_is_rounded_and_never_below_one() {
+        assert_eq!(zoom_for_target([23.0, 7.0], [184.0, 56.0]), [8, 8]);
+        assert_eq!(zoom_for_target([319.0, 169.0], [319.0, 338.0]), [1, 2]);
+        assert_eq!(zoom_for_target([30.0, 1300.0], [10.0, 100.0]), [1, 1]);
+        assert_eq!(zoom_for_target([30.0, 1300.0], [616.0, 810.0]), [21, 1]);
+    }
+
+    #[test]
+    fn freeze_zoom_only_freezes_whole_multiples() {
+        assert_eq!(freeze_zoom([23.0, 7.0], [184.0, 56.0]), Some([8, 8]));
+        assert_eq!(freeze_zoom([319.0, 169.0], [319.0, 338.0]), Some([1, 2]));
+        // EyeZoom's panel is 20.5x wide and 0.62x high: no integer zoom.
+        assert_eq!(freeze_zoom([30.0, 1300.0], [616.0, 810.0]), None);
+    }
+
+    #[test]
+    fn resize_keeps_the_anchor_reference_fixed() {
+        // Centre anchor: both sides grow symmetrically.
+        assert_eq!(
+            resize_target(
+                Some(ProjectorAnchor::Center),
+                [100.0, 100.0],
+                [200.0, 100.0],
+                [400.0, 200.0]
+            ),
+            [400.0, 100.0]
+        );
+        // Top-left anchor: the dragged bottom-right corner sets the size.
+        assert_eq!(
+            resize_target(
+                Some(ProjectorAnchor::TopLeft),
+                [100.0, 100.0],
+                [200.0, 100.0],
+                [400.0, 350.0]
+            ),
+            [300.0, 250.0]
+        );
+        // Auto placement behaves like a centre anchor.
+        assert_eq!(
+            resize_target(None, [100.0, 100.0], [200.0, 100.0], [400.0, 200.0]),
+            [400.0, 100.0]
+        );
     }
 }

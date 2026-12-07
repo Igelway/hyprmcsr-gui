@@ -407,6 +407,16 @@ nothing. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
 widgets, positions, background, custom widgets, virtual output and layout. The
+**Open editor** button opens a larger popup for that mode: drag widgets to move
+them, drag a corner handle or type a width/height to change the integer `zoom`.
+Resizing never edits `src` (the crop); it only changes the output size, so the
+result snaps to whole multiples of the source rect. `game` is shown as a fixed,
+centred widget and cannot be moved or resized; its size follows the mode
+geometry. Custom widgets have a Duplicate action that creates a uniquely named
+copy. The popup's preview size and GUI scale are preview-only; the runtime reads
+`guiScale` from `options.txt` and no editor setting is written into the mode.
+Done keeps edits in the tab, Cancel restores the state from when the popup was
+opened, and Save writes the profile. The
 Output section holds Monitor, FPS and the global on/off switch. Turning the
 switch off hides the per-mode editor and writes only `enabled: false`; it never
 clears or rewrites a mode setup. The built-in presets are a read-only GUI

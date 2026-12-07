@@ -523,6 +523,10 @@ impl Settings {
                 match tab {
                     SettingsTab::Monitors => monitors_tab::load_task(&shared.profile),
                     SettingsTab::Input => input_tab::load_task(&shared.profile),
+                    SettingsTab::Projector => {
+                        self.projector_tab.load_client_options(&shared.profile);
+                        Task::none()
+                    }
                     _ => Task::none(),
                 }
             }
@@ -544,6 +548,7 @@ impl Settings {
                         self.data.warnings = detail.warnings;
                         self.data.sync_advanced();
                         self.projector_tab.sync(&self.data.config);
+                        self.projector_tab.load_client_options(&shared.profile);
                         self.system_tab.sync_world_cleanup(&self.data.config);
                         shared.busy = false;
                         Task::none()
@@ -709,7 +714,14 @@ impl Settings {
             }
             Message::ModesTab(message) => self.modes_tab.update(message, &mut self.data, shared),
             Message::ProjectorTab(message) => {
-                self.projector_tab.update(message, &mut self.data, shared)
+                let monitors = self
+                    .monitors_tab
+                    .data
+                    .as_ref()
+                    .map(|data| data.monitors.clone())
+                    .unwrap_or_default();
+                self.projector_tab
+                    .update(message, &mut self.data, shared, &monitors)
             }
             Message::InputTab(message) => self.input_tab.update(message, &mut self.data, shared),
             Message::ProgramsTab(message) => {
@@ -762,6 +774,13 @@ impl Settings {
             );
         }
 
+        let monitors: &[hyprmcsr_core::protocol::MonitorInfo] = self
+            .monitors_tab
+            .data
+            .as_ref()
+            .map(|data| data.monitors.as_slice())
+            .unwrap_or(&[]);
+
         let body: Element<'_, Message> = if shared.locked() && self.tab != SettingsTab::System {
             lock_panel()
         } else {
@@ -776,15 +795,7 @@ impl Settings {
                     .map(Message::ModesTab),
                 SettingsTab::Projector => self
                     .projector_tab
-                    .view(
-                        &self.data,
-                        shared,
-                        self.monitors_tab
-                            .data
-                            .as_ref()
-                            .map(|data| data.monitors.as_slice())
-                            .unwrap_or(&[]),
-                    )
+                    .view(&self.data, shared, monitors)
                     .map(Message::ProjectorTab),
                 SettingsTab::Input => self
                     .input_tab
@@ -859,7 +870,7 @@ impl Settings {
                     .map(|modal| modal.map(Message::InputTab)),
                 SettingsTab::Projector => self
                     .projector_tab
-                    .modal()
+                    .modal(&self.data, shared, monitors)
                     .map(|modal| modal.map(Message::ProjectorTab)),
                 _ => None,
             }
