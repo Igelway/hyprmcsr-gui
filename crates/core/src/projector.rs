@@ -341,6 +341,17 @@ impl WidgetSpec {
     fn target(&self, zoom: [u32; 2]) -> (i64, i64) {
         (self.src.w * zoom[0] as i64, self.src.h * zoom[1] as i64)
     }
+
+    /// The widget name, for read-only previews built from [`widget_specs`].
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The source-rect size in game-window pixels. The preview uses this to
+    /// turn a dragged size into an integer `zoom` without touching `src`.
+    pub fn source_size(&self) -> [i64; 2] {
+        [self.src.w, self.src.h]
+    }
 }
 
 /// Builds the widget list for a mode from its complete per-mode setup. Each
@@ -451,6 +462,28 @@ impl PlacedPane {
                 .unwrap_or((self.src.w, self.src.h)),
         };
         Rect::new(self.dst[0], self.dst[1], w, h)
+    }
+
+    /// The widget name, for read-only previews.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Top-left corner in projector-window pixels.
+    pub fn dst(&self) -> [i64; 2] {
+        self.dst
+    }
+
+    /// Target size in projector-window pixels: either the explicit `size` or
+    /// the source size multiplied by `scale`.
+    pub fn target_size(&self) -> [i64; 2] {
+        let rect = self.rect();
+        [rect.w, rect.h]
+    }
+
+    /// Source-rect size in game-window pixels.
+    pub fn source_size(&self) -> [i64; 2] {
+        [self.src.w, self.src.h]
     }
 }
 
