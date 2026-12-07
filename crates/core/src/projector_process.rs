@@ -26,10 +26,8 @@ pub const LOG_FILE: &str = "projector.log";
 pub const CONTROL_FILE: &str = "projector.json";
 const BINARY: &str = "hyprmcsr-viewer";
 
-/// Symbolic `projector.monitor` value: the monitor the game is *not* on.
-pub const SECONDARY_MONITOR: &str = "secondary";
-/// Symbolic `projector.monitor` value: the monitor the game is on.
-pub const PRIMARY_MONITOR: &str = "primary";
+/// Symbolic `projector.monitor` value: the monitor Minecraft runs on.
+pub const GAME_MONITOR: &str = "game";
 
 /// Prefers the binary next to the running executable, then `$PATH`.
 fn binary() -> PathBuf {
@@ -80,48 +78,23 @@ pub fn is_headless(name: &str) -> bool {
     name.trim().to_ascii_uppercase().starts_with("HEADLESS-")
 }
 
-fn secondary_monitor(
-    profile: &Profile,
-    hypr: &Hyprland,
-    game_monitor: Option<&str>,
-) -> Option<String> {
-    let monitors: Vec<_> = hypr
-        .monitors()
-        .ok()?
-        .into_iter()
-        .filter(|monitor| {
-            !monitor.disabled
-                && !is_headless(&monitor.name)
-                && Some(monitor.name.as_str()) != game_monitor
-        })
-        .collect();
-    let configured = profile.monitors.as_ref().map(|m| m.secondary().to_string());
-    if let Some(configured) = configured {
-        if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == configured) {
-            return Some(monitor.name.clone());
-        }
-    }
-    monitors.into_iter().next().map(|monitor| monitor.name)
-}
-
-fn primary_monitor(
-    profile: &Profile,
-    hypr: &Hyprland,
-    game_monitor: Option<&str>,
-) -> Option<String> {
+fn game_target(profile: &Profile, hypr: &Hyprland, game_monitor: Option<&str>) -> Option<String> {
     let monitors: Vec<_> = hypr
         .monitors()
         .ok()?
         .into_iter()
         .filter(|monitor| !monitor.disabled && !is_headless(&monitor.name))
         .collect();
-    let configured = profile.monitors.as_ref().map(|m| m.primary().to_string());
+    let configured = profile
+        .monitors
+        .as_ref()
+        .and_then(|monitors| monitors.game_monitor());
     if let Some(configured) = configured {
         if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == configured) {
             return Some(monitor.name.clone());
         }
     }
-    // The game's physical monitor is the natural fallback for "primary".
+    // The game's physical monitor is the natural fallback.
     if let Some(game_monitor) = game_monitor {
         if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == game_monitor) {
             return Some(monitor.name.clone());
@@ -130,9 +103,9 @@ fn primary_monitor(
     monitors.into_iter().next().map(|monitor| monitor.name)
 }
 
-/// The monitor the projector is shown on: the Monitors tab's primary output
-/// when it is connected, otherwise the game's physical monitor, otherwise the
-/// first enabled non-headless output. A headless output is never returned.
+/// The monitor the projector is shown on: the configured game monitor when it
+/// is connected, otherwise the game's physical monitor, otherwise the first
+/// enabled non-headless output. A headless output is never returned.
 pub fn resolve_projector_monitor(
     projector: &ProjectorConfig,
     profile: &Profile,
@@ -140,8 +113,7 @@ pub fn resolve_projector_monitor(
     game_monitor: Option<&str>,
 ) -> Option<String> {
     match projector.monitor() {
-        SECONDARY_MONITOR => secondary_monitor(profile, hypr, game_monitor),
-        PRIMARY_MONITOR => primary_monitor(profile, hypr, game_monitor),
+        GAME_MONITOR => game_target(profile, hypr, game_monitor),
         name if is_headless(name) => None,
         name => Some(name.to_string()),
     }
@@ -371,7 +343,7 @@ mod tests {
         let hypr = hypr(MONITORS);
         let projector = ProjectorConfig::default();
 
-        // Default (`primary`): the game's physical monitor.
+        // Default (`game`): the game's physical monitor.
         assert_eq!(
             resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("DP-2")),
             Some("DP-2".to_string())
@@ -381,14 +353,29 @@ mod tests {
             resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("HEADLESS-1")),
             Some("DP-2".to_string())
         );
-        // `secondary` skips the game's monitor and all headless outputs.
-        let projector = ProjectorConfig {
-            monitor: Some(SECONDARY_MONITOR.into()),
-            ..Default::default()
+        // The configured game monitor wins over the window's current output.
+        let profile = Profile {
+            monitors: Some(crate::config::Monitors {
+                game_monitor: Some("DP-4".into()),
+                ..crate::config::Monitors::defaults()
+            }),
+            ..Profile::default()
         };
         assert_eq!(
-            resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("DP-2")),
+            resolve_projector_monitor(&projector, &profile, &hypr, Some("DP-2")),
             Some("DP-4".to_string())
+        );
+        // An unplugged configuration falls back to the game's output.
+        let profile = Profile {
+            monitors: Some(crate::config::Monitors {
+                game_monitor: Some("DP-9".into()),
+                ..crate::config::Monitors::defaults()
+            }),
+            ..Profile::default()
+        };
+        assert_eq!(
+            resolve_projector_monitor(&projector, &profile, &hypr, Some("DP-2")),
+            Some("DP-2".to_string())
         );
         // A concrete headless name is refused.
         let projector = ProjectorConfig {

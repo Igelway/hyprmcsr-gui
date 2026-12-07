@@ -33,6 +33,21 @@ impl LayoutKind {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GameMonitorChoice {
+    NotSet,
+    Monitor(String),
+}
+
+impl std::fmt::Display for GameMonitorChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GameMonitorChoice::NotSet => f.write_str("Not set"),
+            GameMonitorChoice::Monitor(name) => f.write_str(name),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct EditorOutput {
     pub mode: Option<String>,
@@ -98,6 +113,7 @@ impl Default for Tab {
 pub enum Message {
     Refresh,
     MonitorEnabled(bool),
+    GameMonitor(String),
     MonitorModeSet {
         kind: LayoutKind,
         name: String,
@@ -129,6 +145,7 @@ impl Message {
         matches!(
             self,
             Message::MonitorEnabled(_)
+                | Message::GameMonitor(_)
                 | Message::MonitorModeSet { .. }
                 | Message::MonitorCanvasDrag { .. }
                 | Message::MonitorModeInput(_)
@@ -255,8 +272,7 @@ fn outputs_from_config_layout(layout: Option<&MonitorLayout>) -> BTreeMap<String
 }
 
 /// Explicit per-monitor layouts win, including their preserved unknown fields.
-/// Profiles that only use the legacy primary/secondary fields fall back to the
-/// layouts the daemon already resolved for the editor.
+/// Otherwise the layouts the daemon already resolved for the editor are used.
 fn editor_layout(
     config_layout: Option<&MonitorLayout>,
     effective: &BTreeMap<String, data::ResolvedOutput>,
@@ -343,16 +359,7 @@ impl Tab {
             self.editor.start = editor_layout(config.start_layout.as_ref(), &layouts.start);
             self.editor.restore = editor_layout(config.restore_layout.as_ref(), &layouts.restore);
         } else {
-            // A fresh profile starts from what the monitors currently use. Drop
-            // the legacy primary/secondary defaults so saving writes a clean
-            // per-monitor layout instead of a stale pair.
-            config.primary = None;
-            config.primary_start_mode = None;
-            config.primary_restore_mode = None;
-            config.primary_position = None;
-            config.secondary = None;
-            config.align_secondary = None;
-            config.restore_secondary = None;
+            // A fresh profile starts from what the monitors currently use.
             config.start_layout = None;
             config.restore_layout = None;
             self.editor.start = current_outputs(&data.monitors);
@@ -590,8 +597,7 @@ impl Tab {
                     );
                 }
                 self.config.enabled = Some(value);
-                // Persist the per-monitor layout captured in the editor, not the
-                // legacy primary/secondary fields.
+                // Persist the per-monitor layout captured in the editor.
                 self.sync_monitor_layouts();
                 let config = serde_json::to_value(&self.config).ok();
                 shared.busy = true;
@@ -607,6 +613,32 @@ impl Tab {
                         settings::done_message(
                             label.clone(),
                             "monitors.toggle",
+                            SettingsTab::Monitors,
+                            Reload::Monitors,
+                            result,
+                        )
+                    },
+                )
+            }
+            Message::GameMonitor(name) => {
+                if self.data.is_none() {
+                    return shared.fail_settings(
+                        SettingsTab::Monitors,
+                        "monitors.game-monitor",
+                        "Monitor configuration is not loaded.",
+                    );
+                }
+                self.config.game_monitor = Some(name).filter(|value| !value.trim().is_empty());
+                self.sync_monitor_layouts();
+                let config = serde_json::to_value(&self.config).ok();
+                shared.busy = true;
+                app::rpc_task(
+                    Some(shared.profile.clone()),
+                    Request::MonitorsSet { config },
+                    move |result| {
+                        settings::done_message(
+                            "Game monitor saved.",
+                            "monitors.game-monitor",
                             SettingsTab::Monitors,
                             Reload::Monitors,
                             result,
@@ -856,7 +888,35 @@ impl Tab {
             HeaderLayout::Stacked => column![description, toggle].spacing(8).width(Fill).into(),
         };
 
-        let header = card(header_body);
+        let game_monitor = self.config.game_monitor().map(str::to_owned);
+        let mut game_options = vec![GameMonitorChoice::NotSet];
+        for monitor in monitors.iter().filter(|monitor| !monitor.disabled) {
+            game_options.push(GameMonitorChoice::Monitor(monitor.name.clone()));
+        }
+        if let Some(current) = &game_monitor {
+            if !monitors.iter().any(|monitor| &monitor.name == current) {
+                game_options.push(GameMonitorChoice::Monitor(current.clone()));
+            }
+        }
+        let game_selected = game_monitor
+            .map(GameMonitorChoice::Monitor)
+            .unwrap_or(GameMonitorChoice::NotSet);
+        let game_picker = column![
+            t_muted("Game monitor").size(12),
+            t_muted("Where Minecraft should run; other outputs are configured by name below.")
+                .size(11),
+            pick_list(game_options, Some(game_selected), |choice| {
+                Message::GameMonitor(match choice {
+                    GameMonitorChoice::NotSet => String::new(),
+                    GameMonitorChoice::Monitor(name) => name,
+                })
+            })
+            .style(style::dropdown)
+            .menu_style(style::dropdown_menu),
+        ]
+        .spacing(4);
+
+        let header = card(column![header_body, game_picker].spacing(10).width(Fill));
 
         let mut monitor_list = column![].spacing(12);
         if monitors.is_empty() {
@@ -1180,6 +1240,7 @@ fn add_current(mut options: Vec<String>, current: &str) -> Vec<String> {
 mod tests {
     use super::{HeaderLayout, LayoutKind, Message, Tab, header_layout};
     use crate::app::Shared;
+    use crate::data::MonitorData;
     use crate::settings::Data;
     use iced::widget::text_editor;
 
@@ -1232,11 +1293,27 @@ mod tests {
     }
 
     #[test]
+    fn game_monitor_selection_is_stored_and_cleared() {
+        let mut tab = Tab {
+            data: Some(MonitorData::default()),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::GameMonitor("DP-2".into()), &mut data, &mut shared);
+        assert_eq!(tab.config.game_monitor.as_deref(), Some("DP-2"));
+
+        let _ = tab.update(Message::GameMonitor(String::new()), &mut data, &mut shared);
+        assert_eq!(tab.config.game_monitor, None);
+    }
+
+    #[test]
     fn monitor_json_apply_reports_the_typed_error() {
         let mut tab = Tab::default();
         let mut data = Data::default();
         let mut shared = Shared::default();
-        tab.json = text_editor::Content::with_text(r#"{"scale": "1"}"#);
+        tab.json = text_editor::Content::with_text(r#"{"gameMonitor": 1}"#);
 
         let _ = tab.update(Message::MonitorJsonApply, &mut data, &mut shared);
 

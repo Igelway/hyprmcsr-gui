@@ -723,8 +723,6 @@ pub struct MonitorData {
     #[serde(default)]
     pub layouts: Option<Layouts>,
     #[serde(default)]
-    pub saved: Value,
-    #[serde(default)]
     pub error: Option<String>,
 }
 

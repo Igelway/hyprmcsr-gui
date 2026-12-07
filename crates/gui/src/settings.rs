@@ -1005,13 +1005,13 @@ mod tests {
         let mut shared = Shared::default();
 
         let data = MonitorData {
-            config: Some(json!({ "enabled": true, "primary": "DP-2" })),
+            config: Some(json!({ "enabled": true, "gameMonitor": "DP-2" })),
             ..MonitorData::default()
         };
         let _ = settings.update(Message::MonitorsLoaded(Ok(data)), &mut shared);
 
         let payload = config_payload(&settings.data.config).expect("profile payload");
-        assert_eq!(payload["monitors"]["primary"], json!("DP-2"));
+        assert_eq!(payload["monitors"]["gameMonitor"], json!("DP-2"));
         assert_eq!(payload["monitors"]["enabled"], json!(true));
     }
 
