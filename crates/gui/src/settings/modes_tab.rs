@@ -39,6 +39,12 @@ fn mode_extras(mode: &ModeConfig) -> String {
         Some(ProjectorSelection::Widgets(names)) => {
             parts.push(format!("projector: {}", names.join(", ")));
         }
+        Some(ProjectorSelection::Setup(setup)) if setup.widgets.is_empty() => {
+            parts.push("projector: none".to_string());
+        }
+        Some(ProjectorSelection::Setup(setup)) => {
+            parts.push(format!("projector: {}", setup.widget_names().join(", ")));
+        }
         Some(ProjectorSelection::Off(true)) | None => {}
     }
     if let Some(layout) = mode
@@ -783,7 +789,8 @@ mod tests {
     use crate::app::Shared;
     use crate::settings::Data;
     use hyprmcsr_core::config::{
-        Command, ModeConfig, ModeSwitch, Profile, ProjectorSelection, Sensitivity,
+        Command, ModeConfig, ModeProjector, ModeSwitch, Profile, ProjectorAnchor,
+        ProjectorSelection, ProjectorWidget, Sensitivity,
     };
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -1130,6 +1137,55 @@ mod tests {
         let mode = &data.config.as_ref().expect("profile").mode_switch.modes["wide"];
         assert_eq!(mode.projector, Some(ProjectorSelection::Off(false)));
         assert_eq!(mode.projector_layout, Some(ProjectorLayout::AboveBelow));
+    }
+
+    #[test]
+    fn renaming_a_mode_preserves_the_full_per_mode_projector_setup() {
+        let setup = ModeProjector {
+            widgets: vec![
+                ProjectorWidget {
+                    name: "game".into(),
+                    anchor: Some(ProjectorAnchor::Center),
+                    offset: Some([10, 20]),
+                    ..ProjectorWidget::default()
+                },
+                ProjectorWidget {
+                    name: "pie".into(),
+                    src: Some([54, 15984, 319, 169]),
+                    zoom: Some([1, 2]),
+                    ..ProjectorWidget::default()
+                },
+            ],
+            background: Some("/home/player/bg.png".into()),
+            custom: Vec::new(),
+            extra: BTreeMap::from([("future".into(), json!(1))]),
+        };
+        let mode = ModeConfig {
+            size: Some("384x16384".into()),
+            virtual_output: Some(true),
+            projector: Some(ProjectorSelection::Setup(setup.clone())),
+            projector_layout: Some(ProjectorLayout::LeftRight),
+            ..Default::default()
+        };
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("boat", mode)], &[("boat", ",H")])),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        begin_edit(&mut tab, "boat", &mut data, &mut shared);
+        let _ = tab.update(Message::ModeName("wide".into()), &mut data, &mut shared);
+        let _ = tab.update(Message::ModeSize("400x800".into()), &mut data, &mut shared);
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let mode = &data.config.as_ref().expect("profile").mode_switch.modes["wide"];
+        assert_eq!(mode.size.as_deref(), Some("400x800"));
+        assert_eq!(mode.projector, Some(ProjectorSelection::Setup(setup)));
+        assert_eq!(mode.projector_layout, Some(ProjectorLayout::LeftRight));
+        assert_eq!(mode.virtual_output, Some(true));
+        assert!(mode_extras(mode).contains("projector: game, pie"));
     }
 
     fn custom_form(key: &str, commands: &str) -> CustomBindForm {

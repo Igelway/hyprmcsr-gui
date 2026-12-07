@@ -1417,7 +1417,7 @@ mod tests {
         );
         let geometry = boat_eye_geometry((1920, 1080));
         let game = game_rect(&geometry, true, false);
-        let names = settings.widgets.clone();
+        let names = settings.widgets.clone().unwrap_or_default();
         let (panes, warnings) = place(
             "boat-eye",
             geometry.projector,

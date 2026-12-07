@@ -459,18 +459,22 @@ fn update_projector(
     game_output: &Monitor,
     window_at: Option<(f64, f64)>,
 ) {
-    let settings = profile.projector_settings();
-    let mut widgets = profile.projector_widgets(mode);
+    let Some(mut setup) = profile.projector_setup(mode) else {
+        if let Err(err) = projector_process::write_control(store, &ControlFile::hidden()) {
+            warn!(%err, "could not hide the projector");
+        }
+        return;
+    };
     // The `game` widget only makes sense when the game is not on any monitor:
     // otherwise it is a copy of what the projector monitor already shows.
-    if !virtual_mode && widgets.iter().any(|widget| widget == "game") {
+    if !virtual_mode && setup.widgets.iter().any(|widget| widget.name == "game") {
         warn!(
             mode,
             "the game widget is only shown on a virtual output; leaving it out"
         );
-        widgets.retain(|widget| widget != "game");
+        setup.widgets.retain(|widget| widget.name != "game");
     }
-    if widgets.is_empty() {
+    if setup.widgets.is_empty() {
         if let Err(err) = projector_process::write_control(store, &ControlFile::hidden()) {
             warn!(%err, "could not hide the projector");
         }
@@ -482,6 +486,7 @@ fn update_projector(
             "projector is not running; there will be no projector this session"
         );
     }
+    let settings = profile.projector_settings();
     let Some(monitor_name) =
         projector_process::resolve_projector_monitor(&settings, profile, hypr, game_monitor)
     else {
@@ -538,7 +543,7 @@ fn update_projector(
     let configured =
         projector::read_client_options(minecraft_root.as_deref().map(std::path::Path::new));
     let gui_scale = projector::effective_gui_scale(window.0, window.1, configured);
-    let shows_game = widgets.iter().any(|widget| widget == "game");
+    let shows_game = setup.widgets.iter().any(|widget| widget.name == "game");
     let layout = profile.projector_layout(mode);
     // The middle the widgets keep free: the band of a virtual mode that shows
     // the game, the real window when the projector is on the game's monitor,
@@ -551,7 +556,9 @@ fn update_projector(
     } else {
         None
     };
-    let specs = projector::widget_specs(&settings, &widgets, &geometry, gui_scale);
+    let effective = setup.as_projector_config();
+    let names = setup.widget_names();
+    let specs = projector::widget_specs(&effective, &names, &geometry, gui_scale);
     let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs, layout);
     for warning in warnings {
         warn!("{warning}");
@@ -560,7 +567,7 @@ fn update_projector(
         &placed,
         &geometry,
         &game_output.name,
-        settings.background.as_deref(),
+        effective.background.as_deref(),
     );
     for warning in warnings {
         warn!("{warning}");

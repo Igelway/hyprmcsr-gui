@@ -157,7 +157,11 @@ current contract.
       "sensitivity": "0.0",            // string OR number, optional
       "onEnter": [ Command, ... ],
       "onExit":  [ Command, ... ],
-      "projector": false,              // optional: false or a widget list, see "Projector"
+      "projector": {                   // optional per-mode setup, see "Projector"
+        "widgets": [{ "name": "game", "anchor": "center" }],
+        "background": "/home/me/bg.png",
+        "custom": []
+      },
       "projectorLayout": "auto",       // optional: auto, leftRight or aboveBelow
       "virtualOutput": true            // optional, see "Virtual output"
     },
@@ -334,59 +338,68 @@ for the game window; entering or leaving a mode only rewrites a control file,
 so the window is never re-mapped, never steals focus and never warps the
 cursor.
 
-Projector settings are an optional top-level `projector` block in the
-profile, read on every mode switch like the rest of the profile. Because every
-place and size is computed, the block is usually absent: then the five default
-widgets (`game`, `eyeZoom`, `pie`, `piePercent`, `eCounter`) are enabled on the
-game monitor; `cCounter` and `coords` are opt-in. All fields are optional:
+The optional top-level `projector` block holds **only** the output and the
+frame cap. Everything that belongs to the picture lives in the mode:
 
 ```jsonc
 "projector": {
   "monitor": "game",                 // name, index or "game" (default); never a headless output
-  "fps": 144,                        // optional frame cap, default uncapped (damage-driven)
-  "background": "/home/me/bg.png",   // optional PNG drawn behind the widgets, global per profile
-  "widgets": ["game", "eyeZoom", "pie", "piePercent", "eCounter", "cCounter", "coords"],   // default: the first five
-  "overrides": {                     // optional, per widget name
-    "pie": { "anchor": "center", "offset": [360, 0], "zoom": [1, 2] },
-    "eCounter": { "src": [14, 38, 23, 7] }
-  },
-  "custom": [                        // optional extra widgets
-    { "name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
-      "offset": [10, 10], "zoom": [4, 4] }
-  ]
+  "fps": 144                         // optional frame cap, default uncapped (damage-driven)
 }
 ```
 
-`background` is one PNG for the whole projector window, behind every widget
-and independent of the mode (it is not a per-mode setting). The image is drawn
-aspect-fit, centred, with black letterbox bars; it is never stretched. Only PNG
-is read. A missing, unreadable or non-PNG file is logged and ignored by the
-viewer, so the projector keeps running and the path stays in the profile.
+A mode owns its complete projector state with
+`modeSwitch.modes.<mode>.projector`:
 
-`monitor: "game"` resolves to the Monitors tab's `gameMonitor` when it is
-connected, otherwise the game window's physical monitor (for a virtual mode the
-monitor the game came from). While the game window does not exist yet, the
-focused output is the best guess for where it will appear, then the first
-enabled output. A concrete monitor name pins that output. Headless outputs are
-never used.
+```jsonc
+"modeSwitch": {
+  "default": { "virtualOutput": true },
+  "modes": {
+    "boat-eye": {
+      "size": "384x16384",
+      "virtualOutput": true,
+      "projectorLayout": "auto",
+      "projector": {
+        "background": "/home/me/bg.png",
+        "widgets": [
+          { "name": "game", "anchor": "center", "offset": [0, 0] },
+          { "name": "eyeZoom" },
+          { "name": "pie", "src": [54, 15984, 319, 169], "zoom": [1, 2] },
+          { "name": "clock", "anchor": "topLeft", "offset": [10, 10] }
+        ],
+        "custom": [
+          { "name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
+            "offset": [10, 10], "zoom": [4, 4] }
+        ]
+      }
+    }
+  }
+}
+```
+
+`widgets` is the draw order and the widget selection. Each entry names a
+built-in or a custom widget and carries its own position and size fields
+(see the field table below). `background` is a per-mode PNG drawn behind that
+mode's widgets, aspect-fit with black letterbox bars; it is never stretched,
+only PNG is read, and a missing or broken file is ignored by the viewer.
+`custom` holds the mode's extra widget definitions.
+
+There is **no global widget list and no second override layer**. A mode does not
+inherit widgets, positions, a background or custom widgets from another mode or
+from the top-level block. The only default inheritance is
+`modeSwitch.default.virtualOutput`; a mode writes `virtualOutput` only when it
+deviates from that default. Monitor and FPS stay global per profile.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
-widgets, virtual output (`modeSwitch.modes.<mode>.virtualOutput`) and layout.
-The profile-wide list `widgets` stays as the fallback for modes without their
-own selection and is only under Advanced. Monitor, FPS and background are global
-per profile, and overrides (positions) are global too. The GUI's built-in
-presets are a read-only convenience that only prefill the existing mode fields;
-they add no config key.
+widgets, positions, background, custom widgets, virtual output and layout. The
+Output section only holds Monitor and FPS. The built-in presets are a read-only
+GUI convenience that prefill the mode fields; they add no config key. Editing a
+preset makes the mode "Custom"; Save writes the full per-mode setup. The Modes
+tab edits only size, sensitivity and hotkey and leaves the whole projector
+state untouched, also when a mode is renamed.
 
-A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
-
-| Value | Result |
-|---|---|
-| omitted | a virtual-output mode shows all enabled widgets; every other mode shows nothing |
-| `false` | nothing |
-| `["eCounter", "pie", "piePercent"]` | exactly these widgets, also for non-virtual modes: e.g. E counter, pie and percentages right of the tall window, as in Toolscreen |
-
-`modeSwitch.modes.<mode>.projectorLayout` sets where the widgets go relative
+`projectorLayout` sets where the widgets go relative to the middle (GUI:
+Projector tab, "Projector layout"):
 to the middle (GUI: Projector tab, "Projector layout"):
 
 | Value | Result |
@@ -493,10 +506,12 @@ ruler, the E counter at `(1320, 331, 184, 56)`, the pie at
 `cCounter` and `coords` enabled, the C counter joins the stack and the
 coordinates sit at `(174, 996, 420, 32)` under the EyeZoom panel.
 
-Overrides are optional and only change what they name:
+Each `widgets` entry accepts the same optional position/size fields, all scoped
+to the mode that owns the entry:
 
 | Field | Meaning |
 |---|---|
+| `name` | built-in widget name or a name from this mode's `custom` list |
 | `src` | explicit `[x, y, w, h]` in game-window pixels; replaces the computed source |
 | `anchor` | `center`, `topLeft`, `topRight`, `bottomLeft` or `bottomRight` of the monitor; takes the widget out of the automatic layout |
 | `offset` | `[x, y]` in 1080p pixels, scaled by `monitorH / 1080` and rounded; only with `anchor` |
@@ -506,8 +521,29 @@ Overrides are optional and only change what they name:
 
 A `custom` widget has a `name`, an explicit `src`, an `anchor`, an optional
 `offset`, `zoom`, `overlayWidth` and `cursor`. Unknown widget names, `zoom`
-values below 1, overrides for unknown widgets and empty `src` rects are
-configuration errors, reported like profile errors.
+values below 1 and empty `src` rects are configuration errors, reported like
+profile errors.
+
+#### Legacy projector fields
+
+Profiles written before the per-mode schema can still have global
+`projector.widgets`, `projector.background`, `projector.overrides` and
+`projector.custom`, and a mode can still use the bare list or `false` as
+`projector`. Those shapes are read so an old profile keeps working:
+
+- an explicit mode list is shown as before;
+- a virtual-output mode without its own list uses the old global list and the
+  old global custom widgets;
+- a non-virtual mode without a list still shows nothing.
+
+This is a bounded read fallback for profiles that have not been saved yet. The
+Projector tab's Save migrates the old values into the modes, writes the new
+per-mode object and clears the legacy global fields, so later saves never write
+`projector.widgets`, `projector.background`, `projector.overrides` or
+`projector.custom` and no runtime override layer remains. A legacy `src`,
+`anchor`, `offset`, `zoom`, `overlayWidth` or `cursor` is copied onto the
+matching per-mode widget entry. Unknown fields under the global block are kept
+in place.
 
 The `eyeZoom` ruler is generated for the pane's target size: one box per
 magnified source column, alternating pink/light blue, labels 1..12 per side and
