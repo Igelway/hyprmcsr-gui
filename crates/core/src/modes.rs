@@ -556,7 +556,12 @@ fn update_projector(
     for warning in warnings {
         warn!("{warning}");
     }
-    let (control, warnings) = projector::control(&placed, &geometry, &game_output.name);
+    let (control, warnings) = projector::control(
+        &placed,
+        &geometry,
+        &game_output.name,
+        settings.background.as_deref(),
+    );
     for warning in warnings {
         warn!("{warning}");
     }

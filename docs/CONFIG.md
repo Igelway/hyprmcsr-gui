@@ -340,6 +340,7 @@ game monitor; `cCounter` and `coords` are opt-in. All fields are optional:
 "projector": {
   "monitor": "game",                 // name, index or "game" (default); never a headless output
   "fps": 144,                        // optional frame cap, default uncapped (damage-driven)
+  "background": "/home/me/bg.png",   // optional PNG drawn behind the widgets, global per profile
   "widgets": ["game", "eyeZoom", "pie", "piePercent", "eCounter", "cCounter", "coords"],   // default: the first five
   "overrides": {                     // optional, per widget name
     "pie": { "anchor": "center", "offset": [360, 0], "zoom": [1, 2] },
@@ -351,6 +352,12 @@ game monitor; `cCounter` and `coords` are opt-in. All fields are optional:
   ]
 }
 ```
+
+`background` is one PNG for the whole projector window, behind every widget
+and independent of the mode (it is not a per-mode setting). The image is drawn
+aspect-fit, centred, with black letterbox bars; it is never stretched. Only PNG
+is read. A missing, unreadable or non-PNG file is logged and ignored by the
+viewer, so the projector keeps running and the path stays in the profile.
 
 `monitor: "game"` resolves to the Monitors tab's `gameMonitor` when it is
 connected, otherwise the game window's physical monitor (for a virtual mode the

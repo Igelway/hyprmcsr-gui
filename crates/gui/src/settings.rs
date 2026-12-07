@@ -849,12 +849,20 @@ impl Settings {
             Message::NoticeToggle,
             Message::Copy,
         );
-        let modal = if !shared.locked() && self.tab == SettingsTab::Input {
-            self.input_tab
-                .modal()
-                .map(|modal| modal.map(Message::InputTab))
-        } else {
+        let modal = if shared.locked() {
             None
+        } else {
+            match self.tab {
+                SettingsTab::Input => self
+                    .input_tab
+                    .modal()
+                    .map(|modal| modal.map(Message::InputTab)),
+                SettingsTab::Projector => self
+                    .projector_tab
+                    .modal()
+                    .map(|modal| modal.map(Message::ProjectorTab)),
+                _ => None,
+            }
         };
 
         // Keep the base (and therefore the scrollable) at the same tree
