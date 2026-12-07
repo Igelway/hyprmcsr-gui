@@ -729,6 +729,7 @@ mod tests {
         let monitor = Monitor {
             id: "3".into(),
             name: "DP-10".into(),
+            description: String::new(),
             x: 2560.0,
             y: 0.0,
             width: 1920.0,

@@ -293,6 +293,7 @@ mod tests {
         crate::hyprland::Monitor {
             id: "3".into(),
             name: name.into(),
+            description: String::new(),
             x: 2560.0,
             y: 0.0,
             width,
