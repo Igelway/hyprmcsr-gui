@@ -193,7 +193,7 @@ fn switch_impl(
     let monitor = hypr
         .monitor_by_id_or_name(monitor_id)?
         .ok_or_else(|| Error::Mode(format!("monitor {monitor_id:?} not found")))?;
-    let mut placement = WindowPlacement::Centered;
+    let placement;
     let (width, height) = if size == "fullscreen" {
         let (w, h) = monitor.logical_size();
         // Anchor fullscreen at the monitor's top-left corner: the window
@@ -217,7 +217,17 @@ fn switch_impl(
         (w, h)
     } else {
         let (w, h) = parse_dimensions(size)?;
-        scaled_logical_size(size, w, h, &monitor.name, monitor.scale)?
+        let (logical_w, logical_h) = scaled_logical_size(size, w, h, &monitor.name, monitor.scale)?;
+        // Centre on the whole monitor, not in the area a bar leaves free: the
+        // projector draws on the monitor's geometry, and a bar must not shift
+        // the window away from the centre. `centerwindow` would do exactly
+        // that, so the corner is computed here.
+        let (monitor_w, monitor_h) = monitor.logical_size();
+        placement = WindowPlacement::Corner {
+            x: (monitor.x + (monitor_w - logical_w as f64) / 2.0).round() as i32,
+            y: (monitor.y + (monitor_h - logical_h as f64) / 2.0).round() as i32,
+        };
+        (logical_w, logical_h)
     };
 
     let sensitivity = target
@@ -284,6 +294,13 @@ fn switch_impl(
                     .map(|monitor| monitor.name)
             })
         };
+        // Where the window really is: Hyprland centres it in the usable area,
+        // so a bar (waybar) shifts it away from the monitor centre.
+        let window_at = hypr
+            .window(&window_address)
+            .ok()
+            .flatten()
+            .and_then(|client| client.at);
         update_projector(
             profile,
             &next,
@@ -293,6 +310,7 @@ fn switch_impl(
             target_virtual,
             game_monitor.as_deref(),
             &monitor,
+            window_at,
         );
     }
 
@@ -439,9 +457,19 @@ fn update_projector(
     virtual_mode: bool,
     game_monitor: Option<&str>,
     game_output: &Monitor,
+    window_at: Option<(f64, f64)>,
 ) {
     let settings = profile.projector_settings();
-    let widgets = profile.projector_widgets(mode);
+    let mut widgets = profile.projector_widgets(mode);
+    // The `game` widget only makes sense when the game is not on any monitor:
+    // otherwise it is a copy of what the projector monitor already shows.
+    if !virtual_mode && widgets.iter().any(|widget| widget == "game") {
+        warn!(
+            mode,
+            "the game widget is only shown on a virtual output; leaving it out"
+        );
+        widgets.retain(|widget| widget != "game");
+    }
     if widgets.is_empty() {
         if let Err(err) = projector_process::write_control(store, &ControlFile::hidden()) {
             warn!(%err, "could not hide the projector");
@@ -468,8 +496,10 @@ fn update_projector(
         game_output.width.round().max(1.0) as u32,
         game_output.height.round().max(1.0) as u32,
     );
-    // The window fills the output in `fullscreen`, is anchored at its corner on
-    // a virtual output and is centred on a monitor otherwise.
+    // The window fills the output in `fullscreen` and is anchored at its corner
+    // on a virtual output. Otherwise its real position counts (Hyprland
+    // centres it in the area a bar leaves free); the monitor centre is only
+    // the fallback when Hyprland does not report it.
     let window = if size == "fullscreen" {
         output_size
     } else {
@@ -483,6 +513,8 @@ fn update_projector(
     };
     let origin = if virtual_mode || size == "fullscreen" {
         (0, 0)
+    } else if let Some(at) = window_at {
+        window_origin(game_output, at)
     } else {
         (
             (output_size.0 as i64 - window.0 as i64) / 2,
@@ -503,9 +535,15 @@ fn update_projector(
         .ok()
         .flatten()
         .filter(|root| !root.is_empty());
-    let configured = projector::read_gui_scale(minecraft_root.as_deref().map(std::path::Path::new));
+    let configured =
+        projector::read_client_options(minecraft_root.as_deref().map(std::path::Path::new));
     let gui_scale = projector::effective_gui_scale(window.0, window.1, configured);
     let shows_game = widgets.iter().any(|widget| widget == "game");
+    let layout = profile.projector_layout(mode);
+    // The middle the widgets keep free: the band of a virtual mode that shows
+    // the game, the real window when the projector is on the game's monitor,
+    // otherwise nothing (the whole monitor is free). The `game` widget, if
+    // shown, reserves its own centred rect in `place`.
     let game = if virtual_mode && shows_game {
         projector::game_rect(&geometry, true, false)
     } else if !virtual_mode && game_monitor == Some(monitor_name.as_str()) {
@@ -514,7 +552,7 @@ fn update_projector(
         None
     };
     let specs = projector::widget_specs(&settings, &widgets, &geometry, gui_scale);
-    let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs);
+    let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs, layout);
     for warning in warnings {
         warn!("{warning}");
     }
@@ -525,6 +563,21 @@ fn update_projector(
     if let Err(err) = projector_process::write_control(store, &control) {
         warn!(%err, "could not write the projector state");
     }
+}
+
+/// The window's top-left corner inside its monitor in physical pixels.
+/// Hyprland reports positions in the logical layout; the monitor's pixels are
+/// physical, so the offset is scaled.
+fn window_origin(monitor: &Monitor, at: (f64, f64)) -> (i64, i64) {
+    let scale = if monitor.scale > 0.0 {
+        monitor.scale
+    } else {
+        1.0
+    };
+    (
+        ((at.0 - monitor.x) * scale).round() as i64,
+        ((at.1 - monitor.y) * scale).round() as i64,
+    )
 }
 
 fn log_failures(kind: &str, results: &[Result<crate::commands::CommandOutcome>]) {
@@ -669,5 +722,32 @@ mod tests {
         assert!(scaled_logical_size("16385x750", 16385, 750, "DP-1", 1.0).is_err());
         // The configured size is the game's pixel size: scaling cannot rescue it.
         assert!(scaled_logical_size("384x20480", 384, 20480, "DP-1", 2.0).is_err());
+    }
+
+    #[test]
+    fn the_window_origin_follows_the_real_position() {
+        let monitor = Monitor {
+            id: "3".into(),
+            name: "DP-10".into(),
+            x: 2560.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+            scale: 1.0,
+            refresh_rate: 144.0,
+            disabled: false,
+            focused: true,
+            available_modes: Vec::new(),
+        };
+        // Tall 350x750 centred below a 30 px bar: y 180, not the centre 165.
+        assert_eq!(window_origin(&monitor, (3345.0, 180.0)), (785, 180));
+        // On a scaled monitor the logical offset is scaled to pixels.
+        let scaled = Monitor {
+            scale: 1.5,
+            width: 2880.0,
+            height: 1620.0,
+            ..monitor
+        };
+        assert_eq!(window_origin(&scaled, (2560.0 + 100.0, 20.0)), (150, 30));
     }
 }

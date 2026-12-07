@@ -156,6 +156,7 @@ current contract.
       "onEnter": [ Command, ... ],
       "onExit":  [ Command, ... ],
       "projector": false,              // optional: false or a widget list, see "Projector"
+      "projectorLayout": "auto",       // optional: auto, leftRight or aboveBelow
       "virtualOutput": true            // optional, see "Virtual output"
     },
     "modes": {
@@ -361,6 +362,29 @@ A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
 | `false` | nothing |
 | `["eCounter", "pie", "piePercent"]` | exactly these widgets, also for non-virtual modes: e.g. E counter, pie and percentages right of the tall window, as in Toolscreen |
 
+`modeSwitch.modes.<mode>.projectorLayout` sets where the widgets go relative
+to the middle (GUI: Modes tab, "Projector layout"):
+
+| Value | Result |
+|---|---|
+| `auto` (default) | left and right when the middle is narrower than the monitor, above and below otherwise |
+| `leftRight` | only left and right of the middle |
+| `aboveBelow` | only above and below the middle, the full monitor width |
+
+The middle is the game window when it is on the projector monitor. In a
+virtual-output mode such as Boat Eye it is the `game` band, if that widget is
+shown; without either, the whole monitor is free and the widgets are centred.
+
+`auto` compares shapes, not pixels: a 350 px tall window and a 384 px Boat Eye
+band are both narrower than a 1920 px monitor (`width/monitorWidth <
+height/monitorHeight`), so the widgets go left and right; a 1920x420 planar
+window is flatter, so they go above and below. `standalone` from earlier
+builds was the same thing and is still read as `auto`.
+
+The game window's real position counts: Hyprland centres a mode window in the
+area a bar (waybar) leaves free, so the projector reads the window position
+from Hyprland instead of assuming the monitor centre.
+
 A `fullscreen` mode always shows nothing, because the game covers the
 projector. The projector window is only started when at least one mode can show
 a widget; it is never started, stopped or moved by a mode switch.
@@ -369,7 +393,7 @@ The built-in widgets:
 
 | Widget | Source in game-window pixels | Placement |
 |---|---|---|
-| `game` | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector |
+| `game` | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector; only on a virtual output, where the game is not on any monitor |
 | `eyeZoom` | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the largest free region, with the generated ruler |
 | `eCounter` | `(14s, 38s, 23s, 7s)`: the number after "E: " | top of the stack, `[8k, 8k]` |
 | `cCounter` | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
@@ -379,8 +403,10 @@ The built-in widgets:
 
 `s` is the effective GUI scale: read `guiScale` from
 `<minecraft_root>/options.txt` (missing or `0` = auto, as large as possible)
-and lowered while `W/s < 320` or `H/s < 240` (1.16.1 clamps the F3 overlay).
-At the 384 px Boat Eye width it is always `1`. The F3 text scales with `s`:
+and lowered while `W/s < 320` or `H/s < 240` (1.16.1 clamps the F3 overlay),
+then raised to the next even value when `forceUnicodeFont:true` is set, like
+`calculateScaleFactor` in 1.16.1. At the 384 px Boat Eye width it is always
+`1` unless the Unicode font is forced. The F3 text scales with `s`:
 its lines are 9 GUI px apart from `y = 2`, so C is line 3 (`29`), E line 4
 (`38`) and XYZ line 10 (`92`; singleplayer, where line 7 is
 `ServerChunkCache`). The profiler pie and its legend are drawn in framebuffer
@@ -401,9 +427,10 @@ plus the profiler pie (Shift+F3 in 1.16.1) are on; if a rect misses, set a
 
 The automatic placement:
 
-1. The `game` band reserves its rect in the middle; the free regions are left,
-   right, top and bottom of it (regions narrower or lower than 32 px are
-   dropped, larger regions come first).
+1. The `game` band (or, on the game's own monitor, the game window) reserves
+   its rect; `projectorLayout` turns `auto` into left/right or above/below,
+   and the free regions are the ones on that side (regions narrower or lower
+   than 32 px are dropped, larger regions come first).
 2. `eyeZoom` takes the largest region. Inside it, Toolscreen's panel formula is
    `marginX = regionW / 10`, `marginY = regionH / 8`, so the panel is the region
    minus those margins (integer divisions). On a 1920x1080 projector with Boat
@@ -417,10 +444,22 @@ The automatic placement:
    rows in that order, like Toolscreen, with a `round(24 * H / 1080)` gap; the
    rows are left-aligned and the stack is centred in the region. The largest
    integer `k` at which the whole stack (zooms in the widget table) fits 80 %
-   of the region is used. If even `k = 1` does not fit, widgets that do not fit on their own
-   are dropped, then the largest ones until the rest fits; each drop logs a
+   of the region is used, capped at `k = 2`: `k = 1` already draws the F3 text
+   8x, and without the cap a lone counter grows until it fills the strip.
+5. In a wide, flat region (three times wider than high, i.e. above or below the
+   game in planar/wide modes) the text widgets are not stacked: `coords` sits
+   at the left edge, `eCounter` in the middle and `cCounter` at the right edge,
+   all on the edge that faces the game. The E counter takes the largest zoom
+   (up to 2) that still fits between the other two.
+6. The pie is 2x its source height (338 px at 1080p) and does not fit a flat
+   strip next to the counter rows. If it does not fit as part of the stack, it
+   moves to another free region there and is drawn at a fractional size that
+   fills 80 % of it (at most 2x): a chart does not need square pixels. Below
+   half its size it is dropped like before.
+7. If even `k = 1` does not fit, widgets that do not fit on their own are
+   dropped, then the largest ones until the rest fits; each drop logs a
    warning such as `pie does not fit in mode wide`.
-5. Custom widgets and widgets with an `anchor` override are placed exactly as
+8. Custom widgets and widgets with an `anchor` override are placed exactly as
    configured and may overlap the automatic panes.
 
 On a 1920x1080 projector the default Boat Eye result is the game band at

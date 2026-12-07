@@ -68,7 +68,7 @@ impl HyprctlRunner for ProcessRunner {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Client {
     pub address: String,
     pub pid: Option<i64>,
@@ -77,6 +77,10 @@ pub struct Client {
     pub monitor: Option<String>,
     /// 0 = normal, 1 = maximized, 2 = fullscreen, 3 = both.
     pub fullscreen: i64,
+    /// Top-left corner in the global layout (logical pixels).
+    pub at: Option<(f64, f64)>,
+    /// Size in logical pixels.
+    pub size: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,6 +126,10 @@ struct RawClient {
     monitor: Option<Value>,
     #[serde(default)]
     fullscreen: i64,
+    #[serde(default)]
+    at: Option<[f64; 2]>,
+    #[serde(default)]
+    size: Option<[f64; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -901,6 +909,8 @@ pub fn parse_clients(raw: &str) -> Result<Vec<Client>> {
                 other => other.to_string(),
             }),
             fullscreen: client.fullscreen,
+            at: client.at.map(|[x, y]| (x, y)),
+            size: client.size.map(|[w, h]| (w, h)),
         })
         .collect())
 }

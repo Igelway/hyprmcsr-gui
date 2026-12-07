@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ProjectorAnchor, ProjectorConfig, WidgetOverride};
+use crate::config::{ProjectorAnchor, ProjectorConfig, ProjectorLayout, WidgetOverride};
 
 /// The control file the viewer polls.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,34 +178,57 @@ fn eyezoom_panel(region: Rect) -> Rect {
     )
 }
 
+/// The client options the widget rects depend on: the configured GUI scale and
+/// whether the Unicode font is forced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClientOptions {
+    /// `guiScale`, `0` = auto.
+    pub gui_scale: u32,
+    pub force_unicode_font: bool,
+}
+
 /// The effective GUI scale: the configured ceiling, lowered while the
 /// framebuffer is too small (1.16.1 counts down while `W/s >= 320` and
 /// `H/s >= 240`). `0` (auto) starts at the vanilla maximum 4.
-pub fn effective_gui_scale(window_w: u32, window_h: u32, configured: u32) -> u32 {
-    let mut scale = if configured == 0 {
+///
+/// Like `calculateScaleFactor` in 1.16.1, `forceUnicodeFont` then raises an
+/// odd scale to the next even one, because the Unicode glyphs are 2 px wide.
+pub fn effective_gui_scale(window_w: u32, window_h: u32, options: ClientOptions) -> u32 {
+    let mut scale = if options.gui_scale == 0 {
         4
     } else {
-        configured.max(1)
+        options.gui_scale.max(1)
     };
     while scale > 1 && (window_w / scale < 320 || window_h / scale < 240) {
         scale -= 1;
     }
+    if options.force_unicode_font && scale % 2 == 1 {
+        scale += 1;
+    }
     scale.max(1)
 }
 
-/// Reads `guiScale` from `<minecraft_root>/options.txt`; missing file or line
-/// means auto (`0`).
-pub fn read_gui_scale(minecraft_root: Option<&Path>) -> u32 {
+/// Reads `guiScale` and `forceUnicodeFont` from
+/// `<minecraft_root>/options.txt`; a missing file or line means the default
+/// (auto, no Unicode font).
+pub fn read_client_options(minecraft_root: Option<&Path>) -> ClientOptions {
     let Some(root) = minecraft_root else {
-        return 0;
+        return ClientOptions::default();
     };
     let Ok(text) = std::fs::read_to_string(root.join("options.txt")) else {
-        return 0;
+        return ClientOptions::default();
     };
-    text.lines()
-        .find_map(|line| line.strip_prefix("guiScale:"))
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(0)
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(|value| value.trim())
+    };
+    ClientOptions {
+        gui_scale: value("guiScale:")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+        force_unicode_font: value("forceUnicodeFont:") == Some("true"),
+    }
 }
 
 /// The computed source rects in game-window pixels. The game band needs the
@@ -246,9 +269,13 @@ pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
         // the "C: "/"E: " prefix.
         e_counter: Rect::new(14 * s, 38 * s, 23 * s, 7 * s),
         c_counter: Rect::new(14 * s, 29 * s, 47 * s, 7 * s),
-        // XYZ and Block lines. 210 px keeps clear of the right F3 column
-        // ("Targeted Block", same line) in the 384 px Boat Eye window.
-        coords: Rect::new(2 * s, 92 * s, 210 * s, 16 * s),
+        // XYZ and Block lines, one pixel of padding on every side: the F3
+        // lines are 9 px apart and a glyph is 8 px high, so a tight rect cuts
+        // the top or bottom row, which shows at 2x. The padding is background
+        // and disappears on the black projector. 210 px keeps clear of the
+        // right F3 column ("Targeted Block", same line) in the 384 px Boat Eye
+        // window.
+        coords: Rect::new(s, 90 * s, 212 * s, 19 * s),
     }
 }
 
@@ -478,7 +505,7 @@ fn anchored_dst(
     }
 }
 
-fn free_regions(monitor: (u32, u32), reserved: Option<Rect>) -> Vec<Rect> {
+fn free_regions(monitor: (u32, u32), reserved: Option<Rect>, layout: ProjectorLayout) -> Vec<Rect> {
     let (screen_w, screen_h) = (monitor.0 as i64, monitor.1 as i64);
     let Some(game) = reserved else {
         return vec![Rect::new(0, 0, screen_w, screen_h)];
@@ -487,12 +514,32 @@ fn free_regions(monitor: (u32, u32), reserved: Option<Rect>) -> Vec<Rect> {
     let right = game.right().clamp(0, screen_w);
     let top = game.y.clamp(0, screen_h);
     let bottom = game.bottom().clamp(0, screen_h);
-    let mut regions = vec![
-        Rect::new(0, 0, left, screen_h),
-        Rect::new(right, 0, screen_w - right, screen_h),
-        Rect::new(left, 0, right - left, top),
-        Rect::new(left, bottom, right - left, screen_h - bottom),
-    ];
+    // `auto` picks the side that matches the middle's shape: a middle that is
+    // narrower than the monitor leaves room left and right, a flatter one
+    // above and below.
+    let layout = match layout {
+        ProjectorLayout::Auto => {
+            if game.w.max(0) * screen_h < game.h.max(0) * screen_w {
+                ProjectorLayout::LeftRight
+            } else {
+                ProjectorLayout::AboveBelow
+            }
+        }
+        layout => layout,
+    };
+    let mut regions = match layout {
+        ProjectorLayout::LeftRight => vec![
+            Rect::new(0, 0, left, screen_h),
+            Rect::new(right, 0, screen_w - right, screen_h),
+        ],
+        // Above and below take the full width: nothing goes beside the game.
+        ProjectorLayout::AboveBelow => vec![
+            Rect::new(0, 0, screen_w, top),
+            Rect::new(0, bottom, screen_w, screen_h - bottom),
+        ],
+        // `auto` never gets here; it is resolved above.
+        ProjectorLayout::Auto => Vec::new(),
+    };
     regions.retain(|region| region.w >= 32 && region.h >= 32);
     // Stable sort: equal areas keep left, right, top, bottom.
     regions.sort_by_key(|region| std::cmp::Reverse(region.area()));
@@ -565,7 +612,12 @@ fn row_size(widgets: &[WidgetSpec], row: &[usize], gap: i64, k: u32) -> (i64, i6
 /// The largest shared factor `k >= 1` at which the stacked widgets fit into
 /// 80 % of the region's width and height, with the stack size at that `k`.
 /// Widgets with an explicit zoom keep it; if all of them have one, only
-/// `k = 1` is tried.
+/// `k = 1` is tried. `k` is capped at 2: `k = 1` already draws the F3 text 8x,
+/// so 16x (112 px high at 1080p) is plenty; without the cap a lone counter
+/// grows until it fills the strip and becomes unreadable as text.
+/// The largest shared zoom factor of a stack, see [`stack_layout`].
+const MAX_STACK_K: u32 = 2;
+
 fn stack_layout(
     widgets: &[WidgetSpec],
     stack: &[usize],
@@ -591,7 +643,7 @@ fn stack_layout(
         |(width, height): (i64, i64)| width * 5 <= region.w * 4 && height * 5 <= region.h * 4;
     let grows = stack.iter().any(|index| widgets[*index].zoom.is_none());
     let mut best = None;
-    for k in 1..=64 {
+    for k in 1..=MAX_STACK_K {
         let candidate = size(k);
         if !fits(candidate) {
             break;
@@ -602,6 +654,146 @@ fn stack_layout(
         }
     }
     best
+}
+
+/// The pie and, if shown, its legend in `region`: the pie at the fractional
+/// size that fills 80 % of the region (at most 2x, so a chart never gets
+/// absurd), the legend at the largest integer zoom that fits. `None` when not
+/// even a small pie fits, so the caller can keep the usual drop warning.
+fn place_pie_group(
+    widgets: &[WidgetSpec],
+    pie: usize,
+    percent: Option<usize>,
+    region: Rect,
+    gap: i64,
+) -> Option<Vec<(usize, PlacedPane)>> {
+    let spec = &widgets[pie];
+    let (source_w, source_h) = (spec.src.w.max(1) as f64, (spec.src.h * 2).max(1) as f64);
+    let factor = (region.w as f64 * 0.8 / source_w)
+        .min(region.h as f64 * 0.8 / source_h)
+        .min(2.0);
+    // Below half size the chart is unreadable; the caller drops it with a
+    // warning instead.
+    if factor < 0.5 {
+        return None;
+    }
+    let size = [
+        (source_w * factor).round().max(1.0) as i64,
+        (source_h * factor).round().max(1.0) as i64,
+    ];
+    let legend = percent.and_then(|index| {
+        stack_layout(widgets, &[index], region, gap)
+            .map(|(k, (w, h))| (index, stack_zoom(&widgets[index], k), w, h))
+    });
+    let width = size[0] + legend.map_or(0, |(_, _, w, _)| gap + w);
+    let height = size[1].max(legend.map_or(0, |(_, _, _, h)| h));
+    let left = region.x + (region.w - width) / 2;
+    let top = region.y + (region.h - height) / 2;
+    let mut panes = vec![(
+        pie,
+        PlacedPane {
+            name: spec.name.clone(),
+            src: spec.src,
+            dst: [left, top + (height - size[1]) / 2],
+            scale: None,
+            size: Some(size),
+            cursor: spec.cursor,
+            overlay: spec.overlay.clone(),
+            overlay_width: spec.overlay_width,
+            overlay_box_height: None,
+        },
+    )];
+    if let Some((index, zoom, _w, h)) = legend {
+        panes.push((
+            index,
+            stacked_pane(
+                &widgets[index],
+                [left + size[0] + gap, top + (height - h) / 2],
+                zoom,
+            ),
+        ));
+    }
+    Some(panes)
+}
+
+/// Places the text widgets across a wide, flat region (above or below the
+/// game): coordinates at the left edge, the E counter in the middle, the C
+/// counter at the right edge, all on the edge that faces the game. The E
+/// counter gets the largest zoom that still fits between the others. `None`
+/// when the region is not flat, a widget is not one of the three, or nothing
+/// fits, so the caller falls back to the usual stack.
+fn place_spread(
+    widgets: &[WidgetSpec],
+    stack: &[usize],
+    region: Rect,
+    game: Option<Rect>,
+    gap: i64,
+) -> Option<Vec<(usize, PlacedPane)>> {
+    if stack.is_empty() || region.w < region.h * 3 {
+        return None;
+    }
+    if stack.iter().any(|index| {
+        !matches!(
+            widgets[*index].builtin,
+            Some(Builtin::Coords | Builtin::ECounter | Builtin::CCounter)
+        )
+    }) {
+        return None;
+    }
+    let find = |builtin: Builtin| {
+        stack
+            .iter()
+            .copied()
+            .find(|index| widgets[*index].builtin == Some(builtin))
+    };
+    // The edge of the region that touches the game.
+    let above = game.is_some_and(|game| region.bottom() <= game.y);
+    let below = game.is_some_and(|game| region.y >= game.bottom());
+    // Keep a gap to the window: the text should sit near it, not touch it.
+    let margin = gap;
+    let top = |h: i64| {
+        if above {
+            region.bottom() - h - margin
+        } else if below {
+            region.y + margin
+        } else {
+            region.y + (region.h - h) / 2
+        }
+    };
+    let size = |index: usize, k: u32| {
+        let spec = &widgets[index];
+        let zoom = stack_zoom(spec, k);
+        (spec.target(zoom), zoom)
+    };
+
+    // The coordinates get 3x here, one step above their 2x stack zoom: a flat
+    // strip has the room beside the E counter, the 768 px Boat Eye panel strip
+    // does not.
+    let left = find(Builtin::Coords).map(|index| {
+        let spec = &widgets[index];
+        let zoom = spec.zoom.unwrap_or([3, 3]);
+        let (w, h) = spec.target(zoom);
+        (index, [region.x + gap, top(h)], w, zoom)
+    });
+    let right = find(Builtin::CCounter).map(|index| {
+        let ((w, h), zoom) = size(index, 1);
+        (index, [region.right() - gap - w, top(h)], w, zoom)
+    });
+    let left_edge = left.map_or(i64::MIN, |(_, [x, _], w, _)| x + w + gap);
+    let right_edge = right.map_or(i64::MAX, |(_, [x, _], _, _)| x - gap);
+    let middle = find(Builtin::ECounter).and_then(|index| {
+        [2, 1].into_iter().find_map(|k| {
+            let ((w, h), zoom) = size(index, k);
+            let x = region.x + (region.w - w) / 2;
+            (x >= left_edge && x + w <= right_edge).then(|| (index, [x, top(h)], w, zoom))
+        })
+    });
+
+    let mut panes = Vec::new();
+    for (index, dst, _w, zoom) in left.into_iter().chain(right).chain(middle) {
+        panes.push((index, stacked_pane(&widgets[index], dst, zoom)));
+    }
+    Some(panes)
 }
 
 fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane {
@@ -623,13 +815,15 @@ fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane 
 /// `game_rect` is the space the game window occupies (see [`game_rect`]); the
 /// built-in widgets share the free regions around it. Widgets with an explicit
 /// anchor and custom widgets are placed exactly as configured and may overlap
-/// the automatic ones. The returned warnings are meant for the log (once per
+/// the automatic ones. `layout` limits the free regions (see
+/// [`ProjectorLayout`]). The returned warnings are meant for the log (once per
 /// mode switch).
 pub fn place(
     mode: &str,
     monitor: (u32, u32),
     game: Option<Rect>,
     widgets: &[WidgetSpec],
+    layout: ProjectorLayout,
 ) -> (Vec<PlacedPane>, Vec<String>) {
     let mut warnings = Vec::new();
     let mut placed: Vec<Option<PlacedPane>> = vec![None; widgets.len()];
@@ -710,7 +904,7 @@ pub fn place(
         }
     }
 
-    let regions = free_regions(monitor, reserved);
+    let regions = free_regions(monitor, reserved, layout);
 
     // EyeZoom takes the largest region with Toolscreen's panel formula.
     let mut below_eye = None;
@@ -769,22 +963,63 @@ pub fn place(
         }
     }
 
+    let gap = ((24.0 * monitor.1 as f64 / 1080.0).round() as i64).max(0);
+    let eye_region = eye_index.and_then(|_| (!regions.is_empty()).then_some(0));
     // The stack (E and C counter, pie with percentages) takes the next region,
     // or without EyeZoom the largest one; on a tie right before left (Toolscreen
     // keeps these right of the game) and top before bottom.
+    let stack_index = if eye_index.is_some() {
+        (!regions.is_empty()).then(|| 1.min(regions.len() - 1))
+    } else {
+        let largest = regions
+            .iter()
+            .map(|region| region.area())
+            .max()
+            .unwrap_or(0);
+        regions
+            .iter()
+            .enumerate()
+            .filter(|(_, region)| region.area() == largest)
+            .min_by_key(|(_, region)| (std::cmp::Reverse(region.x), region.y))
+            .map(|(index, _)| index)
+    };
+
+    // The pie is drawn 2x its source height (338 px at 1080p) and does not fit
+    // a flat strip next to the counter rows. If it does not fit as part of the
+    // stack, it moves to another free region and is drawn at a fractional
+    // size: a chart does not need square pixels, unlike the F3 text.
+    if let Some(pie) = auto(Builtin::Pie) {
+        if let Some(index) = stack_index {
+            if stack_layout(widgets, &stack, regions[index], gap).is_none() {
+                let free = (0..regions.len()).find(|candidate| {
+                    Some(*candidate) != stack_index && Some(*candidate) != eye_region
+                });
+                let percent = auto(Builtin::PiePercent);
+                if let Some(panes) =
+                    free.and_then(|free| place_pie_group(widgets, pie, percent, regions[free], gap))
+                {
+                    for (index, pane) in panes {
+                        placed[index] = Some(pane);
+                    }
+                    stack.retain(|index| *index != pie && Some(*index) != percent);
+                }
+            }
+        }
+    }
+
+    // A wide, flat region has room beside the text: coordinates left, the E
+    // counter in the middle, the C counter right, all on the game's edge.
+    if let Some(region) = stack_index.map(|index| regions[index]) {
+        if let Some(panes) = place_spread(widgets, &stack, region, reserved, gap) {
+            for (index, pane) in panes {
+                placed[index] = Some(pane);
+            }
+            stack.clear();
+        }
+    }
+
     if !stack.is_empty() {
-        let region = if eye_index.is_some() {
-            regions.get(1).or(regions.first()).copied()
-        } else {
-            let largest = regions.first().map(Rect::area).unwrap_or(0);
-            regions
-                .iter()
-                .filter(|region| region.area() == largest)
-                .min_by_key(|region| (std::cmp::Reverse(region.x), region.y))
-                .copied()
-        };
-        let gap = ((24.0 * monitor.1 as f64 / 1080.0).round() as i64).max(0);
-        let Some(region) = region else {
+        let Some(region) = stack_index.map(|index| regions[index]) else {
             for index in stack {
                 warnings.push(format!(
                     "{} does not fit in mode {mode}",
@@ -977,6 +1212,18 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
+    /// The effective scale without a forced Unicode font.
+    fn scale(window_w: u32, window_h: u32, gui_scale: u32) -> u32 {
+        effective_gui_scale(
+            window_w,
+            window_h,
+            ClientOptions {
+                gui_scale,
+                force_unicode_font: false,
+            },
+        )
+    }
+
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
     }
@@ -1016,7 +1263,7 @@ mod tests {
 
     #[test]
     fn sources_assume_gui_scale_one_on_the_boat_eye_window() {
-        let sources = sources(384, 16384, effective_gui_scale(384, 16384, 0));
+        let sources = sources(384, 16384, scale(384, 16384, 0));
         assert_eq!(sources.eye_zoom, Rect::new(177, 7542, 30, 1300));
         assert_eq!(sources.e_counter, Rect::new(14, 38, 23, 7));
         assert_eq!(sources.pie, Rect::new(54, 15984, 319, 169));
@@ -1024,7 +1271,7 @@ mod tests {
 
     #[test]
     fn sources_for_the_tall_window() {
-        let sources = sources(350, 750, effective_gui_scale(350, 750, 3));
+        let sources = sources(350, 750, scale(350, 750, 3));
         assert_eq!(sources.eye_zoom, Rect::new(160, 0, 30, 750));
         assert_eq!(sources.e_counter, Rect::new(14, 38, 23, 7));
         assert_eq!(sources.pie, Rect::new(20, 350, 319, 169));
@@ -1032,35 +1279,69 @@ mod tests {
 
     #[test]
     fn only_the_e_counter_scales_with_the_gui() {
-        let full = sources(1920, 1080, effective_gui_scale(1920, 1080, 2));
+        let full = sources(1920, 1080, scale(1920, 1080, 2));
         assert_eq!(full.e_counter, Rect::new(28, 76, 46, 14));
         assert_eq!(full.pie, Rect::new(1590, 680, 319, 169));
         assert_eq!(full.c_counter, Rect::new(28, 58, 94, 14));
-        assert_eq!(full.coords, Rect::new(4, 184, 420, 32));
+        assert_eq!(full.coords, Rect::new(2, 180, 424, 38));
         assert_eq!(full.pie_percent, Rect::new(1828, 860, 11, 31));
-        let wide = sources(1920, 420, effective_gui_scale(1920, 420, 3));
+        let wide = sources(1920, 420, scale(1920, 420, 3));
         assert_eq!(wide.pie, Rect::new(1590, 20, 319, 169));
     }
 
     #[test]
     fn the_effective_gui_scale_is_clamped_by_the_window() {
-        assert_eq!(effective_gui_scale(384, 16384, 0), 1);
-        assert_eq!(effective_gui_scale(384, 16384, 4), 1);
-        assert_eq!(effective_gui_scale(350, 750, 0), 1);
-        assert_eq!(effective_gui_scale(1920, 1080, 3), 3);
-        assert_eq!(effective_gui_scale(1920, 1080, 0), 4);
+        assert_eq!(scale(384, 16384, 0), 1);
+        assert_eq!(scale(384, 16384, 4), 1);
+        assert_eq!(scale(350, 750, 0), 1);
+        assert_eq!(scale(1920, 1080, 3), 3);
+        assert_eq!(scale(1920, 1080, 0), 4);
+    }
+
+    #[test]
+    fn the_unicode_font_rounds_an_odd_scale_up() {
+        let unicode = |gui_scale| ClientOptions {
+            gui_scale,
+            force_unicode_font: true,
+        };
+        // 3 becomes 4, 2 stays 2, and auto (4) stays 4.
+        assert_eq!(effective_gui_scale(1920, 1080, unicode(3)), 4);
+        assert_eq!(effective_gui_scale(1920, 1080, unicode(2)), 2);
+        assert_eq!(effective_gui_scale(1920, 1080, unicode(0)), 4);
+        // A scale the window clamps down to 1 is still odd, so it also doubles:
+        // that is what 1.16.1 does with the Unicode font.
+        assert_eq!(effective_gui_scale(350, 750, unicode(3)), 2);
     }
 
     #[test]
     fn a_missing_options_file_means_auto_scale() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(read_gui_scale(Some(root.path())), 0);
-        assert_eq!(read_gui_scale(None), 0);
+        assert_eq!(
+            read_client_options(Some(root.path())),
+            ClientOptions::default()
+        );
+        assert_eq!(read_client_options(None), ClientOptions::default());
 
         std::fs::write(root.path().join("options.txt"), "fov:70\nguiScale:3\n").unwrap();
-        assert_eq!(read_gui_scale(Some(root.path())), 3);
-        std::fs::write(root.path().join("options.txt"), "guiScale:0\n").unwrap();
-        assert_eq!(read_gui_scale(Some(root.path())), 0);
+        assert_eq!(
+            read_client_options(Some(root.path())),
+            ClientOptions {
+                gui_scale: 3,
+                force_unicode_font: false
+            }
+        );
+        std::fs::write(
+            root.path().join("options.txt"),
+            "guiScale:0\nforceUnicodeFont:true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_client_options(Some(root.path())),
+            ClientOptions {
+                gui_scale: 0,
+                force_unicode_font: true
+            }
+        );
     }
 
     #[test]
@@ -1084,6 +1365,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(panes.len(), 5);
@@ -1131,15 +1413,16 @@ mod tests {
             geometry.projector,
             game,
             &widget_specs(&settings, &names, &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(panes.len(), 7);
 
         // The strip under the 616x810 panel is (0, 945, 768, 135).
         let coords = by_name(&panes, "coords");
-        assert_eq!(coords.src, Rect::new(2, 92, 210, 16));
+        assert_eq!(coords.src, Rect::new(1, 90, 212, 19));
         assert_eq!(coords.scale, Some([2, 2]));
-        assert_eq!(coords.rect(), Rect::new(174, 996, 420, 32));
+        assert_eq!(coords.rect(), Rect::new(172, 993, 424, 38));
 
         // Rows E, C, pie + percentages: 498 px high, 431 px wide.
         assert_eq!(
@@ -1169,6 +1452,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &["game", "eCounter", "coords"], &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         let e = by_name(&panes, "eCounter");
@@ -1187,6 +1471,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(by_name(&panes, "game").dst, [1088, 0]);
@@ -1215,6 +1500,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &["eCounter", "pie", "piePercent"], &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(panes.len(), 3);
@@ -1230,7 +1516,111 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_window_does_not_fit_the_pie_but_keeps_the_counter() {
+    fn the_layout_limits_where_the_widgets_go() {
+        let settings = ProjectorConfig::default();
+        let geometry = geometry((350, 750), (1920, 1080), (785, 180), (1920, 1080));
+        let specs = build_specs(&settings, &["eCounter", "pie", "piePercent"], &geometry, 1);
+        let tall = game_rect(&geometry, false, true);
+
+        // Left and right: the same as auto for a tall window.
+        let (panes, warnings) = place(
+            "tall",
+            (1920, 1080),
+            tall,
+            &specs,
+            ProjectorLayout::LeftRight,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            by_name(&panes, "eCounter").rect(),
+            Rect::new(1312, 331, 184, 56)
+        );
+
+        // Above and below: only 180 and 150 px high strips; the pie would be
+        // smaller than half its size there, so it is dropped.
+        let (panes, warnings) = place(
+            "tall",
+            (1920, 1080),
+            tall,
+            &specs,
+            ProjectorLayout::AboveBelow,
+        );
+        assert!(
+            warnings.contains(&"pie does not fit in mode tall".to_string()),
+            "{warnings:?}"
+        );
+        assert!(panes.iter().all(|pane| pane.name != "pie"));
+        let e = by_name(&panes, "eCounter");
+        assert!(e.rect().bottom() <= 180, "{:?}", e.rect());
+
+        // Auto: a tall middle is narrower than the monitor, so the same regions
+        // as left and right.
+        let (auto, _) = place("tall", (1920, 1080), tall, &specs, ProjectorLayout::Auto);
+        let (left_right, _) = place(
+            "tall",
+            (1920, 1080),
+            tall,
+            &specs,
+            ProjectorLayout::LeftRight,
+        );
+        assert_eq!(auto, left_right);
+
+        // No middle: the game is not on this monitor and there is no band, so
+        // the whole monitor is free and the stack is centred at twice the size.
+        let (panes, warnings) = place("tall", (1920, 1080), None, &specs, ProjectorLayout::Auto);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            by_name(&panes, "eCounter").rect(),
+            Rect::new(541, 134, 368, 112)
+        );
+        assert_eq!(by_name(&panes, "pie").rect(), Rect::new(541, 270, 638, 676));
+    }
+
+    #[test]
+    fn auto_picks_the_side_from_the_middle() {
+        let settings = ProjectorConfig::default();
+        // Boat Eye: the 384 px band is narrower than the 1920 px monitor, so
+        // the widgets go left and right of it.
+        let eye = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &eye, 1);
+        let band = game_rect(&eye, true, false);
+        let (auto, _) = place(
+            "boat-eye",
+            eye.projector,
+            band,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let (left_right, _) = place(
+            "boat-eye",
+            eye.projector,
+            band,
+            &specs,
+            ProjectorLayout::LeftRight,
+        );
+        assert_eq!(auto, left_right);
+        assert_eq!(by_name(&auto, "game").dst, [768, 0]);
+
+        // A planar window is flatter than the monitor, so above and below.
+        let wide = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
+        let specs = build_specs(&settings, &["eCounter", "pie"], &wide, 1);
+        let game = game_rect(&wide, false, true);
+        let (auto, _) = place("wide", wide.projector, game, &specs, ProjectorLayout::Auto);
+        let (above_below, _) = place(
+            "wide",
+            wide.projector,
+            game,
+            &specs,
+            ProjectorLayout::AboveBelow,
+        );
+        assert_eq!(auto, above_below);
+        // The pie no longer fits beside the counter and gets the other strip
+        // at a fractional size instead of being dropped.
+        assert!(by_name(&auto, "pie").size.is_some());
+    }
+
+    #[test]
+    fn a_wide_window_puts_the_pie_below_and_the_counter_on_the_game_edge() {
         let settings = ProjectorConfig::default();
         let geometry = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
         let game = game_rect(&geometry, false, true);
@@ -1239,12 +1629,48 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &["pie", "eCounter"], &geometry, 1),
+            ProjectorLayout::Auto,
         );
-        assert_eq!(warnings, vec!["pie does not fit in mode wide".to_string()]);
-        assert_eq!(panes.len(), 1);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(panes.len(), 2);
+        // The counter sits on the window's edge, centred, at 2x.
         let e = by_name(&panes, "eCounter");
-        // Without the pie the largest integer zoom is 4x.
-        assert_eq!(e.rect(), Rect::new(592, 53, 736, 224));
+        assert_eq!(e.rect(), Rect::new(776, 194, 368, 112));
+        // The pie is 338 px high at 1:1 and does not fit the 330 px strip with
+        // the counters, so it moves to the other one at a fractional size.
+        let pie = by_name(&panes, "pie");
+        assert_eq!(pie.size, Some([249, 264]));
+        assert_eq!(pie.rect(), Rect::new(835, 783, 249, 264));
+    }
+
+    #[test]
+    fn a_wide_window_spreads_the_text_on_the_game_edge() {
+        let settings = ProjectorConfig::default();
+        let geometry = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
+        let game = game_rect(&geometry, false, true);
+        let specs = build_specs(&settings, &["eCounter", "cCounter", "coords"], &geometry, 1);
+        let (panes, warnings) = place(
+            "wide",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // Above the window: coordinates left, E in the middle (2x), C right,
+        // all a gap above the window's top edge.
+        assert_eq!(
+            by_name(&panes, "coords").rect(),
+            Rect::new(24, 249, 636, 57)
+        );
+        assert_eq!(
+            by_name(&panes, "eCounter").rect(),
+            Rect::new(776, 194, 368, 112)
+        );
+        assert_eq!(
+            by_name(&panes, "cCounter").rect(),
+            Rect::new(1520, 250, 376, 56)
+        );
     }
 
     #[test]
@@ -1262,7 +1688,13 @@ mod tests {
         );
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &["pie", "clock"], &geometry, 1);
-        let (panes, warnings) = place("boat-eye", (1920, 1080), None, &specs);
+        let (panes, warnings) = place(
+            "boat-eye",
+            (1920, 1080),
+            None,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         assert!(warnings.is_empty(), "{warnings:?}");
         let pie = by_name(&panes, "pie");
         // 319x338, centred + (360, 0).
@@ -1282,7 +1714,13 @@ mod tests {
         );
         let geometry = boat_eye_geometry((2560, 1440));
         let specs = build_specs(&settings, &["clock"], &geometry, 1);
-        let (panes, _) = place("boat-eye", (2560, 1440), None, &specs);
+        let (panes, _) = place(
+            "boat-eye",
+            (2560, 1440),
+            None,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         let clock = by_name(&panes, "clock");
         // offset (13, 7), target 200x80.
         assert_eq!(clock.rect(), Rect::new(2347, 1353, 200, 80));
@@ -1298,6 +1736,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &["eyeZoom", "pie"], &geometry, 1),
+            ProjectorLayout::Auto,
         );
         let pie = by_name(&panes, "pie");
         // The automatic stack place stays; the override changes width/height.
@@ -1313,7 +1752,13 @@ mod tests {
         let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
         assert_eq!(specs[0].src, Rect::new(177, 7542, 30, 1300));
         let game = game_rect(&geometry, true, false);
-        let (placed, _) = place("boat-eye", geometry.projector, game, &specs);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         let (control, warnings) = control(&placed, &geometry, "HEADLESS-1");
         assert!(warnings.is_empty(), "{warnings:?}");
         let eye = &control.panes[0];
@@ -1331,7 +1776,13 @@ mod tests {
         let geometry = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
         let specs = build_specs(&settings, &["game", "eyeZoom"], &geometry, 1);
         let game = game_rect(&geometry, false, true);
-        let (placed, warnings) = place("boat-eye", geometry.projector, game, &specs);
+        let (placed, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         assert!(warnings.is_empty(), "{warnings:?}");
         let (control, warnings) = control(&placed, &geometry, "DP-9");
         assert!(
@@ -1395,7 +1846,13 @@ mod tests {
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1);
         let game = game_rect(&geometry, true, false);
-        let (placed, _) = place("boat-eye", geometry.projector, game, &specs);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         let (control, _) = control(&placed, &geometry, "HEADLESS-1");
         let json = control.to_json();
         assert!(!json.contains("\"cursor\":false"), "{json}");
