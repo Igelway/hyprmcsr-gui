@@ -8,9 +8,7 @@ use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_muted, tip};
-use hyprmcsr_core::config::{
-    BindCommands, ModeConfig, ProjectorLayout, ProjectorSelection, Sensitivity,
-};
+use hyprmcsr_core::config::{BindCommands, ModeConfig, ProjectorLayout, Sensitivity};
 use hyprmcsr_core::protocol::Request;
 
 fn sensitivity_text(sensitivity: Option<&Sensitivity>) -> String {
@@ -35,17 +33,9 @@ fn mode_extras(mode: &ModeConfig) -> String {
         parts.push("virtual output".to_string());
     }
     match &mode.projector {
-        Some(ProjectorSelection::Off(false)) => parts.push("projector: none".to_string()),
-        Some(ProjectorSelection::Widgets(names)) => {
-            parts.push(format!("projector: {}", names.join(", ")));
-        }
-        Some(ProjectorSelection::Setup(setup)) if setup.widgets.is_empty() => {
-            parts.push("projector: none".to_string());
-        }
-        Some(ProjectorSelection::Setup(setup)) => {
-            parts.push(format!("projector: {}", setup.widget_names().join(", ")));
-        }
-        Some(ProjectorSelection::Off(true)) | None => {}
+        Some(setup) if setup.widgets.is_empty() => parts.push("projector: none".to_string()),
+        Some(setup) => parts.push(format!("projector: {}", setup.widget_names().join(", "))),
+        None => {}
     }
     if let Some(layout) = mode
         .projector_layout
@@ -789,8 +779,8 @@ mod tests {
     use crate::app::Shared;
     use crate::settings::Data;
     use hyprmcsr_core::config::{
-        Command, ModeConfig, ModeProjector, ModeSwitch, Profile, ProjectorAnchor,
-        ProjectorSelection, ProjectorWidget, Sensitivity,
+        Command, ModeConfig, ModeProjector, ModeSwitch, Profile, ProjectorAnchor, ProjectorWidget,
+        Sensitivity,
     };
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -1079,10 +1069,19 @@ mod tests {
     fn saving_the_form_preserves_the_projector_selection() {
         let mode = ModeConfig {
             size: Some("350x750".into()),
-            projector: Some(ProjectorSelection::Widgets(vec![
-                "game".into(),
-                "eyeZoom".into(),
-            ])),
+            projector: Some(ModeProjector {
+                widgets: vec![
+                    ProjectorWidget {
+                        name: "game".into(),
+                        ..ProjectorWidget::default()
+                    },
+                    ProjectorWidget {
+                        name: "eyeZoom".into(),
+                        ..ProjectorWidget::default()
+                    },
+                ],
+                ..ModeProjector::default()
+            }),
             projector_layout: Some(ProjectorLayout::LeftRight),
             ..Default::default()
         };
@@ -1101,11 +1100,8 @@ mod tests {
         let mode = &data.config.as_ref().expect("profile").mode_switch.modes["tall"];
         assert_eq!(mode.size.as_deref(), Some("400x800"));
         assert_eq!(
-            mode.projector,
-            Some(ProjectorSelection::Widgets(vec![
-                "game".into(),
-                "eyeZoom".into()
-            ]))
+            mode.projector.as_ref().map(ModeProjector::widget_names),
+            Some(vec!["game".to_string(), "eyeZoom".to_string()])
         );
         assert_eq!(mode.projector_layout, Some(ProjectorLayout::LeftRight));
         assert_eq!(
@@ -1118,7 +1114,13 @@ mod tests {
     fn renaming_a_mode_preserves_its_projector_selection() {
         let mode = ModeConfig {
             size: Some("350x750".into()),
-            projector: Some(ProjectorSelection::Off(false)),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "pie".into(),
+                    ..ProjectorWidget::default()
+                }],
+                ..ModeProjector::default()
+            }),
             projector_layout: Some(ProjectorLayout::AboveBelow),
             ..Default::default()
         };
@@ -1135,7 +1137,10 @@ mod tests {
 
         assert!(shared.error_text().is_empty(), "{}", shared.error_text());
         let mode = &data.config.as_ref().expect("profile").mode_switch.modes["wide"];
-        assert_eq!(mode.projector, Some(ProjectorSelection::Off(false)));
+        assert_eq!(
+            mode.projector.as_ref().map(ModeProjector::widget_names),
+            Some(vec!["pie".to_string()])
+        );
         assert_eq!(mode.projector_layout, Some(ProjectorLayout::AboveBelow));
     }
 
@@ -1163,7 +1168,7 @@ mod tests {
         let mode = ModeConfig {
             size: Some("384x16384".into()),
             virtual_output: Some(true),
-            projector: Some(ProjectorSelection::Setup(setup.clone())),
+            projector: Some(setup.clone()),
             projector_layout: Some(ProjectorLayout::LeftRight),
             ..Default::default()
         };
@@ -1182,7 +1187,7 @@ mod tests {
         assert!(shared.error_text().is_empty(), "{}", shared.error_text());
         let mode = &data.config.as_ref().expect("profile").mode_switch.modes["wide"];
         assert_eq!(mode.size.as_deref(), Some("400x800"));
-        assert_eq!(mode.projector, Some(ProjectorSelection::Setup(setup)));
+        assert_eq!(mode.projector, Some(setup));
         assert_eq!(mode.projector_layout, Some(ProjectorLayout::LeftRight));
         assert_eq!(mode.virtual_output, Some(true));
         assert!(mode_extras(mode).contains("projector: game, pie"));

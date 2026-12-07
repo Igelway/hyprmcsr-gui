@@ -15,7 +15,7 @@ use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     CustomWidget, ModeConfig, ModeProjector, Profile, ProjectorAnchor, ProjectorConfig,
-    ProjectorLayout, ProjectorSelection, ProjectorWidget,
+    ProjectorLayout, ProjectorWidget,
 };
 use hyprmcsr_core::protocol::MonitorInfo;
 
@@ -444,26 +444,15 @@ pub struct ModeDraft {
 }
 
 impl ModeDraft {
-    fn from_mode(profile: &Profile, name: &str, mode: &ModeConfig) -> Self {
+    fn from_mode(mode: &ModeConfig) -> Self {
         let (widgets, custom, background, extra) = match mode.projector.as_ref() {
-            Some(ProjectorSelection::Setup(setup)) => (
+            Some(setup) => (
                 setup.widgets.clone(),
                 setup.custom.clone(),
                 setup.background.clone().unwrap_or_default(),
                 setup.extra.clone(),
             ),
-            Some(ProjectorSelection::Off(_)) => {
-                (Vec::new(), Vec::new(), String::new(), BTreeMap::new())
-            }
-            Some(ProjectorSelection::Widgets(_)) | None => match profile.projector_setup(name) {
-                Some(setup) => (
-                    setup.widgets,
-                    setup.custom,
-                    setup.background.unwrap_or_default(),
-                    setup.extra,
-                ),
-                None => (Vec::new(), Vec::new(), String::new(), BTreeMap::new()),
-            },
+            None => (Vec::new(), Vec::new(), String::new(), BTreeMap::new()),
         };
         Self {
             widgets,
@@ -627,7 +616,7 @@ impl Tab {
         self.advanced_open = false;
         self.mode_drafts.clear();
         for (name, mode) in &profile.mode_switch.modes {
-            let mut draft = ModeDraft::from_mode(profile, name, mode);
+            let mut draft = ModeDraft::from_mode(mode);
             draft.base_preset =
                 preset_matches(&draft, self.effective_virtual(&draft)).map(str::to_string);
             self.mode_drafts.insert(name.clone(), draft);
@@ -1164,10 +1153,6 @@ impl Tab {
             enabled: (!enabled).then_some(false),
             monitor,
             fps,
-            widgets: None,
-            background: None,
-            overrides: BTreeMap::new(),
-            custom: Vec::new(),
             extra: self.global_extra.clone(),
         };
         let had_block = self.had_block;
@@ -1179,15 +1164,11 @@ impl Tab {
 
         data.begin_save();
         let profile = data.config.as_mut().expect("profile checked above");
-        profile.migrate_legacy_projector();
         for (name, draft) in drafts {
             let Some(mode) = profile.mode_switch.modes.get_mut(&name) else {
                 continue;
             };
-            let legacy_selection = matches!(mode.projector, Some(ProjectorSelection::Widgets(_)));
-            // A draft synced while the switch was off has no widgets for a bare
-            // legacy list; leave that selection untouched instead of wiping it.
-            if !draft.dirty && (!legacy_selection || draft.widgets.is_empty()) {
+            if !draft.dirty {
                 continue;
             }
             mode.projector = Some(setup_selection(&draft));
@@ -1964,7 +1945,7 @@ impl Tab {
     }
 }
 
-fn setup_selection(draft: &ModeDraft) -> ProjectorSelection {
+fn setup_selection(draft: &ModeDraft) -> ModeProjector {
     let background = {
         let raw = draft.background.trim();
         if raw.is_empty() {
@@ -1973,12 +1954,12 @@ fn setup_selection(draft: &ModeDraft) -> ProjectorSelection {
             Some(expand_path(raw).display().to_string())
         }
     };
-    ProjectorSelection::Setup(ModeProjector {
+    ModeProjector {
         widgets: draft.widgets.clone(),
         background,
         custom: draft.custom.clone(),
         extra: draft.extra.clone(),
-    })
+    }
 }
 
 /// Approximate on-projector size (pixels) of a built-in widget at its default
@@ -2164,7 +2145,7 @@ mod tests {
             size: Some("384x16384".into()),
             virtual_output: Some(true),
             projector_layout: Some(ProjectorLayout::LeftRight),
-            projector: Some(ProjectorSelection::Setup(ModeProjector {
+            projector: Some(ModeProjector {
                 widgets: vec![
                     ProjectorWidget {
                         name: "game".into(),
@@ -2181,7 +2162,7 @@ mod tests {
                 background: Some("/home/player/bg.png".into()),
                 custom: vec![custom_widget("clock")],
                 extra: BTreeMap::new(),
-            })),
+            }),
             ..ModeConfig::default()
         }
     }
@@ -2215,8 +2196,6 @@ mod tests {
             projector: Some(ProjectorConfig {
                 monitor: Some("DP-2".into()),
                 fps: Some(144),
-                widgets: Some(vec!["game".into()]),
-                background: Some("/old/bg.png".into()),
                 ..ProjectorConfig::default()
             }),
             ..Profile::default()
@@ -2233,46 +2212,6 @@ mod tests {
         for legacy in ["widgets", "background", "overrides", "custom"] {
             assert!(!projector.contains_key(legacy), "{projector:?}");
         }
-    }
-
-    #[test]
-    fn legacy_global_fields_migrate_into_the_modes_on_save() {
-        let mut data = data_with(Profile {
-            projector: Some(ProjectorConfig {
-                enabled: None,
-                monitor: Some("DP-2".into()),
-                fps: None,
-                background: Some("/home/player/bg.png".into()),
-                widgets: Some(vec!["game".into(), "clock".into()]),
-                overrides: BTreeMap::new(),
-                custom: vec![custom_widget("clock")],
-                extra: BTreeMap::new(),
-            }),
-            mode_switch: ModeSwitch {
-                modes: BTreeMap::from([(
-                    "boat".to_string(),
-                    ModeConfig {
-                        size: Some("384x16384".into()),
-                        virtual_output: Some(true),
-                        ..ModeConfig::default()
-                    },
-                )]),
-                ..ModeSwitch::default()
-            },
-            ..Profile::default()
-        });
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        assert_eq!(tab.mode_drafts["boat"].widget_names(), ["game", "clock"]);
-
-        let shared = save(&mut tab, &mut data);
-        assert!(shared.busy, "{}", shared.error_text());
-        let profile = data.config.as_ref().unwrap();
-        assert!(!profile.projector.as_ref().unwrap().has_legacy_projector());
-        let setup = profile.projector_setup("boat").unwrap();
-        assert_eq!(setup.widget_names(), ["game", "clock"]);
-        assert_eq!(setup.background.as_deref(), Some("/home/player/bg.png"));
-        assert_eq!(setup.custom[0].name, "clock");
     }
 
     #[test]
@@ -2293,11 +2232,10 @@ mod tests {
         let profile = data.config.as_ref().unwrap();
         // Only the global flag changes; the complete per-mode setup survives.
         assert_eq!(profile.projector_settings().enabled, Some(false));
-        let selection = &profile.mode_switch.modes["boat"].projector;
-        let setup = match selection {
-            Some(ProjectorSelection::Setup(setup)) => setup,
-            other => panic!("expected the untouched setup, got {other:?}"),
-        };
+        let setup = profile.mode_switch.modes["boat"]
+            .projector
+            .as_ref()
+            .expect("mode setup kept");
         assert_eq!(setup.widget_names(), ["game", "pie"]);
         assert_eq!(setup.background.as_deref(), Some("/home/player/bg.png"));
         assert_eq!(setup.custom[0].name, "clock");
@@ -2335,43 +2273,6 @@ mod tests {
         assert_eq!(
             profile.mode_switch.modes["boat"].projector,
             setup_mode().projector
-        );
-    }
-
-    #[test]
-    fn turning_on_keeps_a_bare_legacy_mode_selection() {
-        let mut profile = Profile::default();
-        profile.mode_switch.modes.insert(
-            "boat".into(),
-            ModeConfig {
-                size: Some("384x16384".into()),
-                projector: Some(ProjectorSelection::Widgets(vec![
-                    "game".into(),
-                    "pie".into(),
-                ])),
-                ..ModeConfig::default()
-            },
-        );
-        profile.projector = Some(ProjectorConfig {
-            enabled: Some(false),
-            ..ProjectorConfig::default()
-        });
-        let mut data = data_with(profile);
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-
-        let _ = tab.update(Message::Toggle(true), &mut data, &mut Shared::default());
-        let shared = save(&mut tab, &mut data);
-        assert!(shared.busy, "{}", shared.error_text());
-
-        let profile = data.config.as_ref().unwrap();
-        assert_eq!(profile.projector_settings().enabled, None);
-        assert_eq!(
-            profile.mode_switch.modes["boat"].projector,
-            Some(ProjectorSelection::Widgets(vec![
-                "game".into(),
-                "pie".into()
-            ]))
         );
     }
 
@@ -2533,7 +2434,7 @@ mod tests {
 
         assert!(shared.busy, "{}", shared.error_text());
         let mode = &data.config.as_ref().unwrap().mode_switch.modes["boat"];
-        assert!(matches!(mode.projector, Some(ProjectorSelection::Setup(_))));
+        assert!(mode.projector.is_some());
         assert_eq!(mode.virtual_output, Some(true));
     }
 
