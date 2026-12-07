@@ -1781,14 +1781,19 @@ impl Tab {
             "Editor paused and hidden; every mode setup is kept. Save turns the projector off."
         };
         let mut header = column![
-            text("Projector").size(17),
+            row![
+                text("Projector").size(18),
+                space::horizontal(),
+                toggler(self.enabled)
+                    .label("Show the projector during a session")
+                    .on_toggle(Message::Toggle),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
             t_muted("Draw widgets of the game window on a second monitor.").size(12),
-            toggler(self.enabled)
-                .label("Show the projector during a session")
-                .on_toggle(Message::Toggle),
             t_muted(status_note).size(11),
         ]
-        .spacing(10);
+        .spacing(6);
         if toggle_unsaved {
             header =
                 header.push(t_warn("Unsaved on/off change - press Save to apply it.").size(11));
