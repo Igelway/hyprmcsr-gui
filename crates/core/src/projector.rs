@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ProjectorAnchor, ProjectorConfig, ProjectorLayout, WidgetOverride};
+use crate::config::{ModeProjector, ProjectorAnchor, ProjectorLayout};
 
 /// The control file the viewer polls.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -343,20 +343,17 @@ impl WidgetSpec {
     }
 }
 
-/// Builds the widget list for a mode from the global settings and the mode's
-/// widget names. A source override replaces the computed rect.
-pub fn widget_specs(
-    settings: &ProjectorConfig,
-    names: &[String],
-    geometry: &Geometry,
-    gui_scale: u32,
-) -> Vec<WidgetSpec> {
+/// Builds the widget list for a mode from its complete per-mode setup. Each
+/// widget carries its own position and size fields; a source override replaces
+/// the computed rect.
+pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) -> Vec<WidgetSpec> {
     let computed = sources(geometry.window.0, geometry.window.1, gui_scale);
     let mut specs = Vec::new();
-    for name in names {
+    for widget in &setup.widgets {
+        let name = &widget.name;
         let builtin = Builtin::from_name(name);
-        let custom = settings.custom.iter().find(|custom| &custom.name == name);
-        let (src, mut cursor, overlay, mut overlay_width, mut anchor, mut offset, mut zoom) =
+        let custom = setup.custom.iter().find(|custom| &custom.name == name);
+        let (mut src, mut cursor, overlay, mut overlay_width, mut anchor, mut offset, mut zoom) =
             match (builtin, custom) {
                 (Some(Builtin::Game), _) => (band(geometry), true, None, None, None, [0, 0], None),
                 (Some(Builtin::EyeZoom), _) => (
@@ -396,21 +393,24 @@ pub fn widget_specs(
                 (None, None) => continue,
             };
 
-        let over = settings.overrides.get(name);
-        if let Some(over) = over {
-            apply_override(
-                over,
-                &mut cursor,
-                &mut overlay_width,
-                &mut anchor,
-                &mut offset,
-                &mut zoom,
-            );
+        if let Some(value) = widget.src {
+            src = Rect::from_array(value);
         }
-        let src = over
-            .and_then(|over| over.src)
-            .map(Rect::from_array)
-            .unwrap_or(src);
+        if let Some(value) = widget.cursor {
+            cursor = value;
+        }
+        if let Some(value) = widget.overlay_width {
+            overlay_width = Some(value);
+        }
+        if let Some(value) = widget.anchor {
+            anchor = Some(value);
+        }
+        if let Some(value) = widget.offset {
+            offset = [value[0] as i64, value[1] as i64];
+        }
+        if let Some(value) = widget.zoom {
+            zoom = Some(value);
+        }
         specs.push(WidgetSpec {
             name: name.clone(),
             builtin,
@@ -424,31 +424,6 @@ pub fn widget_specs(
         });
     }
     specs
-}
-
-fn apply_override(
-    over: &WidgetOverride,
-    cursor: &mut bool,
-    overlay_width: &mut Option<u32>,
-    anchor: &mut Option<ProjectorAnchor>,
-    offset: &mut [i64; 2],
-    zoom: &mut Option<[u32; 2]>,
-) {
-    if let Some(value) = over.cursor {
-        *cursor = value;
-    }
-    if let Some(value) = over.overlay_width {
-        *overlay_width = Some(value);
-    }
-    if let Some(value) = over.anchor {
-        *anchor = Some(value);
-    }
-    if let Some(value) = over.offset {
-        *offset = [value[0] as i64, value[1] as i64];
-    }
-    if let Some(value) = over.zoom {
-        *zoom = Some(value);
-    }
 }
 
 /// A pane after placement, still in game-window pixels; [`control`] applies the
@@ -1202,7 +1177,7 @@ pub fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{DEFAULT_PROJECTOR_WIDGETS, ProjectorSelection};
+    use crate::config::{DEFAULT_PROJECTOR_WIDGETS, ModeProjector, ProjectorWidget};
 
     fn geometry(
         window: (u32, u32),
@@ -1218,7 +1193,7 @@ mod tests {
         }
     }
 
-    fn settings(json: &str) -> ProjectorConfig {
+    fn settings(json: &str) -> ModeProjector {
         serde_json::from_str(json).unwrap()
     }
 
@@ -1234,17 +1209,28 @@ mod tests {
         )
     }
 
-    fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| name.to_string()).collect()
-    }
-
     fn build_specs(
-        settings: &ProjectorConfig,
+        settings: &ModeProjector,
         widget_names: &[&str],
         geometry: &Geometry,
         gui_scale: u32,
     ) -> Vec<WidgetSpec> {
-        widget_specs(settings, &names(widget_names), geometry, gui_scale)
+        let mut setup = settings.clone();
+        setup.widgets = widget_names
+            .iter()
+            .map(|name| {
+                settings
+                    .widgets
+                    .iter()
+                    .find(|widget| widget.name == *name)
+                    .cloned()
+                    .unwrap_or_else(|| ProjectorWidget {
+                        name: (*name).to_string(),
+                        ..ProjectorWidget::default()
+                    })
+            })
+            .collect();
+        widget_specs(&setup, geometry, gui_scale)
     }
 
     fn by_name<'a>(panes: &'a [PlacedPane], name: &str) -> &'a PlacedPane {
@@ -1356,7 +1342,7 @@ mod tests {
 
     #[test]
     fn an_override_source_replaces_the_computed_rect() {
-        let settings = settings(r#"{"overrides": {"eCounter": {"src": [20, 40, 30, 8]}}}"#);
+        let settings = settings(r#"{"widgets": [{"name": "eCounter", "src": [20, 40, 30, 8]}]}"#);
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &["eCounter"], &geometry, 1);
         assert_eq!(specs[0].src, Rect::new(20, 40, 30, 8));
@@ -1367,7 +1353,7 @@ mod tests {
 
     #[test]
     fn boat_eye_default_layout_on_1080p() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = boat_eye_geometry((1920, 1080));
         let game = game_rect(&geometry, true, false);
         let (panes, warnings) = place(
@@ -1413,16 +1399,19 @@ mod tests {
     #[test]
     fn all_widgets_on_1080p_put_the_coordinates_under_the_eye_zoom() {
         let settings = settings(
-            r#"{"widgets": ["game", "eyeZoom", "pie", "piePercent", "eCounter", "cCounter", "coords"]}"#,
+            r#"{"widgets": [
+                {"name": "game"}, {"name": "eyeZoom"}, {"name": "pie"},
+                {"name": "piePercent"}, {"name": "eCounter"},
+                {"name": "cCounter"}, {"name": "coords"}
+            ]}"#,
         );
         let geometry = boat_eye_geometry((1920, 1080));
         let game = game_rect(&geometry, true, false);
-        let names = settings.widgets.clone().unwrap_or_default();
         let (panes, warnings) = place(
             "boat-eye",
             geometry.projector,
             game,
-            &widget_specs(&settings, &names, &geometry, 1),
+            &widget_specs(&settings, &geometry, 1),
             ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1454,7 +1443,7 @@ mod tests {
 
     #[test]
     fn without_the_eye_zoom_the_coordinates_join_the_stack() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = boat_eye_geometry((1920, 1080));
         let game = game_rect(&geometry, true, false);
         let (panes, warnings) = place(
@@ -1473,7 +1462,7 @@ mod tests {
 
     #[test]
     fn boat_eye_default_layout_on_1440p() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = boat_eye_geometry((2560, 1440));
         let game = game_rect(&geometry, true, false);
         let (panes, warnings) = place(
@@ -1502,7 +1491,7 @@ mod tests {
 
     #[test]
     fn tall_with_pie_and_e_counter_right_of_the_window() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = geometry((350, 750), (1920, 1080), (785, 165), (1920, 1080));
         let game = game_rect(&geometry, false, true);
         let (panes, warnings) = place(
@@ -1527,7 +1516,7 @@ mod tests {
 
     #[test]
     fn the_layout_limits_where_the_widgets_go() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = geometry((350, 750), (1920, 1080), (785, 180), (1920, 1080));
         let specs = build_specs(&settings, &["eCounter", "pie", "piePercent"], &geometry, 1);
         let tall = game_rect(&geometry, false, true);
@@ -1588,7 +1577,7 @@ mod tests {
 
     #[test]
     fn auto_picks_the_side_from_the_middle() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         // Boat Eye: the 384 px band is narrower than the 1920 px monitor, so
         // the widgets go left and right of it.
         let eye = boat_eye_geometry((1920, 1080));
@@ -1631,7 +1620,7 @@ mod tests {
 
     #[test]
     fn a_wide_window_puts_the_pie_below_and_the_counter_on_the_game_edge() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
         let game = game_rect(&geometry, false, true);
         let (panes, warnings) = place(
@@ -1655,7 +1644,7 @@ mod tests {
 
     #[test]
     fn a_wide_window_spreads_the_text_on_the_game_edge() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
         let game = game_rect(&geometry, false, true);
         let specs = build_specs(&settings, &["eCounter", "cCounter", "coords"], &geometry, 1);
@@ -1687,9 +1676,9 @@ mod tests {
     fn anchors_and_custom_widgets_are_placed_exactly() {
         let settings = settings(
             r#"{
-              "overrides": {
-                "pie": {"anchor": "center", "offset": [360, 0], "zoom": [1, 2]}
-              },
+              "widgets": [
+                {"name": "pie", "anchor": "center", "offset": [360, 0], "zoom": [1, 2]}
+              ],
               "custom": [
                 {"name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
                  "offset": [10, 10], "zoom": [4, 4]}
@@ -1738,7 +1727,7 @@ mod tests {
 
     #[test]
     fn an_override_zoom_without_anchor_keeps_the_automatic_place() {
-        let settings = settings(r#"{"overrides": {"pie": {"zoom": [1, 3]}}}"#);
+        let settings = settings(r#"{"widgets": [{"name": "pie", "zoom": [1, 3]}]}"#);
         let geometry = boat_eye_geometry((1920, 1080));
         let game = game_rect(&geometry, true, false);
         let (panes, _) = place(
@@ -1757,7 +1746,7 @@ mod tests {
 
     #[test]
     fn a_centred_source_and_eyezoom_destination_are_kept() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
         assert_eq!(specs[0].src, Rect::new(177, 7542, 30, 1300));
@@ -1782,7 +1771,7 @@ mod tests {
 
     #[test]
     fn panes_are_clipped_to_the_capture_output() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
         let specs = build_specs(&settings, &["game", "eyeZoom"], &geometry, 1);
         let game = game_rect(&geometry, false, true);
@@ -1846,7 +1835,7 @@ mod tests {
 
     #[test]
     fn the_control_file_carries_an_optional_background() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &["game"], &geometry, 1);
         let game = game_rect(&geometry, true, false);
@@ -1895,7 +1884,7 @@ mod tests {
 
     #[test]
     fn the_control_file_round_trips_into_the_viewer_schema() {
-        let settings = ProjectorConfig::default();
+        let settings = ModeProjector::default();
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1);
         let game = game_rect(&geometry, true, false);
@@ -1916,22 +1905,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_selection_and_a_custom_widget_parse() {
-        let raw = r#"{"custom": [
+    fn a_mode_setup_and_a_custom_widget_parse() {
+        let raw = r#"{
+          "widgets": [{"name": "game"}, {"name": "eyeZoom"}],
+          "custom": [
             {"name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
              "offset": [10, 10], "zoom": [4, 4]}
-        ]}"#;
-        let settings: ProjectorConfig = serde_json::from_str(raw).unwrap();
-        assert_eq!(settings.custom.len(), 1);
-        assert_eq!(settings.custom[0].name, "clock");
-        let selection: ProjectorSelection = serde_json::from_str(r#"["game", "eyeZoom"]"#).unwrap();
-        assert_eq!(
-            selection,
-            ProjectorSelection::Widgets(vec!["game".into(), "eyeZoom".into()])
-        );
-        assert_eq!(
-            serde_json::from_str::<ProjectorSelection>("false").unwrap(),
-            ProjectorSelection::Off(false)
-        );
+          ]
+        }"#;
+        let setup: ModeProjector = serde_json::from_str(raw).unwrap();
+        assert_eq!(setup.widget_names(), ["game", "eyeZoom"]);
+        assert_eq!(setup.custom.len(), 1);
+        assert_eq!(setup.custom[0].name, "clock");
     }
 }

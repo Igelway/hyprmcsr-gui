@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use hyprmcsr_core::commands::ChildEnv;
-use hyprmcsr_core::config::{self, McsrLauncher, ModeConfig, Profile, Sensitivity};
+use hyprmcsr_core::config::{
+    self, McsrLauncher, ModeConfig, ModeProjector, Profile, ProjectorWidget, Sensitivity,
+};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::modes;
 use hyprmcsr_core::observer::Engine;
@@ -726,10 +728,19 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
             ModeConfig {
                 size: Some("384x16384".into()),
                 virtual_output: Some(true),
-                projector: Some(config::ProjectorSelection::Widgets(vec![
-                    "game".into(),
-                    "eyeZoom".into(),
-                ])),
+                projector: Some(ModeProjector {
+                    widgets: vec![
+                        ProjectorWidget {
+                            name: "game".into(),
+                            ..ProjectorWidget::default()
+                        },
+                        ProjectorWidget {
+                            name: "eyeZoom".into(),
+                            ..ProjectorWidget::default()
+                        },
+                    ],
+                    ..ModeProjector::default()
+                }),
                 ..Default::default()
             },
         );

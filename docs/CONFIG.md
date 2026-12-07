@@ -399,7 +399,11 @@ There is **no global widget list and no second override layer**. A mode does not
 inherit widgets, positions, a background or custom widgets from another mode or
 from the top-level block. The only default inheritance is
 `modeSwitch.default.virtualOutput`; a mode writes `virtualOutput` only when it
-deviates from that default. Monitor and FPS stay global per profile.
+deviates from that default. Monitor, FPS and the on/off switch stay global per
+profile; no other key is read from the top-level `projector` block.
+
+A mode with no `projector` object, or with an empty `widgets` list, shows
+nothing. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
 widgets, positions, background, custom widgets, virtual output and layout. The
@@ -537,27 +541,6 @@ A `custom` widget has a `name`, an explicit `src`, an `anchor`, an optional
 `offset`, `zoom`, `overlayWidth` and `cursor`. Unknown widget names, `zoom`
 values below 1 and empty `src` rects are configuration errors, reported like
 profile errors.
-
-#### Legacy projector fields
-
-Profiles written before the per-mode schema can still have global
-`projector.widgets`, `projector.background`, `projector.overrides` and
-`projector.custom`, and a mode can still use the bare list or `false` as
-`projector`. Those shapes are read so an old profile keeps working:
-
-- an explicit mode list is shown as before;
-- a virtual-output mode without its own list uses the old global list and the
-  old global custom widgets;
-- a non-virtual mode without a list still shows nothing.
-
-This is a bounded read fallback for profiles that have not been saved yet. The
-Projector tab's Save migrates the old values into the modes, writes the new
-per-mode object and clears the legacy global fields, so later saves never write
-`projector.widgets`, `projector.background`, `projector.overrides` or
-`projector.custom` and no runtime override layer remains. A legacy `src`,
-`anchor`, `offset`, `zoom`, `overlayWidth` or `cursor` is copied onto the
-matching per-mode widget entry. Unknown fields under the global block are kept
-in place.
 
 The `eyeZoom` ruler is generated for the pane's target size: one box per
 magnified source column, alternating pink/light blue, labels 1..12 per side and

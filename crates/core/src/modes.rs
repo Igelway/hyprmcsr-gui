@@ -556,9 +556,7 @@ fn update_projector(
     } else {
         None
     };
-    let effective = setup.as_projector_config();
-    let names = setup.widget_names();
-    let specs = projector::widget_specs(&effective, &names, &geometry, gui_scale);
+    let specs = projector::widget_specs(&setup, &geometry, gui_scale);
     let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs, layout);
     for warning in warnings {
         warn!("{warning}");
@@ -567,7 +565,7 @@ fn update_projector(
         &placed,
         &geometry,
         &game_output.name,
-        effective.background.as_deref(),
+        setup.background.as_deref(),
     );
     for warning in warnings {
         warn!("{warning}");
