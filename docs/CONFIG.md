@@ -368,7 +368,7 @@ A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
 | `["eCounter", "pie", "piePercent"]` | exactly these widgets, also for non-virtual modes: e.g. E counter, pie and percentages right of the tall window, as in Toolscreen |
 
 `modeSwitch.modes.<mode>.projectorLayout` sets where the widgets go relative
-to the middle (GUI: Modes tab, "Projector layout"):
+to the middle (GUI: Projector tab, "Projector layout"):
 
 | Value | Result |
 |---|---|
