@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use iced::widget::{
-    button, checkbox, column, container, row, rule, space, text, text_editor, text_input,
+    button, checkbox, column, container, pick_list, row, rule, space, text, text_editor, text_input,
 };
 use iced::{Alignment, Element, Length, Task};
 
@@ -10,7 +10,9 @@ use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_muted, tip};
-use hyprmcsr_core::config::{BindCommands, ModeConfig, ProjectorSelection, Sensitivity};
+use hyprmcsr_core::config::{
+    BindCommands, ModeConfig, ProjectorLayout, ProjectorSelection, Sensitivity,
+};
 use hyprmcsr_core::protocol::Request;
 
 /// Form value for "this mode shows no projector widgets".
@@ -67,6 +69,9 @@ fn apply_mode_form(
     } else {
         Some(ProjectorSelection::Widgets(projector_names(projector)))
     };
+    // `auto` is the default: no key.
+    mode.projector_layout =
+        Some(form.projector_layout).filter(|layout| *layout != ProjectorLayout::Auto);
     Ok(())
 }
 
@@ -153,6 +158,12 @@ fn mode_extras(mode: &ModeConfig) -> String {
         }
         Some(ProjectorSelection::Off(true)) | None => {}
     }
+    if let Some(layout) = mode
+        .projector_layout
+        .filter(|layout| *layout != ProjectorLayout::Auto)
+    {
+        parts.push(format!("layout: {}", layout.label().to_lowercase()));
+    }
     parts.join(" · ")
 }
 
@@ -196,6 +207,8 @@ pub struct ModeForm {
     /// Projector widget names, comma separated; empty = mode default, `none`
     /// = no projector in this mode.
     pub projector: String,
+    /// Where the projector widgets go relative to the game.
+    pub projector_layout: ProjectorLayout,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +259,7 @@ pub enum Message {
     ModeProjectorDefault,
     ModeProjectorNone,
     ModeProjectorWidget { name: String, selected: bool },
+    ModeProjectorLayout(ProjectorLayout),
     ModeEdit(String),
     ModeReset,
     ModeSave,
@@ -403,6 +417,10 @@ impl Tab {
                 };
                 Task::none()
             }
+            Message::ModeProjectorLayout(layout) => {
+                self.mode_form.projector_layout = layout;
+                Task::none()
+            }
             Message::ModeEdit(name) => {
                 self.projector_open = false;
                 let mode = data
@@ -434,6 +452,9 @@ impl Tab {
                         Some(ProjectorSelection::Off(_)) => NO_PROJECTOR.to_string(),
                         Some(ProjectorSelection::Widgets(names)) => names.join(", "),
                     },
+                    projector_layout: mode
+                        .and_then(|mode| mode.projector_layout)
+                        .unwrap_or_default(),
                 };
                 Task::none()
             }
@@ -849,6 +870,27 @@ impl Tab {
                 "Mode default shows all enabled projector widgets on a virtual output, \
                  nothing otherwise. A selection replaces that list for this mode; \
                  \"No projector\" hides it.",
+            )
+            .size(11),
+        );
+        projector_fields = projector_fields.push(t_muted("Projector layout"));
+        projector_fields = projector_fields.push(
+            pick_list(
+                ProjectorLayout::ALL,
+                Some(self.mode_form.projector_layout),
+                Message::ModeProjectorLayout,
+            )
+            .width(Length::Fill)
+            .style(style::dropdown)
+            .menu_style(style::dropdown_menu),
+        );
+        projector_fields = projector_fields.push(
+            t_muted(
+                "Where the widgets go. Auto: the largest free space around the game. \
+                 Left and right / Above and below: only beside or only above and below \
+                 the game window. Standalone: the game window is not on this monitor \
+                 (virtual output or another monitor), the whole monitor is free and the \
+                 game band is a widget like the others.",
             )
             .size(11),
         );
@@ -1358,6 +1400,20 @@ mod tests {
         };
         apply_mode_form(&ModeForm::default(), None, false, &mut mode).unwrap();
         assert_eq!(mode.projector, None);
+    }
+
+    #[test]
+    fn the_projector_layout_is_saved_unless_it_is_auto() {
+        let mut mode = ModeConfig::default();
+        let left_right = ModeForm {
+            projector_layout: ProjectorLayout::LeftRight,
+            ..Default::default()
+        };
+        apply_mode_form(&left_right, None, false, &mut mode).unwrap();
+        assert_eq!(mode.projector_layout, Some(ProjectorLayout::LeftRight));
+        assert_eq!(mode_extras(&mode), "layout: left and right");
+        apply_mode_form(&ModeForm::default(), None, false, &mut mode).unwrap();
+        assert_eq!(mode.projector_layout, None);
     }
 
     #[test]

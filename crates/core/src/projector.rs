@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ProjectorAnchor, ProjectorConfig, WidgetOverride};
+use crate::config::{ProjectorAnchor, ProjectorConfig, ProjectorLayout, WidgetOverride};
 
 /// The control file the viewer polls.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -478,7 +478,7 @@ fn anchored_dst(
     }
 }
 
-fn free_regions(monitor: (u32, u32), reserved: Option<Rect>) -> Vec<Rect> {
+fn free_regions(monitor: (u32, u32), reserved: Option<Rect>, layout: ProjectorLayout) -> Vec<Rect> {
     let (screen_w, screen_h) = (monitor.0 as i64, monitor.1 as i64);
     let Some(game) = reserved else {
         return vec![Rect::new(0, 0, screen_w, screen_h)];
@@ -487,12 +487,23 @@ fn free_regions(monitor: (u32, u32), reserved: Option<Rect>) -> Vec<Rect> {
     let right = game.right().clamp(0, screen_w);
     let top = game.y.clamp(0, screen_h);
     let bottom = game.bottom().clamp(0, screen_h);
-    let mut regions = vec![
-        Rect::new(0, 0, left, screen_h),
-        Rect::new(right, 0, screen_w - right, screen_h),
-        Rect::new(left, 0, right - left, top),
-        Rect::new(left, bottom, right - left, screen_h - bottom),
-    ];
+    let mut regions = match layout {
+        ProjectorLayout::LeftRight => vec![
+            Rect::new(0, 0, left, screen_h),
+            Rect::new(right, 0, screen_w - right, screen_h),
+        ],
+        // Above and below take the full width: nothing goes beside the game.
+        ProjectorLayout::AboveBelow => vec![
+            Rect::new(0, 0, screen_w, top),
+            Rect::new(0, bottom, screen_w, screen_h - bottom),
+        ],
+        ProjectorLayout::Auto | ProjectorLayout::Standalone => vec![
+            Rect::new(0, 0, left, screen_h),
+            Rect::new(right, 0, screen_w - right, screen_h),
+            Rect::new(left, 0, right - left, top),
+            Rect::new(left, bottom, right - left, screen_h - bottom),
+        ],
+    };
     regions.retain(|region| region.w >= 32 && region.h >= 32);
     // Stable sort: equal areas keep left, right, top, bottom.
     regions.sort_by_key(|region| std::cmp::Reverse(region.area()));
@@ -623,13 +634,15 @@ fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane 
 /// `game_rect` is the space the game window occupies (see [`game_rect`]); the
 /// built-in widgets share the free regions around it. Widgets with an explicit
 /// anchor and custom widgets are placed exactly as configured and may overlap
-/// the automatic ones. The returned warnings are meant for the log (once per
+/// the automatic ones. `layout` limits the free regions (see
+/// [`ProjectorLayout`]). The returned warnings are meant for the log (once per
 /// mode switch).
 pub fn place(
     mode: &str,
     monitor: (u32, u32),
     game: Option<Rect>,
     widgets: &[WidgetSpec],
+    layout: ProjectorLayout,
 ) -> (Vec<PlacedPane>, Vec<String>) {
     let mut warnings = Vec::new();
     let mut placed: Vec<Option<PlacedPane>> = vec![None; widgets.len()];
@@ -710,7 +723,7 @@ pub fn place(
         }
     }
 
-    let regions = free_regions(monitor, reserved);
+    let regions = free_regions(monitor, reserved, layout);
 
     // EyeZoom takes the largest region with Toolscreen's panel formula.
     let mut below_eye = None;
@@ -1084,6 +1097,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(panes.len(), 5);
@@ -1131,6 +1145,7 @@ mod tests {
             geometry.projector,
             game,
             &widget_specs(&settings, &names, &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(panes.len(), 7);
@@ -1169,6 +1184,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &["game", "eCounter", "coords"], &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         let e = by_name(&panes, "eCounter");
@@ -1187,6 +1203,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(by_name(&panes, "game").dst, [1088, 0]);
@@ -1215,6 +1232,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &["eCounter", "pie", "piePercent"], &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(panes.len(), 3);
@@ -1230,6 +1248,83 @@ mod tests {
     }
 
     #[test]
+    fn the_layout_limits_where_the_widgets_go() {
+        let settings = ProjectorConfig::default();
+        let geometry = geometry((350, 750), (1920, 1080), (785, 180), (1920, 1080));
+        let specs = build_specs(&settings, &["eCounter", "pie", "piePercent"], &geometry, 1);
+        let tall = game_rect(&geometry, false, true);
+
+        // Left and right: the same as auto for a tall window.
+        let (panes, warnings) = place(
+            "tall",
+            (1920, 1080),
+            tall,
+            &specs,
+            ProjectorLayout::LeftRight,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            by_name(&panes, "eCounter").rect(),
+            Rect::new(1312, 331, 184, 56)
+        );
+
+        // Above and below: only 180 and 150 px high strips, the pie does not fit.
+        let (panes, warnings) = place(
+            "tall",
+            (1920, 1080),
+            tall,
+            &specs,
+            ProjectorLayout::AboveBelow,
+        );
+        assert!(
+            warnings.contains(&"pie does not fit in mode tall".to_string()),
+            "{warnings:?}"
+        );
+        assert!(panes.iter().all(|pane| pane.name != "pie"));
+        let e = by_name(&panes, "eCounter");
+        assert!(e.rect().bottom() <= 180, "{:?}", e.rect());
+
+        // Standalone: the game window does not count, the stack is centred on
+        // the whole monitor, at twice the size.
+        let (panes, warnings) = place(
+            "tall",
+            (1920, 1080),
+            None,
+            &specs,
+            ProjectorLayout::Standalone,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            by_name(&panes, "eCounter").rect(),
+            Rect::new(541, 134, 368, 112)
+        );
+        assert_eq!(by_name(&panes, "pie").rect(), Rect::new(541, 270, 638, 676));
+    }
+
+    #[test]
+    fn standalone_boat_eye_places_the_band_as_a_widget() {
+        let settings = ProjectorConfig::default();
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1);
+        let auto = place(
+            "boat-eye",
+            geometry.projector,
+            game_rect(&geometry, true, false),
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let standalone = place(
+            "boat-eye",
+            geometry.projector,
+            None,
+            &specs,
+            ProjectorLayout::Standalone,
+        );
+        assert_eq!(auto, standalone);
+        assert_eq!(by_name(&standalone.0, "game").dst, [768, 0]);
+    }
+
+    #[test]
     fn a_wide_window_does_not_fit_the_pie_but_keeps_the_counter() {
         let settings = ProjectorConfig::default();
         let geometry = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
@@ -1239,6 +1334,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &["pie", "eCounter"], &geometry, 1),
+            ProjectorLayout::Auto,
         );
         assert_eq!(warnings, vec!["pie does not fit in mode wide".to_string()]);
         assert_eq!(panes.len(), 1);
@@ -1262,7 +1358,13 @@ mod tests {
         );
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &["pie", "clock"], &geometry, 1);
-        let (panes, warnings) = place("boat-eye", (1920, 1080), None, &specs);
+        let (panes, warnings) = place(
+            "boat-eye",
+            (1920, 1080),
+            None,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         assert!(warnings.is_empty(), "{warnings:?}");
         let pie = by_name(&panes, "pie");
         // 319x338, centred + (360, 0).
@@ -1282,7 +1384,13 @@ mod tests {
         );
         let geometry = boat_eye_geometry((2560, 1440));
         let specs = build_specs(&settings, &["clock"], &geometry, 1);
-        let (panes, _) = place("boat-eye", (2560, 1440), None, &specs);
+        let (panes, _) = place(
+            "boat-eye",
+            (2560, 1440),
+            None,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         let clock = by_name(&panes, "clock");
         // offset (13, 7), target 200x80.
         assert_eq!(clock.rect(), Rect::new(2347, 1353, 200, 80));
@@ -1298,6 +1406,7 @@ mod tests {
             geometry.projector,
             game,
             &build_specs(&settings, &["eyeZoom", "pie"], &geometry, 1),
+            ProjectorLayout::Auto,
         );
         let pie = by_name(&panes, "pie");
         // The automatic stack place stays; the override changes width/height.
@@ -1313,7 +1422,13 @@ mod tests {
         let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
         assert_eq!(specs[0].src, Rect::new(177, 7542, 30, 1300));
         let game = game_rect(&geometry, true, false);
-        let (placed, _) = place("boat-eye", geometry.projector, game, &specs);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         let (control, warnings) = control(&placed, &geometry, "HEADLESS-1");
         assert!(warnings.is_empty(), "{warnings:?}");
         let eye = &control.panes[0];
@@ -1331,7 +1446,13 @@ mod tests {
         let geometry = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
         let specs = build_specs(&settings, &["game", "eyeZoom"], &geometry, 1);
         let game = game_rect(&geometry, false, true);
-        let (placed, warnings) = place("boat-eye", geometry.projector, game, &specs);
+        let (placed, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         assert!(warnings.is_empty(), "{warnings:?}");
         let (control, warnings) = control(&placed, &geometry, "DP-9");
         assert!(
@@ -1395,7 +1516,13 @@ mod tests {
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1);
         let game = game_rect(&geometry, true, false);
-        let (placed, _) = place("boat-eye", geometry.projector, game, &specs);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
         let (control, _) = control(&placed, &geometry, "HEADLESS-1");
         let json = control.to_json();
         assert!(!json.contains("\"cursor\":false"), "{json}");

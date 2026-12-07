@@ -165,6 +165,7 @@ current contract.
       "onEnter": [ Command, ... ],
       "onExit":  [ Command, ... ],
       "projector": false,              // optional: false or a widget list, see "Projector"
+      "projectorLayout": "auto",       // optional: auto, leftRight, aboveBelow or standalone
       "virtualOutput": true            // optional, see "Virtual output"
     },
     "modes": {
@@ -371,6 +372,24 @@ A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
 | `false` | nothing |
 | `["eCounter", "pie", "piePercent"]` | exactly these widgets, also for non-virtual modes: e.g. E counter, pie and percentages right of the tall window, as in Toolscreen |
 
+`modeSwitch.modes.<mode>.projectorLayout` sets where the widgets go relative
+to the game (GUI: Modes tab, "Projector layout"):
+
+| Value | Result |
+|---|---|
+| `auto` (default) | all free space around the game window, largest region first |
+| `leftRight` | only left and right of the game window (tall: the window spans the height) |
+| `aboveBelow` | only above and below the game window, the full monitor width (wide/planar) |
+| `standalone` | the game window is not on the projector monitor (virtual output, or the projector on another monitor): the whole monitor is free, and the `game` band, if shown, is a widget: centred, with the others around it |
+
+In a virtual-output mode such as Boat Eye, `auto` and `standalone` give the same
+result: the game is not on any monitor, the band is the `game` widget in the
+middle and the other widgets go left and right of it.
+
+The game window's real position counts: Hyprland centres a mode window in the
+area a bar (waybar) leaves free, so the projector reads the window position
+from Hyprland instead of assuming the monitor centre.
+
 A `fullscreen` mode always shows nothing, because the game covers the
 projector. The projector window is only started when at least one mode can show
 a widget; it is never started, stopped or moved by a mode switch.
@@ -411,9 +430,10 @@ plus the profiler pie (Shift+F3 in 1.16.1) are on; if a rect misses, set a
 
 The automatic placement:
 
-1. The `game` band reserves its rect in the middle; the free regions are left,
-   right, top and bottom of it (regions narrower or lower than 32 px are
-   dropped, larger regions come first).
+1. The `game` band (or, on the game's own monitor, the game window) reserves
+   its rect; the free regions are left, right, top and bottom of it, limited
+   by `projectorLayout` (regions narrower or lower than 32 px are dropped,
+   larger regions come first).
 2. `eyeZoom` takes the largest region. Inside it, Toolscreen's panel formula is
    `marginX = regionW / 10`, `marginY = regionH / 8`, so the panel is the region
    minus those margins (integer divisions). On a 1920x1080 projector with Boat

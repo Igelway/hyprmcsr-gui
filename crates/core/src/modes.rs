@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use tracing::{info, warn};
 
 use crate::commands::{ChildEnv, RunMode, run_commands};
-use crate::config::{Profile, validate_size};
+use crate::config::{Profile, ProjectorLayout, validate_size};
 use crate::error::{Error, Result};
 use crate::hyprland::{Hyprland, Monitor, WindowPlacement};
 use crate::projector::{self, ControlFile, Geometry};
@@ -519,7 +519,12 @@ fn update_projector(
     let configured = projector::read_gui_scale(minecraft_root.as_deref().map(std::path::Path::new));
     let gui_scale = projector::effective_gui_scale(window.0, window.1, configured);
     let shows_game = widgets.iter().any(|widget| widget == "game");
-    let game = if virtual_mode && shows_game {
+    let layout = profile.projector_layout(mode);
+    // `standalone` ignores the game window; the `game` widget, if shown,
+    // reserves its own rect in `place`.
+    let game = if layout == ProjectorLayout::Standalone {
+        None
+    } else if virtual_mode && shows_game {
         projector::game_rect(&geometry, true, false)
     } else if !virtual_mode && game_monitor == Some(monitor_name.as_str()) {
         projector::game_rect(&geometry, false, true)
@@ -527,7 +532,7 @@ fn update_projector(
         None
     };
     let specs = projector::widget_specs(&settings, &widgets, &geometry, gui_scale);
-    let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs);
+    let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs, layout);
     for warning in warnings {
         warn!("{warning}");
     }

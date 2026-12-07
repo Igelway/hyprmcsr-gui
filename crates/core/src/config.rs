@@ -114,6 +114,15 @@ impl Profile {
             .unwrap_or(true)
     }
 
+    /// A mode's projector layout; `auto` when it does not set one.
+    pub fn projector_layout(&self, mode: &str) -> ProjectorLayout {
+        self.mode_switch
+            .modes
+            .get(mode)
+            .and_then(|config| config.projector_layout)
+            .unwrap_or_default()
+    }
+
     /// The projector settings; an absent `projector` block means all
     /// defaults.
     pub fn projector_settings(&self) -> std::borrow::Cow<'_, ProjectorConfig> {
@@ -623,6 +632,10 @@ pub struct ModeConfig {
     /// window (including what a monitor cannot show) is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_output: Option<bool>,
+    /// Where the projector puts the widgets relative to the game, default
+    /// `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projector_layout: Option<ProjectorLayout>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -722,6 +735,47 @@ pub struct CustomWidget {
     pub overlay_width: Option<u32>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Where a mode's projector widgets go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectorLayout {
+    /// The free space around the game, largest first.
+    #[default]
+    Auto,
+    /// Only left and right of the game (tall: the game spans the height).
+    LeftRight,
+    /// Only above and below the game (wide: the game spans the width).
+    AboveBelow,
+    /// The game window is not on the projector (virtual output, or the
+    /// projector on another monitor): the whole monitor is free and the
+    /// `game` band is a widget like the others.
+    Standalone,
+}
+
+impl ProjectorLayout {
+    pub const ALL: [ProjectorLayout; 4] = [
+        ProjectorLayout::Auto,
+        ProjectorLayout::LeftRight,
+        ProjectorLayout::AboveBelow,
+        ProjectorLayout::Standalone,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProjectorLayout::Auto => "Auto",
+            ProjectorLayout::LeftRight => "Left and right",
+            ProjectorLayout::AboveBelow => "Above and below",
+            ProjectorLayout::Standalone => "Standalone",
+        }
+    }
+}
+
+impl std::fmt::Display for ProjectorLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
 }
 
 /// The per-mode projector selector.
@@ -2470,6 +2524,34 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|w| w.contains("cannot check"))
+        );
+    }
+
+    #[test]
+    fn the_projector_layout_round_trips_and_defaults_to_auto() {
+        let raw = r#"{"modeSwitch": {"modes": {
+            "tall": {"size": "350x750", "projectorLayout": "leftRight"},
+            "wide": {"size": "1920x420", "projectorLayout": "aboveBelow"},
+            "boat-eye": {"size": "384x16384", "virtualOutput": true, "projectorLayout": "standalone"}
+        }}}"#;
+        let profile: Profile = serde_json::from_str(raw).unwrap();
+        assert_eq!(profile.projector_layout("tall"), ProjectorLayout::LeftRight);
+        assert_eq!(
+            profile.projector_layout("wide"),
+            ProjectorLayout::AboveBelow
+        );
+        assert_eq!(
+            profile.projector_layout("boat-eye"),
+            ProjectorLayout::Standalone
+        );
+        assert_eq!(profile.projector_layout("normal"), ProjectorLayout::Auto);
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(text.contains(r#""projectorLayout":"aboveBelow""#), "{text}");
+        assert!(
+            serde_json::from_str::<Profile>(
+                r#"{"modeSwitch": {"modes": {"x": {"projectorLayout": "diagonal"}}}}"#
+            )
+            .is_err()
         );
     }
 
