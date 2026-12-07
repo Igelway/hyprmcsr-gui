@@ -12,7 +12,7 @@ use crate::app::{self, Shared};
 use crate::projector_editor::{self, ProjectorEditor, WidgetBox};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, tip};
+use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     CustomWidget, Profile, ProjectorAnchor, ProjectorConfig, ProjectorLayout, ProjectorSelection,
     WidgetOverride,
@@ -775,6 +775,16 @@ impl Tab {
         }
     }
 
+    /// True while the on/off toggle differs from the loaded profile, so the
+    /// disabled view can point at the save button that writes the new state.
+    fn toggle_unsaved(&self, data: &Data) -> bool {
+        let persisted = data
+            .config
+            .as_ref()
+            .is_some_and(|profile| !profile.projector_settings().widgets.is_empty());
+        self.enabled != persisted
+    }
+
     fn save_override(&mut self) -> Result<(), &'static str> {
         let widget = self.override_widget.trim().to_string();
         if widget.is_empty() {
@@ -826,9 +836,12 @@ impl Tab {
                     } else {
                         self.last_widgets.clone()
                     };
-                } else if was_enabled {
-                    self.last_widgets = self.widgets.clone();
-                    self.widgets.clear();
+                } else {
+                    self.picker = None;
+                    if was_enabled {
+                        self.last_widgets = self.widgets.clone();
+                        self.widgets.clear();
+                    }
                 }
                 Task::none()
             }
@@ -1158,6 +1171,52 @@ impl Tab {
         shared: &Shared,
         monitors: &[MonitorInfo],
     ) -> Element<'_, Message> {
+        let toggle_unsaved = self.toggle_unsaved(data);
+        let status_note = if self.enabled {
+            "The projector window starts once per session. These widgets are the mode \
+             default; each mode can replace the list below."
+        } else {
+            "Editor paused and hidden; the saved projector settings are kept. Save writes \
+             the off state."
+        };
+        let mut header = column![
+            text("Projector").size(17),
+            t_muted("Draw widgets of the game window on a second monitor.").size(12),
+            toggler(self.enabled)
+                .label("Show the projector during a session")
+                .on_toggle(Message::Toggle),
+            t_muted(status_note).size(11),
+        ]
+        .spacing(10);
+        if toggle_unsaved {
+            header =
+                header.push(t_warn("Unsaved on/off change - press Save to apply it.").size(11));
+        }
+        let master_card = card(header);
+
+        let save_hint = if toggle_unsaved {
+            "Unsaved: press Save to apply the new on/off state."
+        } else if self.enabled {
+            "Custom widgets, overrides and the selected mode are applied by the same save."
+        } else {
+            "The projector is off in the profile; Save applies any remaining edits."
+        };
+        let save_row = row![
+            tip(
+                button(text("Save projector settings"))
+                    .on_press(Message::Save)
+                    .style(style::primary_button),
+                "Save the projector block and the selected mode's widget list to the profile.",
+            ),
+            t_muted(save_hint).size(11),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if !self.enabled {
+            return column![master_card, save_row].spacing(14).into();
+        }
+
         let available = self.available_widgets();
         let monitor_options = self.monitor_options(monitors);
 
@@ -1173,26 +1232,9 @@ impl Tab {
             ));
         }
 
-        let status_note = if self.enabled {
-            t_muted(
-                "The projector window starts once per session. These widgets are the mode \
-                 default; each mode can replace the list below.",
-            )
-        } else {
-            t_muted(
-                "The projector is off for now, but its monitor, FPS, widgets, custom widgets \
-                 and overrides stay in the profile.",
-            )
-        };
-
         let settings_card = card(
             column![
-                text("Projector").size(17),
-                t_muted("Draw widgets of the game window on a second monitor.").size(12),
-                toggler(self.enabled)
-                    .label("Show the projector during a session")
-                    .on_toggle(Message::Toggle),
-                status_note.size(11),
+                text("Output & widgets").size(15),
                 row![
                     column![
                         t_muted("Monitor"),
@@ -1284,22 +1326,13 @@ impl Tab {
         );
 
         column![
+            master_card,
             settings_card,
             preview_card,
             custom_card,
             override_card,
             mode_card,
-            row![
-                tip(
-                    button(text("Save projector settings"))
-                        .on_press(Message::Save)
-                        .style(style::primary_button),
-                    "Save the projector block and the selected mode's widget list to the profile.",
-                ),
-                t_muted("Custom widgets and overrides are applied by the same save.",).size(11),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            save_row,
         ]
         .spacing(14)
         .into()
@@ -2079,6 +2112,21 @@ mod tests {
 
         assert!(tab.enabled);
         assert_eq!(tab.widgets, ["game", "coords"]);
+    }
+
+    #[test]
+    fn the_off_toggle_is_unsaved_until_the_profile_is_saved() {
+        let mut data = data_with(Profile::default());
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        assert!(!tab.toggle_unsaved(&data));
+
+        let _ = tab.update(Message::Toggle(false), &mut data, &mut Shared::default());
+        assert!(tab.toggle_unsaved(&data));
+
+        let shared = save(&mut tab, &mut data);
+        assert!(shared.busy, "{}", shared.error_text());
+        assert!(!tab.toggle_unsaved(&data));
     }
 
     #[test]
