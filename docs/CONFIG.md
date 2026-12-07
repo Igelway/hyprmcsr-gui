@@ -323,9 +323,10 @@ A projector is one fullscreen `hyprmcsr-viewer` window on the bottom of the
 window stack that draws **widgets** of the game window. The user chooses which
 widgets they want; hyprmcsr computes where each one comes from in the game
 window and where it goes on the projector for every mode, monitor and window
-size. It is started once per session, when the game window appears; entering or
-leaving a mode only rewrites a control file, so the window is never re-mapped,
-never steals focus and never warps the cursor.
+size. The daemon starts it once at the end of session start, without waiting
+for the game window; entering or leaving a mode only rewrites a control file,
+so the window is never re-mapped, never steals focus and never warps the
+cursor.
 
 Projector settings are an optional top-level `projector` block in the
 profile, read on every mode switch like the rest of the profile. Because every
@@ -351,8 +352,10 @@ game monitor; `cCounter` and `coords` are opt-in. All fields are optional:
 
 `monitor: "game"` resolves to the Monitors tab's `gameMonitor` when it is
 connected, otherwise the game window's physical monitor (for a virtual mode the
-monitor the game came from), otherwise the first enabled output. A concrete
-monitor name pins that output. Headless outputs are never used.
+monitor the game came from). While the game window does not exist yet, the
+focused output is the best guess for where it will appear, then the first
+enabled output. A concrete monitor name pins that output. Headless outputs are
+never used.
 
 A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
 
@@ -386,8 +389,8 @@ area a bar (waybar) leaves free, so the projector reads the window position
 from Hyprland instead of assuming the monitor centre.
 
 A `fullscreen` mode always shows nothing, because the game covers the
-projector. The projector window is only started when at least one mode can show
-a widget; it is never started, stopped or moved by a mode switch.
+projector. `session.start` only starts the projector window when at least one
+mode can show a widget; it is never started, stopped or moved by a mode switch.
 
 The built-in widgets:
 

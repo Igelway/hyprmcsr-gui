@@ -268,13 +268,17 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      legacy and Lua IPC providers.
 
 Session start/destroy applies the `monitors` layout before `onStart` and
-restores it after `onDestroy` when `monitors.enabled` is true. On destroy,
-automatic world cleanup runs once after the ordinary `onDestroy` commands when
-the profile's `worldCleanup.enabled` is true (or a managed legacy command is the
-fallback); an unresolvable Minecraft root is a warning, not a failed stop. The
-immediate `worlds.delete` RPC is unchanged and remains explicit (`regex`,
-`keep`, optional `minecraftRoot`). Failures are reported as session warnings,
-not fatal errors.
+restores it after `onDestroy` when `monitors.enabled` is true. When at least
+one mode can show a projector widget, `session.start` also starts
+`hyprmcsr-viewer` as its last step, without waiting for the game window (a
+failed start leaves no viewer behind); mode changes only rewrite its control
+file and `session.stop` stops it. On destroy, automatic world cleanup runs once
+after the ordinary `onDestroy` commands when the profile's
+`worldCleanup.enabled` is true (or a managed legacy
+command is the fallback); an unresolvable Minecraft root is a warning, not a
+failed stop. The immediate `worlds.delete` RPC is unchanged and remains explicit
+(`regex`, `keep`, optional `minecraftRoot`). Failures are reported as session
+warnings, not fatal errors.
 
 Command hooks (`onStart`, `onDestroy`, `onToggleBinds`, mode `onEnter`/`onExit`
 and `minecraft.onStart`) are login-shell commands. The daemon resolves the
