@@ -18,6 +18,8 @@ libc = "0.2"
 memmap2 = "0.9"
 png = "0.18"
 raw-window-handle = "0.6"
+serde.workspace = true
+serde_json.workspace = true
 winit = "0.30"
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

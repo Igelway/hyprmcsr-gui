@@ -398,10 +398,10 @@ pub fn destroy(
         report.warnings.extend(bind_report.errors);
     }
 
-    if let Err(err) = crate::viewer::stop(store) {
+    if let Err(err) = crate::projector_process::stop(store) {
         report
             .warnings
-            .push(format!("could not stop viewer: {err}"));
+            .push(format!("could not stop the projector: {err}"));
     }
 
     if let Err(err) = crate::virtual_output::restore(hypr, store) {

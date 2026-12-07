@@ -64,7 +64,11 @@ through the daemon; it preserves unknown top-level fields.
 - **`modeSwitch.default`**: the default mode (window size, optional sensitivity
   and optional `onEnter`/`onExit` hooks).
 - **`modeSwitch.modes`**: per-mode overrides for size, sensitivity and hooks,
-  plus an optional `viewer` (a magnified monitor view, see `docs/CONFIG.md`).
+  plus an optional `virtualOutput` and `projector` widget selection (see
+  [../CONFIG.md](../CONFIG.md)).
+- **`projector`**: optional projector settings (monitor, frame cap, default
+  widgets, overrides, custom widgets). Usually absent: places and sizes are
+  computed, see [../CONFIG.md](../CONFIG.md).
 - **`minecraft`**: launcher backend, window matching, state observation and the
   post-start `onStart` hooks.
 - **`downloadRoot`**: optional JAR download root. Default:

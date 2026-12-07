@@ -6,9 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use hyprmcsr_core::commands::ChildEnv;
-use hyprmcsr_core::config::{
-    self, McsrLauncher, ModeConfig, Profile, Sensitivity, ViewerConfig, ViewerSource,
-};
+use hyprmcsr_core::config::{self, McsrLauncher, ModeConfig, Profile, Sensitivity};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::modes;
 use hyprmcsr_core::observer::Engine;
@@ -307,15 +305,11 @@ fn fullscreen_mode_still_uses_logical_size() {
 }
 
 #[test]
-fn virtual_viewer_moves_the_game_onto_a_headless_output() {
+fn a_virtual_mode_moves_the_game_onto_a_headless_output() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = fixture(|profile| {
         profile.mode_switch.default.size = Some("384x16384".into());
-        profile.mode_switch.default.viewer = Some(ViewerConfig {
-            source: ViewerSource::Virtual,
-            zoom: Some([2.0, 2.0]),
-            ..Default::default()
-        });
+        profile.mode_switch.default.virtual_output = Some(true);
     });
 
     let store = StateStore::from_paths(&fixture.paths);
@@ -357,18 +351,14 @@ fn virtual_viewer_moves_the_game_onto_a_headless_output() {
 }
 
 #[test]
-fn leaving_a_virtual_viewer_moves_the_game_back() {
+fn leaving_a_virtual_mode_moves_the_game_back() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = fixture(|profile| {
         profile.mode_switch.modes.insert(
             "boat".into(),
             ModeConfig {
                 size: Some("384x16384".into()),
-                viewer: Some(ViewerConfig {
-                    source: ViewerSource::Virtual,
-                    zoom: Some([2.0, 2.0]),
-                    ..Default::default()
-                }),
+                virtual_output: Some(true),
                 ..Default::default()
             },
         );
@@ -724,5 +714,75 @@ fn dependency_check_sees_fake_tools() {
             .optional
             .iter()
             .any(|dep| dep.name == "java" && dep.found)
+    );
+}
+
+#[test]
+fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        profile.mode_switch.modes.insert(
+            "boat".into(),
+            ModeConfig {
+                size: Some("384x16384".into()),
+                virtual_output: Some(true),
+                projector: Some(config::ProjectorSelection::Widgets(vec![
+                    "game".into(),
+                    "eyeZoom".into(),
+                ])),
+                ..Default::default()
+            },
+        );
+    });
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("normal").unwrap();
+    // A projector that was started at preload: the mode switch must neither
+    // stop nor restart it, so its pid file stays untouched.
+    store.write("projector.pid", "999999").unwrap();
+    store
+        .write("projector.json", r#"{"visible": false, "panes": []}"#)
+        .unwrap();
+
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "boat", true, &env).unwrap();
+    assert_eq!(outcome.next, "boat");
+    assert_eq!(
+        store.read("projector.pid").unwrap().as_deref(),
+        Some("999999")
+    );
+
+    let control: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(store.path("projector.json")).unwrap()).unwrap();
+    assert_eq!(control["visible"], serde_json::json!(true));
+    assert_eq!(control["capture"], serde_json::json!("HEADLESS-1"));
+    assert_eq!(control["captureSize"], serde_json::json!([384, 16384]));
+    let panes = control["panes"].as_array().unwrap();
+    assert_eq!(panes.len(), 2, "{control}");
+    assert_eq!(panes[0]["name"], serde_json::json!("game"));
+    assert_eq!(panes[0]["src"], serde_json::json!([0, 7652, 384, 1080]));
+    assert_eq!(panes[0]["dst"], serde_json::json!([768, 0]));
+    assert_eq!(panes[0]["cursor"], serde_json::json!(true));
+    assert_eq!(panes[1]["name"], serde_json::json!("eyeZoom"));
+    assert_eq!(panes[1]["src"], serde_json::json!([177, 7542, 30, 1300]));
+    assert_eq!(panes[1]["dst"], serde_json::json!([76, 135]));
+    assert_eq!(panes[1]["size"], serde_json::json!([616, 810]));
+    assert_eq!(panes[1]["overlay"], serde_json::json!("eyezoom"));
+    assert_eq!(panes[1]["overlayBoxHeight"], serde_json::json!(50));
+
+    // Leaving the mode puts the projector back to black without touching it.
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "normal", true, &env).unwrap();
+    assert_eq!(outcome.next, "normal");
+    let control: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(store.path("projector.json")).unwrap()).unwrap();
+    assert_eq!(control["visible"], serde_json::json!(false));
+    assert_eq!(control["panes"], serde_json::json!([]));
+    assert_eq!(
+        store.read("projector.pid").unwrap().as_deref(),
+        Some("999999")
     );
 }

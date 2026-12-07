@@ -39,7 +39,7 @@ single source of truth scoped to the profile whose state files it owns.
 | `last_monitor` | last monitor id | session |
 | `monitor_center_<id>` | `"<x> <y>"` cursor center | session |
 | `monitors_restore` | secondary monitor Y before a layout switch (JSON) | session |
-| `viewer.pid`, `viewer.log`, `viewer.args`, `viewer.visible` | running `hyprmcsr-viewer`, its arguments and whether it shows the image | session |
+| `projector.pid`, `projector.log`, `projector.args`, `projector.json` | running projector window, its arguments and the panes it draws (`projector.json` is the control file) | session |
 | `observe_state.pid` | observer process group (legacy compatibility) | session |
 | `daemon.sock`, `daemon.pid`, `daemon.lock` | daemon | daemon lifetime |
 
@@ -164,7 +164,8 @@ current contract.
       "sensitivity": "0.0",            // string OR number, optional
       "onEnter": [ Command, ... ],
       "onExit":  [ Command, ... ],
-      "viewer": { ... }                // optional, see "Mode viewer"
+      "projector": false,              // optional: false or a widget list, see "Projector"
+      "virtualOutput": true            // optional, see "Virtual output"
     },
     "modes": {
       "normal": {},
@@ -293,89 +294,19 @@ resize:
   texture size. Such a framebuffer cannot be created and crashes Minecraft.
 
 Modes that need an exact pixel size (Boat Eye) therefore need a monitor with
-scale 1.0, the monitor scale set to 1 for the session, or
-`viewer.source: "virtual"` (below), which moves the game to a scale-1 headless
-output. `fullscreen` is unaffected: it fills the monitor and scales with it.
+scale 1.0, the monitor scale set to 1 for the session, or `virtualOutput: true`
+(below), which moves the game to a scale-1 headless output. `fullscreen` is
+unaffected: it fills the monitor and scales with it.
 
-### Mode viewer (`modeSwitch.modes.<mode>.viewer`)
-
-Any mode (or `modeSwitch.default`) may declare a `viewer`. The viewer process is
-started once, when the game window is found at launch. Its window covers its
-output as a normal floating window at the bottom of the stack (leaving fullscreen
-right after mapping), so other windows — Ninjabrain, notes — stay visible on top
-of it; `size`/`position` can also shrink or move it. While no mode with a
-`viewer` is active it draws black; entering such a
-mode makes it draw the captured image, leaving it makes it black again (a
-one-byte state file, `$STATE_DIR/viewer.visible`). The window is never re-mapped
-or moved: Hyprland would focus the monitor of a newly mapped window and warp the
-cursor, which must not happen in the middle of a run. The process is stopped
-when the session is destroyed. Nothing is tied to a mode name: Boat Eye is just
-a mode with `zoom: [32, 2]`.
-
-Because the viewer keeps its monitor occupied for the whole session, `monitor`
-should point at a display you only use for the viewer — or `size`/`position`
-should keep the window small enough to leave room. Preloading only happens when
-every `viewer` block in the profile (including `modeSwitch.default`) is
-identical. A mode with different arguments starts its own viewer on the switch,
-as before.
-
-```jsonc
-"viewer": {
-  "monitor": "DP-2",                   // output name/index, "secondary" = not the game's monitor, "primary" = the game's
-  "capture": "DP-9",                   // output to capture; default = the game window's monitor ("virtual": ignored)
-  "source": "monitor",                 // "monitor" (default) or "virtual", see below
-  "virtualRefresh": 144,               // optional refresh rate of the virtual output; default = the viewer monitor's
-  "zoom": [32, 2],                     // horizontal, vertical, each >= 1, default [1, 1]
-  "crop": [60, 540],                   // captured pixels (visible area); overrides zoom
-  "size": "960x540",                   // optional; "50%x50%" or "50%" of the monitor; default = whole monitor
-  "position": [100, 200],              // optional pixel offset from the monitor's top-left corner, default [0, 0]
-  "overlay": "~/mcsr/measuring_overlay.png", // optional; unset = generated ruler, "none" = off
-  "fps": 144                           // optional frame cap; default is uncapped, damage-driven
-}
-```
-
-`monitor: "secondary"` resolves at start time: the Monitors tab's secondary
-output when it is connected, otherwise the first enabled output that is not the
-capture monitor. `monitor: "primary"` resolves the same way to the Monitors
-tab's primary output (where the game usually runs), falling back to the capture
-monitor and then to the first enabled output.
-
-`size` and `position` are optional and only affect the window, not the capture:
-without them the viewer fills its monitor from its top-left corner. Both are
-clamped, so the window always stays on the monitor.
-
-`zoom` and `crop` describe the same thing from two sides. `zoom` is the
-magnification: the captured region is `window / zoom` (Boat Eye's `[32, 2]` on a
-1920x1080 viewer shows 60x540 pixels). `crop` names that region directly, so the
-magnification follows from whatever size the window has — `crop: [60, 540]` keeps
-the same field of view when the viewer is smaller or moved. `crop` wins when both
-are set. Without either, the viewer shows the capture 1:1.
-
-`primary` is what a one-monitor Boat Eye setup uses: the game (the narrow
-tall-res window) and the viewer share the output, the viewer is placed beside
-the game window with `size`/`position`. Because the viewer sits at the bottom of
-the stack, anything that covers the whole monitor — a fullscreen game — hides it.
-
-The viewer (`hyprmcsr-viewer`, installed next to `hyprmcsr`) captures the centre
-of the game window's monitor with `wlr-screencopy` (no portal, no picker) and
-shows that region magnified with nearest-neighbour scaling. The capture region
-is `crop`, or `viewerOutput / zoom`, centred on the capture monitor: the game
-window must be centred there, which `modeSwitch` does for non-fullscreen sizes,
-and the capture monitor must run at scale 1. The pointer is not captured.
-Because the viewer does not touch the obs-vkcapture socket, OBS can record via
-vkcapture at the same time. Startup failures are logged to `$STATE_DIR/viewer.log`
-and never fail the mode switch.
-
-#### Virtual output (`source: "virtual"`)
+### Virtual output (`modeSwitch.*.virtualOutput`)
 
 A Boat Eye window is 384x16384, but a monitor only ever shows a 1080-row band of
-it. A monitor capture therefore cannot see the F3 HUD above or below that band
-(e.g. the E counter at the top or the profiler pie at the bottom), and capturing
-the window itself stops at the monitor height. `source: "virtual"` avoids both:
-the core creates a headless output exactly the size of the mode (`size` must be
-real pixels, not `fullscreen`), moves the game window onto it and captures that
-output instead of a monitor. The capture then contains the whole window, and
-`wlr-screencopy` reads any region of it at full rate.
+it, so a monitor capture cannot see the F3 HUD above or below that band (e.g.
+the E counter at the top or the profiler pie at the bottom), and capturing the
+window itself stops at the monitor height. `virtualOutput: true` avoids both:
+the core creates a headless output exactly the size of the mode, moves the game
+window onto it and the projector captures that output. The mode needs a real
+pixel size; `virtualOutput` with `size: "fullscreen"` is an error.
 
 - One output is reused for all virtual modes; a mode with a different size
   reconfigures it. It is placed to the right of every enabled output, with a gap
@@ -385,16 +316,185 @@ output instead of a monitor. The capture then contains the whole window, and
 - The game window is moved to the output when the mode is entered and back to
   the last physical monitor when it is left. The output is removed when the
   session ends and stale ones are cleaned up when the daemon starts.
-- `capture` is ignored (the virtual output is the source); `virtualRefresh`
-  overrides the refresh rate, which otherwise comes from the viewer's monitor.
+- The output uses the refresh rate of the monitor the game was on (60 when it
+  cannot be read). `virtualOutput` also works on `modeSwitch.default`.
 - A top bar on the new output (waybar) is drawn above the game window's top
   edge, where the E counter sits. Configure bars with `layer: bottom` or exclude
   the headless output.
+- Recording: while the game is on the headless output, an OBS monitor capture
+  records the projector instead of the game. See
+  [OBS setup](./manual/013-obs-setup.md).
 
-The generated ruler assumes the Boat Eye crop: its band is 3/10 of the window
-width and its 18 blocks are labelled `9..1 | 1..9`, which is exactly 18 of the
-60 captured pixels. With a different `crop`/`zoom` the block labels no longer
-match pixels; use a PNG overlay for such setups.
+### Projector (`projector`)
+
+A projector is one fullscreen `hyprmcsr-viewer` window on the bottom of the
+window stack that draws **widgets** of the game window. The user chooses which
+widgets they want; hyprmcsr computes where each one comes from in the game
+window and where it goes on the projector for every mode, monitor and window
+size. It is started once per session, when the game window appears; entering or
+leaving a mode only rewrites a control file, so the window is never re-mapped,
+never steals focus and never warps the cursor.
+
+Projector settings are an optional top-level `projector` block in the
+profile, read on every mode switch like the rest of the profile. Because every
+place and size is computed, the block is usually absent: then the five default
+widgets (`game`, `eyeZoom`, `pie`, `piePercent`, `eCounter`) are enabled on the
+`primary` monitor; `cCounter` and `coords` are opt-in. All fields are optional:
+
+```jsonc
+"projector": {
+  "monitor": "primary",              // name, index, "primary" (default) or "secondary"; never a headless output
+  "fps": 144,                        // optional frame cap, default uncapped (damage-driven)
+  "widgets": ["game", "eyeZoom", "pie", "piePercent", "eCounter", "cCounter", "coords"],   // default: the first five
+  "overrides": {                     // optional, per widget name
+    "pie": { "anchor": "center", "offset": [360, 0], "zoom": [1, 2] },
+    "eCounter": { "src": [14, 38, 23, 7] }
+  },
+  "custom": [                        // optional extra widgets
+    { "name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
+      "offset": [10, 10], "zoom": [4, 4] }
+  ]
+}
+```
+
+`monitor: "primary"` resolves to the Monitors tab's primary output when it is
+connected, otherwise the game window's physical monitor (for a virtual mode the
+monitor the game came from), otherwise the first enabled output. `secondary`
+skips the game's monitor and prefers the Monitors tab's secondary output.
+Headless outputs are never used.
+
+A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
+
+| Value | Result |
+|---|---|
+| omitted | a virtual-output mode shows all enabled widgets; every other mode shows nothing |
+| `false` | nothing |
+| `["eCounter", "pie", "piePercent"]` | exactly these widgets, also for non-virtual modes: e.g. E counter, pie and percentages right of the tall window, as in Toolscreen |
+
+A `fullscreen` mode always shows nothing, because the game covers the
+projector. The projector window is only started when at least one mode can show
+a widget; it is never started, stopped or moved by a mode switch.
+
+The built-in widgets:
+
+| Widget | Source in game-window pixels | Placement |
+|---|---|---|
+| `game` | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector |
+| `eyeZoom` | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the largest free region, with the generated ruler |
+| `eCounter` | `(14s, 38s, 23s, 7s)`: the number after "E: " | top of the stack, `[8k, 8k]` |
+| `cCounter` | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
+| `pie` | `(W - 330, H - 400, 319, 169)` | below the counters, `[k, 2k]` |
+| `piePercent` | `(W - 92, H - 220, 11, 31)`: the whole-number part of the first percentage column in the first four legend lines | right of the pie, `[8k, 8k]` |
+| `coords` | `(2s, 92s, 210s, 16s)`: the XYZ and Block lines | in the margin under the EyeZoom panel, otherwise at the bottom of the stack, `[2k, 2k]` (opt-in) |
+
+`s` is the effective GUI scale: read `guiScale` from
+`<minecraft_root>/options.txt` (missing or `0` = auto, as large as possible)
+and lowered while `W/s < 320` or `H/s < 240` (1.16.1 clamps the F3 overlay).
+At the 384 px Boat Eye width it is always `1`. The F3 text scales with `s`:
+its lines are 9 GUI px apart from `y = 2`, so C is line 3 (`29`), E line 4
+(`38`) and XYZ line 10 (`92`; singleplayer, where line 7 is
+`ServerChunkCache`). The profiler pie and its legend are drawn in framebuffer
+pixels and keep their size and their distance to the bottom-right corner at
+every GUI scale. All rects were checked on 1.16.1 screenshots at GUI scales 1-3
+(Boat Eye, tall, 1920x420, fullscreen). `coords` is 210 px wide so it stays
+clear of the right F3 column ("Targeted Block" is on the XYZ line) in the
+384 px Boat Eye window; very long coordinates are cut. `piePercent` is
+Toolscreen's `pieLeft` percentage (11x7 at `W - 92`, rows 8 px apart):
+Toolscreen shows only the row whose colour matches (orange `blockentities`,
+green `unspecified`); the projector shows all four rows as they are and you
+read the row by its colour (no colour keying). The rects are
+**not** colour-keyed: panes show the raw pixels, including whatever is behind
+the text and around the pie (display-only, no OCR or pixel classification).
+Take `grim -o HEADLESS-<n> /tmp/headless.png` while Boat Eye is active and F3
+plus the profiler pie (Shift+F3 in 1.16.1) are on; if a rect misses, set a
+`src` override.
+
+The automatic placement:
+
+1. The `game` band reserves its rect in the middle; the free regions are left,
+   right, top and bottom of it (regions narrower or lower than 32 px are
+   dropped, larger regions come first).
+2. `eyeZoom` takes the largest region. Inside it, Toolscreen's panel formula is
+   `marginX = regionW / 10`, `marginY = regionH / 8`, so the panel is the region
+   minus those margins (integer divisions). On a 1920x1080 projector with Boat
+   Eye that is `(76, 135, 616, 810)`: the 30 px strip is stretched 20.5x
+   horizontally and squashed 0.62x vertically, nearest-neighbour.
+3. `coords` takes the margin strip under the EyeZoom panel (`regionH / 8`
+   high), with the largest `[2k, 2k]` that fits 80 % of it.
+4. `eCounter`, `cCounter`, `pie` with `piePercent` to its right (and `coords`
+   without `eyeZoom`) share the next region (or without `eyeZoom` the largest
+   one; on a tie right before left, top before bottom). They are stacked in
+   rows in that order, like Toolscreen, with a `round(24 * H / 1080)` gap; the
+   rows are left-aligned and the stack is centred in the region. The largest
+   integer `k` at which the whole stack (zooms in the widget table) fits 80 %
+   of the region is used. If even `k = 1` does not fit, widgets that do not fit on their own
+   are dropped, then the largest ones until the rest fits; each drop logs a
+   warning such as `pie does not fit in mode wide`.
+5. Custom widgets and widgets with an `anchor` override are placed exactly as
+   configured and may overlap the automatic panes.
+
+On a 1920x1080 projector the default Boat Eye result is the game band at
+`(768, 0, 384, 1080)`, the EyeZoom panel at `(76, 135, 616, 810)` with the
+ruler, the E counter at `(1320, 331, 184, 56)`, the pie at
+`(1320, 411, 319, 338)` and the percentages at `(1663, 456, 88, 248)`. With
+`cCounter` and `coords` enabled, the C counter joins the stack and the
+coordinates sit at `(174, 996, 420, 32)` under the EyeZoom panel.
+
+Overrides are optional and only change what they name:
+
+| Field | Meaning |
+|---|---|
+| `src` | explicit `[x, y, w, h]` in game-window pixels; replaces the computed source |
+| `anchor` | `center`, `topLeft`, `topRight`, `bottomLeft` or `bottomRight` of the monitor; takes the widget out of the automatic layout |
+| `offset` | `[x, y]` in 1080p pixels, scaled by `monitorH / 1080` and rounded; only with `anchor` |
+| `zoom` | integer `[x, y]`; without `anchor` the automatic place stays and only the size changes |
+| `overlayWidth` | labelled EyeZoom columns per side, default `12` |
+| `cursor` | include the compositor's pointer in this widget's capture |
+
+A `custom` widget has a `name`, an explicit `src`, an `anchor`, an optional
+`offset`, `zoom`, `overlayWidth` and `cursor`. Unknown widget names, `zoom`
+values below 1, overrides for unknown widgets and empty `src` rects are
+configuration errors, reported like profile errors.
+
+The `eyeZoom` ruler is generated for the pane's target size: one box per
+magnified source column, alternating pink/light blue, labels 1..12 per side and
+a white centre line. Box edges come from the same nearest-neighbour column
+mapping as the image; box height is `round(50 * monitorH / 1080)`.
+
+The core writes `$STATE_DIR/projector.json` on every mode switch; the viewer
+polls it (~16 ms) and starts or stops its capture threads accordingly:
+
+```json
+{
+  "visible": true,
+  "capture": "HEADLESS-1",
+  "captureSize": [384, 16384],
+  "panes": [
+    { "name": "game", "src": [0, 7652, 384, 1080], "dst": [768, 0], "scale": [1, 1], "cursor": true },
+    { "name": "eyeZoom", "src": [177, 7542, 30, 1300], "dst": [76, 135], "size": [616, 810], "overlay": "eyezoom", "overlayBoxHeight": 50 },
+    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1320, 411], "scale": [1, 2] },
+    { "name": "piePercent", "src": [292, 16164, 11, 31], "dst": [1663, 456], "scale": [8, 8] },
+    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1320, 331], "scale": [8, 8] }
+  ]
+}
+```
+
+`src` in the control file is in capture-output pixels (game pixels plus the
+window's offset on a monitor, unchanged on a virtual output). Each pane carries
+`scale` or `size`, never both. `visible: false`, an empty `panes` list or no
+`capture` means black and nothing is captured. Panes inside another pane's
+`src` share one capture region; panes later in the list are drawn on top. An
+unreadable control file keeps the last valid state and prints one line to
+`$STATE_DIR/projector.log`. Panes that a mode switch cannot show are logged:
+parts outside the capture output are clipped, panes wholly outside it are
+skipped, and a pane that extends past the projector window is clipped.
+
+Recording: with a virtual output the game is not on a physical monitor during
+that mode, so an OBS **monitor capture records the projector** (a copy, about
+one frame late) instead of the game. Record the game itself with
+obs-vkcapture or an OBS window capture; `hyprmcsr config validate` warns when
+a virtual output is used without `obs-gamecapture` in the wrapper (see
+[OBS setup](./manual/013-obs-setup.md)).
 
 ### Deprecated-field semantics
 
@@ -577,8 +677,10 @@ renames/edits and deletes `jar` entries through the daemon
 
 ## New keys
 
-The Rust project adds two profile keys: the optional `monitors` object and the
-optional `worldCleanup` object described above. Both are documented with
-defaults and are absent from existing profiles unless the GUI writes them.
+The Rust project adds profile keys the reference does not have: the optional
+`monitors` object, the optional `worldCleanup` object and the per-mode
+`modeSwitch.*.projector` and `modeSwitch.*.virtualOutput` fields plus the
+top-level `projector` block, all described above. These keys are documented with
+defaults and absent from profiles unless the GUI or a JSON edit writes them.
 Daemon metadata lives in separate runtime files listed above and is not written
 into profile JSON.

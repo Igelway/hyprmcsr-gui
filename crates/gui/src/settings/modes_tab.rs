@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use iced::widget::{
-    button, checkbox, column, pick_list, row, space, text, text_editor, text_input,
+    button, checkbox, column, container, row, rule, space, text, text_editor, text_input,
 };
 use iced::{Alignment, Element, Length, Task};
 
@@ -10,34 +10,11 @@ use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_muted, tip};
-use hyprmcsr_core::config::{BindCommands, ModeConfig, Sensitivity, ViewerConfig, ViewerSource};
+use hyprmcsr_core::config::{BindCommands, ModeConfig, ProjectorSelection, Sensitivity};
 use hyprmcsr_core::protocol::Request;
-use hyprmcsr_core::viewer::{PRIMARY_MONITOR, SECONDARY_MONITOR};
 
-/// Pick-list entry for the viewer on the monitor the game is not on.
-const SECONDARY_LABEL: &str = "Second monitor (not the game's)";
-/// Pick-list entry for the viewer on the monitor the game runs on.
-const PRIMARY_LABEL: &str = "Primary monitor (the game's)";
-
-/// Pick-list label for a stored symbolic monitor value.
-fn monitor_label(value: &str) -> &str {
-    match value {
-        SECONDARY_MONITOR => SECONDARY_LABEL,
-        PRIMARY_MONITOR => PRIMARY_LABEL,
-        _ => value,
-    }
-}
-
-/// Stored value for a pick-list label.
-fn monitor_value(label: &str) -> String {
-    if label == SECONDARY_LABEL {
-        SECONDARY_MONITOR.to_string()
-    } else if label == PRIMARY_LABEL {
-        PRIMARY_MONITOR.to_string()
-    } else {
-        label.to_string()
-    }
-}
+/// Form value for "this mode shows no projector widgets".
+const NO_PROJECTOR: &str = "none";
 
 fn sensitivity_text(sensitivity: Option<&Sensitivity>) -> String {
     sensitivity
@@ -54,113 +31,129 @@ fn parse_sensitivity(value: &str) -> Sensitivity {
         .unwrap_or_else(|| Sensitivity::Text(value.to_string()))
 }
 
-/// Builds the viewer block from the form. `Err` carries a message for the
-/// settings banner.
-fn viewer_from_form(form: &ModeForm) -> Result<Option<ViewerConfig>, &'static str> {
-    if !form.viewer_enabled {
-        return Ok(None);
-    }
-    let monitor = form.viewer_monitor.trim();
-    let zoom = match (form.viewer_zoom_x.trim(), form.viewer_zoom_y.trim()) {
-        ("", "") => None,
-        (x, y) => match (x.parse::<f64>(), y.parse::<f64>()) {
-            (Ok(x), Ok(y)) if x >= 1.0 && y >= 1.0 => Some([x, y]),
-            _ => return Err("Viewer zoom must be two numbers >= 1."),
-        },
-    };
-    let fps = match form.viewer_fps.trim() {
-        "" => None,
-        text => match text.parse::<u32>() {
-            Ok(fps) if fps > 0 => Some(fps),
-            _ => return Err("Viewer FPS must be a positive number."),
-        },
-    };
-    let crop = match (form.viewer_crop_x.trim(), form.viewer_crop_y.trim()) {
-        ("", "") => None,
-        (x, y) => match (x.parse::<u32>(), y.parse::<u32>()) {
-            (Ok(x), Ok(y)) if x > 0 && y > 0 => Some([x, y]),
-            _ => return Err("Viewer crop must be two pixel sizes > 0."),
-        },
-    };
-    let overlay = form.viewer_overlay.trim();
-    // The refresh field is only shown (and only meaningful) for a virtual
-    // output; a hidden leftover must neither block the save nor be written.
-    let refresh = if form.viewer_source.is_virtual() {
-        form.viewer_refresh.trim()
+/// Applies the form's virtual-output and projector fields to `mode`. `Err`
+/// carries a message for the settings banner.
+fn apply_mode_form(
+    form: &ModeForm,
+    default_size: Option<&str>,
+    default_virtual: bool,
+    mode: &mut ModeConfig,
+) -> Result<(), &'static str> {
+    let size = form.size.trim();
+    let effective = if size.is_empty() {
+        default_size.unwrap_or("").trim()
     } else {
-        ""
+        size
     };
-    let virtual_refresh = match refresh {
-        "" => None,
-        text => match text.parse::<f64>() {
-            Ok(rate) if rate > 1.0 => Some(rate),
-            _ => return Err("Virtual output refresh must be a number above 1."),
-        },
-    };
-    let size = form.viewer_size.trim();
-    if !size.is_empty() && hyprmcsr_core::viewer::parse_window_size(size).is_none() {
-        return Err("Viewer size must be WxH (e.g. 960x540), P%xP% or a percentage.");
-    }
-    let position = match form.viewer_position.trim() {
-        "" => None,
-        text => match text.replace(['x', 'X'], ",").split_once(',') {
-            Some((x, y)) => match (x.trim().parse::<i32>(), y.trim().parse::<i32>()) {
-                (Ok(x), Ok(y)) => Some([x, y]),
-                _ => return Err("Viewer position must be X,Y in pixels (e.g. 0,0)."),
-            },
-            None => return Err("Viewer position must be X,Y in pixels (e.g. 0,0)."),
-        },
-    };
-    Ok(Some(ViewerConfig {
-        monitor: (!monitor.is_empty()).then(|| monitor.to_string()),
-        capture: None,
-        source: form.viewer_source,
-        virtual_refresh,
-        zoom,
-        crop,
-        size: (!size.is_empty()).then(|| size.to_string()),
-        position,
-        overlay: (!overlay.is_empty()).then(|| overlay.to_string()),
-        fps,
-    }))
-}
-
-fn viewer_summary(viewer: Option<&ViewerConfig>) -> String {
-    let Some(viewer) = viewer else {
-        return String::new();
-    };
-    let mut parts = Vec::new();
-    match viewer.monitor.as_deref().filter(|m| !m.is_empty()) {
-        Some(SECONDARY_MONITOR) => parts.push("on the second monitor".to_string()),
-        Some(PRIMARY_MONITOR) => parts.push("on the primary monitor".to_string()),
-        Some(monitor) => parts.push(format!("on {monitor}")),
-        None => {}
-    }
-    if let Some([x, y]) = viewer.zoom {
-        parts.push(format!("zoom {x}x{y}"));
-    }
-    if let Some([w, h]) = viewer.crop {
-        parts.push(format!("shows {w}x{h} px"));
-    }
-    if let Some(size) = viewer.size.as_deref().filter(|s| !s.is_empty()) {
-        parts.push(format!("{size} big"));
-    }
-    if let Some([x, y]) = viewer.position.filter(|_| viewer.size.is_some()) {
-        if x != 0 || y != 0 {
-            parts.push(format!("at {x},{y}"));
+    if form.virtual_output {
+        if effective == "fullscreen" {
+            return Err("A virtual output needs a real pixel size, not fullscreen.");
+        }
+        if effective.is_empty() {
+            return Err("A virtual output needs a size.");
         }
     }
-    if let Some(capture) = viewer.capture.as_deref().filter(|c| !c.is_empty()) {
-        parts.push(format!("captures {capture}"));
+    // Keep profiles clean: no key when the mode just uses the default.
+    mode.virtual_output = if form.virtual_output == default_virtual {
+        None
+    } else {
+        Some(form.virtual_output)
+    };
+    let projector = form.projector.trim();
+    mode.projector = if projector.is_empty() {
+        None
+    } else if projector_is_off(projector) {
+        Some(ProjectorSelection::Off(false))
+    } else {
+        Some(ProjectorSelection::Widgets(projector_names(projector)))
+    };
+    Ok(())
+}
+
+/// True when the form uses the mode default (no per-mode override).
+fn projector_uses_default(value: &str) -> bool {
+    value.trim().is_empty()
+}
+
+/// True when the form disables the projector for this mode.
+fn projector_is_off(value: &str) -> bool {
+    let value = value.trim();
+    value.eq_ignore_ascii_case(NO_PROJECTOR) || value.eq_ignore_ascii_case("false")
+}
+
+/// The widget names in the form value (the comma-separated text shape).
+fn projector_names(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// All widgets a mode can select: the built-ins plus the profile's custom
+/// widgets, in the order the selection is saved in.
+fn available_projector_widgets(data: &Data) -> Vec<String> {
+    let mut names: Vec<String> = hyprmcsr_core::projector::BUILTIN_WIDGETS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    if let Some(projector) = data
+        .config
+        .as_ref()
+        .and_then(|profile| profile.projector.as_ref())
+    {
+        for custom in &projector.custom {
+            let name = custom.name.trim();
+            if !name.is_empty() && !names.iter().any(|known| known == name) {
+                names.push(name.to_string());
+            }
+        }
     }
-    if viewer.source.is_virtual() {
+    names
+}
+
+/// The widgets the current form selection shows. The mode default resolves to
+/// the profile's global widget list, so the checkboxes mirror what the mode
+/// actually displays before any override.
+fn projector_checked_names(value: &str, data: &Data) -> Vec<String> {
+    if projector_uses_default(value) {
+        data.config
+            .as_ref()
+            .map(|profile| profile.projector_settings().widgets.clone())
+            .unwrap_or_default()
+    } else if projector_is_off(value) {
+        Vec::new()
+    } else {
+        projector_names(value)
+    }
+}
+
+/// The closed dropdown's label.
+fn projector_summary(value: &str) -> String {
+    if projector_uses_default(value) {
+        "Mode default".to_string()
+    } else if projector_is_off(value) {
+        "No projector".to_string()
+    } else {
+        projector_names(value).join(", ")
+    }
+}
+
+/// The mode row's second line: `virtual output · projector: <widgets>`.
+fn mode_extras(mode: &ModeConfig) -> String {
+    let mut parts = Vec::new();
+    if mode.virtual_output == Some(true) {
         parts.push("virtual output".to_string());
     }
-    if parts.is_empty() {
-        "viewer".to_string()
-    } else {
-        format!("viewer {}", parts.join(", "))
+    match &mode.projector {
+        Some(ProjectorSelection::Off(false)) => parts.push("projector: none".to_string()),
+        Some(ProjectorSelection::Widgets(names)) => {
+            parts.push(format!("projector: {}", names.join(", ")));
+        }
+        Some(ProjectorSelection::Off(true)) | None => {}
     }
+    parts.join(" · ")
 }
 
 /// One command per line; a single line stays a string, several become the array
@@ -198,20 +191,11 @@ pub struct ModeForm {
     pub size: String,
     pub sensitivity: String,
     pub hotkey: String,
-    pub viewer_enabled: bool,
-    pub viewer_monitor: String,
-    pub viewer_zoom_x: String,
-    pub viewer_zoom_y: String,
-    pub viewer_crop_x: String,
-    pub viewer_crop_y: String,
-    pub viewer_size: String,
-    pub viewer_position: String,
-    pub viewer_overlay: String,
-    pub viewer_fps: String,
-    /// `monitor` (the game stays on its monitor) or `virtual` (the game moves
-    /// to a headless output the size of the mode).
-    pub viewer_source: ViewerSource,
-    pub viewer_refresh: String,
+    /// Move the game to a headless output exactly the mode size.
+    pub virtual_output: bool,
+    /// Projector widget names, comma separated; empty = mode default, `none`
+    /// = no projector in this mode.
+    pub projector: String,
 }
 
 #[derive(Debug, Clone)]
@@ -220,7 +204,7 @@ pub struct ModeRow {
     pub size: String,
     pub sensitivity: String,
     pub hotkey: String,
-    pub viewer: String,
+    pub extras: String,
 }
 
 /// Editor state for one entry of `binds.custom`: a Hyprland bind spec plus the
@@ -246,8 +230,9 @@ pub struct Tab {
     pub binds: Option<Binds>,
     pub toggle_key: String,
     pub mode_form: ModeForm,
+    /// The mode form's projector dropdown is expanded.
+    pub projector_open: bool,
     pub custom_form: CustomBindForm,
-    pub monitors: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -256,18 +241,11 @@ pub enum Message {
     ModeSize(String),
     ModeSensitivity(String),
     ModeHotkey(String),
-    ViewerToggle(bool),
-    ViewerMonitor(String),
-    ViewerZoomX(String),
-    ViewerZoomY(String),
-    ViewerCropX(String),
-    ViewerCropY(String),
-    ViewerSize(String),
-    ViewerPosition(String),
-    ViewerOverlay(String),
-    ViewerFps(String),
-    ViewerVirtual(bool),
-    ViewerRefresh(String),
+    ModeVirtualOutput(bool),
+    ModeProjectorToggle,
+    ModeProjectorDefault,
+    ModeProjectorNone,
+    ModeProjectorWidget { name: String, selected: bool },
     ModeEdit(String),
     ModeReset,
     ModeSave,
@@ -293,18 +271,11 @@ impl Message {
                 | Message::ModeSize(_)
                 | Message::ModeSensitivity(_)
                 | Message::ModeHotkey(_)
-                | Message::ViewerToggle(_)
-                | Message::ViewerMonitor(_)
-                | Message::ViewerZoomX(_)
-                | Message::ViewerZoomY(_)
-                | Message::ViewerCropX(_)
-                | Message::ViewerCropY(_)
-                | Message::ViewerSize(_)
-                | Message::ViewerPosition(_)
-                | Message::ViewerOverlay(_)
-                | Message::ViewerFps(_)
-                | Message::ViewerVirtual(_)
-                | Message::ViewerRefresh(_)
+                | Message::ModeVirtualOutput(_)
+                | Message::ModeProjectorToggle
+                | Message::ModeProjectorDefault
+                | Message::ModeProjectorNone
+                | Message::ModeProjectorWidget { .. }
                 | Message::ModeEdit(_)
                 | Message::ModeReset
                 | Message::ModeSave
@@ -330,25 +301,6 @@ impl Tab {
         self.binds = Some(binds);
     }
 
-    pub fn load_monitors(&mut self, monitors: Vec<String>) {
-        self.monitors = monitors
-            .into_iter()
-            .filter(|name| !name.is_empty())
-            .collect();
-    }
-
-    /// Monitor pick-list entries: the two symbolic roles plus the connected
-    /// outputs and the stored value, which may not be connected.
-    fn monitor_options(&self, current: &str) -> Vec<String> {
-        let mut options = vec![SECONDARY_LABEL.to_string(), PRIMARY_LABEL.to_string()];
-        options.extend(self.monitors.iter().cloned());
-        let label = monitor_label(current);
-        if !label.is_empty() && !options.iter().any(|name| name == label) {
-            options.push(label.to_string());
-        }
-        options
-    }
-
     pub fn rows(&self, data: &Data) -> Vec<ModeRow> {
         let mut rows = Vec::new();
         let Some(profile) = &data.config else {
@@ -366,7 +318,7 @@ impl Tab {
                 size: mode.size.clone().unwrap_or_default(),
                 sensitivity: sensitivity_text(mode.sensitivity.as_ref()),
                 hotkey,
-                viewer: viewer_summary(mode.viewer.as_ref()),
+                extras: mode_extras(mode),
             });
         }
         rows.sort_by_key(|row| row.name.to_lowercase());
@@ -407,67 +359,64 @@ impl Tab {
                 self.mode_form.hotkey = value;
                 Task::none()
             }
-            Message::ViewerToggle(enabled) => {
-                self.mode_form.viewer_enabled = enabled;
-                if enabled && self.mode_form.viewer_monitor.is_empty() {
-                    self.mode_form.viewer_monitor = SECONDARY_MONITOR.to_string();
-                }
+            Message::ModeVirtualOutput(on) => {
+                self.mode_form.virtual_output = on;
                 Task::none()
             }
-            Message::ViewerMonitor(value) => {
-                self.mode_form.viewer_monitor = monitor_value(&value);
+            Message::ModeProjectorToggle => {
+                self.projector_open = !self.projector_open;
                 Task::none()
             }
-            Message::ViewerZoomX(value) => {
-                self.mode_form.viewer_zoom_x = value;
+            Message::ModeProjectorDefault => {
+                self.mode_form.projector.clear();
                 Task::none()
             }
-            Message::ViewerZoomY(value) => {
-                self.mode_form.viewer_zoom_y = value;
+            Message::ModeProjectorNone => {
+                self.mode_form.projector = NO_PROJECTOR.to_string();
                 Task::none()
             }
-            Message::ViewerCropX(value) => {
-                self.mode_form.viewer_crop_x = value;
-                Task::none()
-            }
-            Message::ViewerCropY(value) => {
-                self.mode_form.viewer_crop_y = value;
-                Task::none()
-            }
-            Message::ViewerSize(value) => {
-                self.mode_form.viewer_size = value;
-                Task::none()
-            }
-            Message::ViewerPosition(value) => {
-                self.mode_form.viewer_position = value;
-                Task::none()
-            }
-            Message::ViewerOverlay(value) => {
-                self.mode_form.viewer_overlay = value;
-                Task::none()
-            }
-            Message::ViewerFps(value) => {
-                self.mode_form.viewer_fps = value;
-                Task::none()
-            }
-            Message::ViewerVirtual(on) => {
-                self.mode_form.viewer_source = if on {
-                    ViewerSource::Virtual
+            Message::ModeProjectorWidget { name, selected } => {
+                // Start from what the dropdown currently shows: the profile's
+                // global list for the mode default, nothing for "no projector".
+                let mut names = projector_checked_names(&self.mode_form.projector, data);
+                if selected {
+                    if !names.contains(&name) {
+                        names.push(name.clone());
+                    }
                 } else {
-                    ViewerSource::Monitor
+                    names.retain(|known| known != &name);
+                }
+                let order = available_projector_widgets(data);
+                names.sort_by_key(|known| {
+                    order
+                        .iter()
+                        .position(|candidate| candidate == known)
+                        .unwrap_or(usize::MAX)
+                });
+                self.mode_form.projector = if names.is_empty() {
+                    // Unchecking the last widget means "no projector"; an empty
+                    // value would fall back to the mode default and show
+                    // widgets again.
+                    NO_PROJECTOR.to_string()
+                } else {
+                    names.join(", ")
                 };
                 Task::none()
             }
-            Message::ViewerRefresh(value) => {
-                self.mode_form.viewer_refresh = value;
-                Task::none()
-            }
             Message::ModeEdit(name) => {
+                self.projector_open = false;
                 let mode = data
                     .config
                     .as_ref()
                     .and_then(|profile| profile.mode_switch.modes.get(&name));
-                let viewer = mode.and_then(|mode| mode.viewer.as_ref());
+                let default_virtual = data
+                    .config
+                    .as_ref()
+                    .and_then(|profile| profile.mode_switch.default.virtual_output)
+                    .unwrap_or(false);
+                let virtual_output = mode
+                    .and_then(|mode| mode.virtual_output)
+                    .unwrap_or(default_virtual);
                 self.mode_form = ModeForm {
                     original: Some(name.clone()),
                     name: name.clone(),
@@ -479,49 +428,17 @@ impl Tab {
                         .and_then(|binds| binds.mode_switch.get(&name))
                         .cloned()
                         .unwrap_or_default(),
-                    viewer_enabled: viewer.is_some(),
-                    viewer_monitor: viewer
-                        .and_then(|viewer| viewer.monitor.clone())
-                        .unwrap_or_default(),
-                    viewer_zoom_x: viewer
-                        .and_then(|viewer| viewer.zoom)
-                        .map(|zoom| zoom[0].to_string())
-                        .unwrap_or_default(),
-                    viewer_zoom_y: viewer
-                        .and_then(|viewer| viewer.zoom)
-                        .map(|zoom| zoom[1].to_string())
-                        .unwrap_or_default(),
-                    viewer_crop_x: viewer
-                        .and_then(|viewer| viewer.crop)
-                        .map(|crop| crop[0].to_string())
-                        .unwrap_or_default(),
-                    viewer_crop_y: viewer
-                        .and_then(|viewer| viewer.crop)
-                        .map(|crop| crop[1].to_string())
-                        .unwrap_or_default(),
-                    viewer_size: viewer
-                        .and_then(|viewer| viewer.size.clone())
-                        .unwrap_or_default(),
-                    viewer_position: viewer
-                        .and_then(|viewer| viewer.position)
-                        .map(|[x, y]| format!("{x},{y}"))
-                        .unwrap_or_default(),
-                    viewer_overlay: viewer
-                        .and_then(|viewer| viewer.overlay.clone())
-                        .unwrap_or_default(),
-                    viewer_fps: viewer
-                        .and_then(|viewer| viewer.fps)
-                        .map(|fps| fps.to_string())
-                        .unwrap_or_default(),
-                    viewer_source: viewer.map(|viewer| viewer.source).unwrap_or_default(),
-                    viewer_refresh: viewer
-                        .and_then(|viewer| viewer.virtual_refresh)
-                        .map(|rate| rate.to_string())
-                        .unwrap_or_default(),
+                    virtual_output,
+                    projector: match mode.and_then(|mode| mode.projector.as_ref()) {
+                        None => String::new(),
+                        Some(ProjectorSelection::Off(_)) => NO_PROJECTOR.to_string(),
+                        Some(ProjectorSelection::Widgets(names)) => names.join(", "),
+                    },
                 };
                 Task::none()
             }
             Message::ModeReset => {
+                self.projector_open = false;
                 self.mode_form = ModeForm::default();
                 Task::none()
             }
@@ -561,12 +478,6 @@ impl Tab {
                         format!("A mode named “{name}” already exists."),
                     );
                 }
-                let viewer = match viewer_from_form(&self.mode_form) {
-                    Ok(viewer) => viewer,
-                    Err(message) => {
-                        return shared.fail_settings(SettingsTab::Modes, "modes.save", message);
-                    }
-                };
                 data.begin_save();
                 let profile = data.config.as_mut().expect("profile checked above");
                 let mut mode = match original.as_deref() {
@@ -584,16 +495,16 @@ impl Tab {
                 mode.size = (!size.is_empty()).then_some(size);
                 mode.sensitivity =
                     (!sensitivity.is_empty()).then(|| parse_sensitivity(&sensitivity));
-                // `capture` is a JSON-only override (the viewer captures the game
-                // window's monitor); keep it when the mode already had one.
-                let previous_capture = mode
-                    .viewer
-                    .as_ref()
-                    .and_then(|viewer| viewer.capture.clone());
-                mode.viewer = viewer.map(|mut viewer| {
-                    viewer.capture = previous_capture;
-                    viewer
-                });
+                let default_size = profile.mode_switch.default.size.clone();
+                let default_virtual = profile.mode_switch.default.virtual_output.unwrap_or(false);
+                if let Err(message) = apply_mode_form(
+                    &self.mode_form,
+                    default_size.as_deref(),
+                    default_virtual,
+                    &mut mode,
+                ) {
+                    return shared.fail_settings(SettingsTab::Modes, "modes.save", message);
+                }
                 profile.mode_switch.modes.insert(name.clone(), mode);
                 if hotkey.is_empty() {
                     profile.binds.mode_switch.remove(&name);
@@ -834,8 +745,8 @@ impl Tab {
             if !mode.sensitivity.is_empty() {
                 meta = meta.push(t_muted(format!("sensitivity {}", mode.sensitivity)).size(11));
             }
-            if !mode.viewer.is_empty() {
-                meta = meta.push(t_muted(mode.viewer.clone()).size(11));
+            if !mode.extras.is_empty() {
+                meta = meta.push(t_muted(mode.extras.clone()).size(11));
             }
             list = list.push(
                 row![
@@ -872,153 +783,76 @@ impl Tab {
             None => "Add mode".to_string(),
         };
 
-        let mut viewer_fields = column![].spacing(8);
-        if self.mode_form.viewer_enabled {
-            let monitor = self.mode_form.viewer_monitor.clone();
-            let monitor_selected = if monitor.is_empty() {
-                None
-            } else {
-                Some(monitor_label(&monitor).to_string())
-            };
-            viewer_fields = viewer_fields
-                .push(
-                    row![
-                        column![
-                            t_muted("Viewer monitor"),
-                            pick_list(
-                                self.monitor_options(&monitor),
-                                monitor_selected,
-                                Message::ViewerMonitor,
-                            ),
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("Zoom X"),
-                            text_input("1", &self.mode_form.viewer_zoom_x)
-                                .on_input(Message::ViewerZoomX)
-                                .width(Length::Fixed(120.0)),
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("Zoom Y"),
-                            text_input("1", &self.mode_form.viewer_zoom_y)
-                                .on_input(Message::ViewerZoomY)
-                                .width(Length::Fixed(120.0)),
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("FPS cap"),
-                            text_input("optional", &self.mode_form.viewer_fps)
-                                .on_input(Message::ViewerFps)
-                                .width(Length::Fixed(140.0)),
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(10),
-                )
-                .push(
-                    row![
-                        column![
-                            t_muted("Crop X"),
-                            text_input("optional", &self.mode_form.viewer_crop_x)
-                                .on_input(Message::ViewerCropX)
-                                .width(Length::Fixed(120.0)),
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("Crop Y"),
-                            text_input("optional", &self.mode_form.viewer_crop_y)
-                                .on_input(Message::ViewerCropY)
-                                .width(Length::Fixed(120.0)),
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(10),
-                )
-                .push(
-                    t_muted(
-                        "Crop = visible game pixels (e.g. 60x540 for Boat Eye). The zoom then \
-                         follows from the viewer size and stays the same field of view when the \
-                         window is resized; it wins over zoom X/Y.",
-                    )
-                    .size(11),
-                )
-                .push(
-                    row![
-                        column![
-                            t_muted("Viewer size"),
-                            text_input("100%, 960x540 or 50%x50%", &self.mode_form.viewer_size)
-                                .on_input(Message::ViewerSize)
-                                .width(Length::Fixed(200.0)),
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("Viewer position"),
-                            text_input(
-                                "0,0 – offset on the monitor",
-                                &self.mode_form.viewer_position
-                            )
-                            .on_input(Message::ViewerPosition)
-                            .width(Length::Fixed(200.0)),
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(10),
-                )
-                .push({
-                    let virtual_on = self.mode_form.viewer_source.is_virtual();
-                    let mut source = row![
-                        checkbox(virtual_on)
-                            .label("Capture from a virtual output")
-                            .on_toggle(Message::ViewerVirtual),
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Alignment::Center);
-                    if virtual_on {
-                        source = source.push(
-                            text_input(
-                                "refresh, default = viewer monitor",
-                                &self.mode_form.viewer_refresh,
-                            )
-                            .on_input(Message::ViewerRefresh)
-                            .width(Length::Fixed(240.0)),
-                        );
-                    }
-                    source
-                })
-                .push(
-                    t_muted(
-                        "Off: the game stays on its monitor and the viewer captures that monitor \
-                         (only the visible band of a tall window). On: the game moves to a \
-                         headless output exactly the mode size, so the viewer sees the whole \
-                         window (F3 HUD above and below), but the game is no longer visible on \
-                         its own monitor. Needs a pixel size, not fullscreen.",
-                    )
-                    .size(11),
-                )
-                .push(
-                    column![
-                        t_muted("Overlay"),
-                        text_input(
-                            "default ruler, a PNG path, or none",
-                            &self.mode_form.viewer_overlay
-                        )
-                        .on_input(Message::ViewerOverlay),
-                    ]
-                    .spacing(4),
-                )
-                .push(
-                    t_muted(
-                        "The measuring ruler is generated; a PNG path replaces it and \"none\" \
-                         turns the overlay off. The viewer starts once at game launch and stays \
-                         black on its monitor; entering the mode shows the magnified centre of \
-                         the game window's monitor (the session monitor from the Monitors tab). \
-                         Size and position are optional: without them the viewer fills its \
-                         monitor.",
-                    )
-                    .size(11),
-                );
+        let mut extras = column![
+            checkbox(self.mode_form.virtual_output)
+                .label("Run on a virtual output")
+                .on_toggle(Message::ModeVirtualOutput)
+        ]
+        .spacing(8);
+        extras = extras.push(
+            t_muted(
+                "On: the game moves to a headless output exactly the mode size, so the projector \
+                 can show the whole window (F3 HUD above and below). The output uses the game \
+                 monitor's refresh rate. Needs a pixel size, not fullscreen. Off: the game stays \
+                 on its monitor.",
+            )
+            .size(11),
+        );
+
+        let projector_summary = projector_summary(&self.mode_form.projector);
+        let projector_toggle = button(
+            row![
+                text(projector_summary).size(14),
+                space::horizontal(),
+                text(if self.projector_open { "▴" } else { "▾" }).size(14),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ModeProjectorToggle)
+        .style(style::secondary_button)
+        .width(Length::Fill);
+
+        let checked = projector_checked_names(&self.mode_form.projector, data);
+        let mut projector_list = column![
+            checkbox(projector_uses_default(&self.mode_form.projector))
+                .label("Mode default")
+                .on_toggle(|_| Message::ModeProjectorDefault),
+            checkbox(projector_is_off(&self.mode_form.projector))
+                .label("No projector")
+                .on_toggle(|_| Message::ModeProjectorNone),
+            rule::horizontal(1),
+        ]
+        .spacing(6)
+        .width(Length::Fill);
+        for name in available_projector_widgets(data) {
+            let selected = checked.iter().any(|known| known == &name);
+            projector_list = projector_list.push(checkbox(selected).label(name.clone()).on_toggle(
+                move |selected| Message::ModeProjectorWidget {
+                    name: name.clone(),
+                    selected,
+                },
+            ));
         }
+
+        let mut projector_fields =
+            column![t_muted("Projector widgets"), projector_toggle,].spacing(4);
+        if self.projector_open {
+            projector_fields = projector_fields.push(
+                container(projector_list)
+                    .padding(8)
+                    .width(Length::Fill)
+                    .style(style::inset),
+            );
+        }
+        projector_fields = projector_fields.push(
+            t_muted(
+                "Mode default shows all enabled projector widgets on a virtual output, \
+                 nothing otherwise. A selection replaces that list for this mode; \
+                 \"No projector\" hides it.",
+            )
+            .size(11),
+        );
+        let projector_fields: Element<'_, Message> = projector_fields.into();
 
         let form = card(
             column![
@@ -1053,10 +887,8 @@ impl Tab {
                     "Enter hotkeys in Hyprland syntax; there is no key capture in the native window.",
                 )
                 .size(11),
-                checkbox(self.mode_form.viewer_enabled)
-                    .label("Show a viewer for this mode")
-                    .on_toggle(Message::ViewerToggle),
-                viewer_fields,
+                extras,
+                projector_fields,
                 row![
                     tip(
                         button(text(if self.mode_form.original.is_some() {
@@ -1208,8 +1040,9 @@ mod tests {
     use super::*;
     use crate::app::Shared;
     use crate::settings::Data;
-    use hyprmcsr_core::config::{Command, ModeConfig, ModeSwitch, Profile, Sensitivity};
-    use hyprmcsr_core::viewer::SECONDARY_MONITOR;
+    use hyprmcsr_core::config::{
+        Command, ModeConfig, ModeSwitch, Profile, ProjectorSelection, Sensitivity,
+    };
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -1469,130 +1302,273 @@ mod tests {
 
     fn form() -> ModeForm {
         ModeForm {
-            viewer_enabled: true,
-            viewer_monitor: " DP-2 ".to_string(),
-            viewer_zoom_x: "32".to_string(),
-            viewer_zoom_y: "2".to_string(),
-            viewer_overlay: "~/o.png".to_string(),
+            name: "boat".into(),
+            size: "384x16384".into(),
+            virtual_output: true,
+            projector: "game, eyeZoom".into(),
             ..Default::default()
         }
     }
 
     #[test]
-    fn viewer_form_builds_the_config() {
-        let viewer = viewer_from_form(&form()).unwrap().unwrap();
-        assert_eq!(viewer.monitor.as_deref(), Some("DP-2"));
-        assert_eq!(viewer.zoom, Some([32.0, 2.0]));
-        assert_eq!(viewer.capture, None);
-        assert_eq!(viewer.fps, None);
-
-        let mut secondary = form();
-        secondary.viewer_monitor = SECONDARY_MONITOR.to_string();
+    fn the_form_applies_virtual_output_and_projector() {
+        let mut mode = ModeConfig::default();
+        apply_mode_form(&form(), None, false, &mut mode).unwrap();
+        assert_eq!(mode.virtual_output, Some(true));
         assert_eq!(
-            viewer_from_form(&secondary).unwrap().unwrap().monitor,
-            Some(SECONDARY_MONITOR.to_string())
+            mode.projector,
+            Some(ProjectorSelection::Widgets(vec![
+                "game".into(),
+                "eyeZoom".into()
+            ]))
         );
+    }
 
-        let mut primary = form();
-        primary.viewer_monitor = PRIMARY_MONITOR.to_string();
-        assert_eq!(
-            viewer_from_form(&primary).unwrap().unwrap().monitor,
-            Some(PRIMARY_MONITOR.to_string())
-        );
+    #[test]
+    fn the_default_virtual_output_is_not_repeated() {
+        let mut mode = ModeConfig::default();
+        apply_mode_form(&ModeForm::default(), None, false, &mut mode).unwrap();
+        assert_eq!(mode.virtual_output, None);
+        // A mode that turns off a default virtual output is explicit.
+        apply_mode_form(&ModeForm::default(), None, true, &mut mode).unwrap();
+        assert_eq!(mode.virtual_output, Some(false));
+    }
 
-        let mut sized = form();
-        sized.viewer_size = " 960x540 ".to_string();
-        sized.viewer_position = " 100 , 200 ".to_string();
-        let viewer = viewer_from_form(&sized).unwrap().unwrap();
-        assert_eq!(viewer.size.as_deref(), Some("960x540"));
-        assert_eq!(viewer.position, Some([100, 200]));
-
-        let mut cropped = form();
-        cropped.viewer_crop_x = "60".to_string();
-        cropped.viewer_crop_y = "540".to_string();
-        assert_eq!(
-            viewer_from_form(&cropped).unwrap().unwrap().crop,
-            Some([60, 540])
-        );
-
-        // Empty size/position keep the viewer on the whole monitor.
-        let viewer = viewer_from_form(&form()).unwrap().unwrap();
-        assert_eq!(viewer.size, None);
-        assert_eq!(viewer.position, None);
-
-        // The virtual source survives a form round-trip.
-        let mut virtual_form = form();
-        virtual_form.viewer_source = ViewerSource::Virtual;
-        virtual_form.viewer_refresh = "144".to_string();
-        let viewer = viewer_from_form(&virtual_form).unwrap().unwrap();
-        assert!(viewer.source.is_virtual());
-        assert_eq!(viewer.virtual_refresh, Some(144.0));
-        assert_eq!(
-            viewer_from_form(&form()).unwrap().unwrap().source,
-            ViewerSource::Monitor
-        );
-
-        let disabled = ModeForm {
-            viewer_enabled: false,
-            ..form()
+    #[test]
+    fn virtual_output_needs_a_pixel_size() {
+        let bad = ModeForm {
+            virtual_output: true,
+            ..Default::default()
         };
-        assert!(viewer_from_form(&disabled).unwrap().is_none());
+        let mut mode = ModeConfig::default();
+        let err = apply_mode_form(&bad, Some("fullscreen"), false, &mut mode).unwrap_err();
+        assert!(err.contains("fullscreen"), "{err}");
+        let err = apply_mode_form(&bad, None, false, &mut mode).unwrap_err();
+        assert!(err.contains("size"), "{err}");
+        // A pixel size from the default is enough.
+        apply_mode_form(&bad, Some("350x750"), false, &mut mode).unwrap();
+        assert_eq!(mode.virtual_output, Some(true));
     }
 
     #[test]
-    fn monitor_labels_round_trip() {
-        for value in [SECONDARY_MONITOR, PRIMARY_MONITOR, "DP-2", ""] {
-            assert_eq!(monitor_value(monitor_label(value)), value);
-        }
-        assert_eq!(monitor_label(SECONDARY_MONITOR), SECONDARY_LABEL);
-        assert_eq!(monitor_label(PRIMARY_MONITOR), PRIMARY_LABEL);
-        assert_eq!(monitor_label("DP-2"), "DP-2");
+    fn an_empty_projector_field_removes_the_mode_override() {
+        let mut mode = ModeConfig {
+            projector: Some(ProjectorSelection::Widgets(vec!["game".into()])),
+            ..Default::default()
+        };
+        apply_mode_form(&ModeForm::default(), None, false, &mut mode).unwrap();
+        assert_eq!(mode.projector, None);
     }
 
     #[test]
-    fn viewer_form_rejects_invalid_zoom_and_fps() {
-        let mut bad_zoom = form();
-        bad_zoom.viewer_zoom_x = "0".to_string();
-        assert!(viewer_from_form(&bad_zoom).is_err());
-
-        let mut bad_zoom = form();
-        bad_zoom.viewer_zoom_y = "abc".to_string();
-        assert!(viewer_from_form(&bad_zoom).is_err());
-
-        let mut zero_fps = form();
-        zero_fps.viewer_fps = "0".to_string();
-        assert!(viewer_from_form(&zero_fps).is_err());
-
-        let mut good_fps = form();
-        good_fps.viewer_fps = "144".to_string();
-        assert_eq!(viewer_from_form(&good_fps).unwrap().unwrap().fps, Some(144));
-
-        let mut bad_refresh = form();
-        bad_refresh.viewer_source = ViewerSource::Virtual;
-        bad_refresh.viewer_refresh = "0".to_string();
-        assert!(viewer_from_form(&bad_refresh).is_err());
-        // Without the virtual output the (hidden) refresh is ignored.
-        bad_refresh.viewer_source = ViewerSource::Monitor;
+    fn the_projector_field_parses_none_and_widget_lists() {
+        let mut mode = ModeConfig::default();
+        let none = ModeForm {
+            projector: " none ".into(),
+            ..Default::default()
+        };
+        apply_mode_form(&none, None, false, &mut mode).unwrap();
+        assert_eq!(mode.projector, Some(ProjectorSelection::Off(false)));
+        let list = ModeForm {
+            projector: " game , eyeZoom ".into(),
+            ..Default::default()
+        };
+        apply_mode_form(&list, None, false, &mut mode).unwrap();
         assert_eq!(
-            viewer_from_form(&bad_refresh)
+            mode.projector,
+            Some(ProjectorSelection::Widgets(vec![
+                "game".into(),
+                "eyeZoom".into()
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_mode_round_trips_the_projector_fields() {
+        let mode = ModeConfig {
+            size: Some("384x16384".into()),
+            virtual_output: Some(true),
+            projector: Some(ProjectorSelection::Widgets(vec![
+                "game".into(),
+                "eyeZoom".into(),
+            ])),
+            ..Default::default()
+        };
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("boat", mode)], &[])),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        begin_edit(&mut tab, "boat", &mut data, &mut shared);
+        assert!(tab.mode_form.virtual_output);
+        assert_eq!(tab.mode_form.projector, "game, eyeZoom");
+
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let profile = data.config.as_ref().expect("profile");
+        let mode = profile.mode_switch.modes.get("boat").expect("mode");
+        assert_eq!(mode.virtual_output, Some(true));
+        assert_eq!(
+            mode.projector,
+            Some(ProjectorSelection::Widgets(vec![
+                "game".into(),
+                "eyeZoom".into()
+            ]))
+        );
+        assert_eq!(
+            mode_extras(mode),
+            "virtual output · projector: game, eyeZoom"
+        );
+    }
+
+    #[test]
+    fn saving_a_fullscreen_virtual_mode_is_refused() {
+        let mut data = Data {
+            config: Some(profile_with_modes(&[], &[])),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+        let _ = tab.update(Message::ModeName("boat".into()), &mut data, &mut shared);
+        let _ = tab.update(
+            Message::ModeSize("fullscreen".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ModeVirtualOutput(true), &mut data, &mut shared);
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+        assert!(
+            shared.error_text().contains("virtual output"),
+            "{}",
+            shared.error_text()
+        );
+        assert!(
+            !data
+                .config
+                .as_ref()
                 .unwrap()
-                .unwrap()
-                .virtual_refresh,
-            None
+                .mode_switch
+                .modes
+                .contains_key("boat")
+        );
+    }
+
+    #[test]
+    fn selecting_none_disables_the_projector_for_the_mode() {
+        let mut data = Data {
+            config: Some(profile_with_modes(
+                &[(
+                    "boat",
+                    ModeConfig {
+                        size: Some("384x16384".into()),
+                        projector: Some(ProjectorSelection::Widgets(vec!["game".into()])),
+                        ..Default::default()
+                    },
+                )],
+                &[],
+            )),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+        begin_edit(&mut tab, "boat", &mut data, &mut shared);
+        let _ = tab.update(Message::ModeProjectorNone, &mut data, &mut shared);
+        assert_eq!(tab.mode_form.projector, NO_PROJECTOR);
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["boat"].projector,
+            Some(ProjectorSelection::Off(false))
+        );
+    }
+
+    #[test]
+    fn projector_checkboxes_start_from_the_mode_default_list() {
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("boat", ModeConfig::default())], &[])),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+        begin_edit(&mut tab, "boat", &mut data, &mut shared);
+        assert!(projector_uses_default(&tab.mode_form.projector));
+        assert_eq!(
+            projector_checked_names(&tab.mode_form.projector, &data),
+            hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS
+                .map(String::from)
+                .to_vec()
         );
 
-        let mut bad_size = form();
-        bad_size.viewer_size = "960x".to_string();
-        assert!(viewer_from_form(&bad_size).is_err());
+        let _ = tab.update(
+            Message::ModeProjectorWidget {
+                name: "eyeZoom".into(),
+                selected: false,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.mode_form.projector, "game, pie, piePercent, eCounter");
+    }
 
-        let mut bad_position = form();
-        bad_position.viewer_position = "100".to_string();
-        assert!(viewer_from_form(&bad_position).is_err());
+    #[test]
+    fn unchecking_every_widget_means_no_projector() {
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("boat", ModeConfig::default())], &[])),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+        begin_edit(&mut tab, "boat", &mut data, &mut shared);
 
-        let mut bad_crop = form();
-        bad_crop.viewer_crop_x = "0".to_string();
-        bad_crop.viewer_crop_y = "540".to_string();
-        assert!(viewer_from_form(&bad_crop).is_err());
+        for name in hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS {
+            let _ = tab.update(
+                Message::ModeProjectorWidget {
+                    name: name.to_string(),
+                    selected: false,
+                },
+                &mut data,
+                &mut shared,
+            );
+        }
+        assert_eq!(tab.mode_form.projector, NO_PROJECTOR);
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["boat"].projector,
+            Some(ProjectorSelection::Off(false))
+        );
+    }
+
+    #[test]
+    fn the_projector_dropdown_switches_default_none_and_widgets() {
+        let mut data = Data {
+            config: Some(profile_with_modes(&[("boat", ModeConfig::default())], &[])),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+        begin_edit(&mut tab, "boat", &mut data, &mut shared);
+
+        let _ = tab.update(Message::ModeProjectorToggle, &mut data, &mut shared);
+        assert!(tab.projector_open);
+
+        let _ = tab.update(Message::ModeProjectorNone, &mut data, &mut shared);
+        assert_eq!(tab.mode_form.projector, NO_PROJECTOR);
+        assert!(projector_is_off(&tab.mode_form.projector));
+
+        let _ = tab.update(
+            Message::ModeProjectorWidget {
+                name: "coords".into(),
+                selected: true,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.mode_form.projector, "coords");
+
+        let _ = tab.update(Message::ModeProjectorDefault, &mut data, &mut shared);
+        assert!(projector_uses_default(&tab.mode_form.projector));
     }
 
     fn custom_form(key: &str, commands: &str) -> CustomBindForm {

@@ -1,4 +1,4 @@
-# Rules-v8 compliance map — hyprmcsr and the viewer
+# Rules-v8 compliance map — hyprmcsr and the projector
 
 > **Snapshot:** 2026-12-05 · **Rules v8** (`mc.sr/rules`, source
 > `Minecraft-Java-Edition-Speedrunning/rules`) · **MC 1.16.1** · Research issue:
@@ -6,7 +6,7 @@
 >
 > The **Rule** column is the rule text (paraphrased; line refs point into the
 > v8 `rules.typ` used for this snapshot). The **Consequence** column is what it
-> means for hyprmcsr / the #64 viewer. **Practice** rows are community usage,
+> means for hyprmcsr / the #64 projector. **Practice** rows are community usage,
 > not rule text, and are flagged. Verify against `mc.sr/rules` before relying
 > on any row.
 
@@ -17,11 +17,11 @@ Related: [GLOSSARY.md](GLOSSARY.md) · [DOMAIN.md](DOMAIN.md) ·
 
 ## 1. Run definition and timing
 
-| Rule | Meaning (v8) | Consequence for hyprmcsr / viewer |
+| Rule | Meaning (v8) | Consequence for hyprmcsr / projector |
 |---|---|---|
 | **1.1.1** `rules.typ:911` | Run completes when the end poem begins or the player enters the exit portal. | “Run active” ends at the end poem/exit; the state machine should not require a manual stop. |
 | **1.1.2** `rules.typ:923` | RSG starts on **world load**; set-seed starts on first input. | hyprmcsr is RSG-only; a world-load transition must be treated as the timing start, not the first key. |
-| **1.2.1–1.2.3** `rules.typ:926-928` | <13 min IGT ⇒ world files + logs + past-attempt evidence + retime; <10 min adds 5 previous worlds + gameplay audio. | `viewer`/tooling must not interfere with the submission bundle or the recording; the 5-previous-worlds rule interacts with SeedQueue (§A.7.8.a). |
+| **1.2.1–1.2.3** `rules.typ:926-928` | <13 min IGT ⇒ world files + logs + past-attempt evidence + retime; <10 min adds 5 previous worlds + gameplay audio. | The projector/tooling must not interfere with the submission bundle or the recording; the 5-previous-worlds rule interacts with SeedQueue (§A.7.8.a). |
 | **A.5.1** `rules.typ:296` | Timing begins on world load or first input per category. | Do not pause/alter the timer path; SpeedRunIGT is authoritative IGT (§A.5.13). |
 | **A.5.13** `rules.typ:345` | If SpeedRunIGT is used, its time is the IGT. | Treat `record.json` as the timing source; do not compute a competing IGT for submission. |
 
@@ -29,8 +29,8 @@ Related: [GLOSSARY.md](GLOSSARY.md) · [DOMAIN.md](DOMAIN.md) ·
 
 | Rule | Meaning (v8) | Consequence |
 |---|---|---|
-| **A.2.1** `rules.typ:174` | Every run needs a permanently available video. | The viewer must not replace the recording; OBS/OBS-capture remains required. |
-| **A.2.2** `rules.typ:178` | Video must be continuous, not segmented, always showing the run. | A pane-only viewer must not be the sole capture; the real game window + F3/timer must stay visible. |
+| **A.2.1** `rules.typ:174` | Every run needs a permanently available video. | The projector must not replace the recording; OBS/OBS-capture remains required. |
+| **A.2.2** `rules.typ:178` | Video must be continuous, not segmented, always showing the run. | A recording of the projector panes must not be the sole capture; the real game window + F3/timer must stay visible. |
 | **A.2.5** `rules.typ:182-187` | Video starts before world generation (Atum/screens exceptions). | SeedQueue/Atum resets must be captured before generation. |
 | **A.2.8** `rules.typ:195` | Acceptable quality; in-game text readable. | Magnified panes are fine **in addition**; do not downscale the recorded game text. |
 | **A.2.9** `rules.typ:199-203` | Hotbar, “Game Paused”, toasts, SpeedRunIGT timer must be visible. | Fullscreen (not tall-only) must remain the recorded view. |
@@ -115,7 +115,11 @@ Related: [GLOSSARY.md](GLOSSARY.md) · [DOMAIN.md](DOMAIN.md) ·
    headless 16384-tall virtual monitor the same “one resolution outside monitor
    bounds” as §A.10.4.b, or a new category? The window is technically *within*
    the virtual monitor. Also: a pane-only recording may not satisfy §A.2/§A.6/
-   §A.7; the capture path must still yield a verifiable video. (issue #69 §5.3)
+   §A.7; the capture path must still yield a verifiable video. The projector
+   (one window with panes, at the bottom of the stack) is display-only;
+   with a virtual output it shows a copy of the game, not the game, so the
+   recording must come from the game itself (obs-vkcapture or an OBS window
+   capture), never from the projector. (issue #69 §5.3)
 3. **Screen-reading boundary for mirror panes.** Define the line between
    “display” (allowed) and “program reads pixels for information” (banned,
    §A.10.6). Proposed invariant: panes only magnify; no OCR, no pixel

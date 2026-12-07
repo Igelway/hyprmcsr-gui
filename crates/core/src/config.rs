@@ -16,6 +16,28 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub const WORLD_CLEANUP_DEFAULT_REGEX: &str = "^Random Speedrun ";
 pub const WORLD_CLEANUP_DEFAULT_KEEP: u32 = 50;
 
+/// The built-in projector widgets.
+pub const PROJECTOR_WIDGETS: [&str; 7] = [
+    "game",
+    "eyeZoom",
+    "pie",
+    "piePercent",
+    "eCounter",
+    "cCounter",
+    "coords",
+];
+
+/// The widgets shown when the profile's `projector` block does not list any.
+pub const DEFAULT_PROJECTOR_WIDGETS: [&str; 5] =
+    ["game", "eyeZoom", "pie", "piePercent", "eCounter"];
+
+fn default_projector_widgets() -> Vec<String> {
+    DEFAULT_PROJECTOR_WIDGETS
+        .iter()
+        .map(|name| name.to_string())
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -27,6 +49,10 @@ pub struct Profile {
     pub state_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitors: Option<Monitors>,
+    /// Projector settings. Optional: an absent block means all defaults
+    /// (see [`Profile::projector_settings`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projector: Option<ProjectorConfig>,
     /// Structured automatic world cleanup. When absent, a managed legacy
     /// `$HYPRMCSR delete-old-worlds "<regex>" <keep>` onDestroy command is used
     /// as a read-only fallback.
@@ -86,6 +112,75 @@ impl Profile {
             .and_then(|o| o.enabled)
             .or_else(|| self.minecraft.observe_log.as_ref().and_then(|o| o.enabled))
             .unwrap_or(true)
+    }
+
+    /// The projector settings; an absent `projector` block means all
+    /// defaults.
+    pub fn projector_settings(&self) -> std::borrow::Cow<'_, ProjectorConfig> {
+        match &self.projector {
+            Some(settings) => std::borrow::Cow::Borrowed(settings),
+            None => std::borrow::Cow::Owned(ProjectorConfig::default()),
+        }
+    }
+
+    /// The widget names a mode shows. Omitted means all enabled widgets in a
+    /// virtual-output mode and nothing in every other mode; `false` means
+    /// nothing; a list shows exactly those widgets. Fullscreen modes show
+    /// nothing because the game covers the projector.
+    pub fn projector_widgets(&self, mode: &str) -> Vec<String> {
+        let settings = self.projector_settings();
+        let size = self
+            .mode_switch
+            .modes
+            .get(mode)
+            .and_then(|config| config.size.as_deref())
+            .or(self.mode_switch.default.size.as_deref())
+            .map(str::trim);
+        if size == Some("fullscreen") {
+            return Vec::new();
+        }
+        let selection = self
+            .mode_switch
+            .modes
+            .get(mode)
+            .and_then(|config| config.projector.as_ref());
+        match selection {
+            Some(ProjectorSelection::Off(_)) => Vec::new(),
+            Some(ProjectorSelection::Widgets(names)) => names.clone(),
+            None if self.virtual_output(mode) => {
+                let mut names = settings.widgets.clone();
+                for custom in &settings.custom {
+                    if !names.contains(&custom.name) {
+                        names.push(custom.name.clone());
+                    }
+                }
+                names
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether any mode can show at least one widget. Without a mode that can
+    /// display something, no projector window is started.
+    pub fn wants_projector(&self) -> bool {
+        let mut modes: Vec<String> = self.mode_switch.modes.keys().cloned().collect();
+        if !modes.iter().any(|mode| mode == "normal") {
+            modes.push("normal".to_string());
+        }
+        modes
+            .into_iter()
+            .any(|mode| !self.projector_widgets(&mode).is_empty())
+    }
+
+    /// Whether a mode moves the game to the headless output, with or without a
+    /// viewer window.
+    pub fn virtual_output(&self, mode: &str) -> bool {
+        self.mode_switch
+            .modes
+            .get(mode)
+            .and_then(|config| config.virtual_output)
+            .or(self.mode_switch.default.virtual_output)
+            .unwrap_or(false)
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -520,90 +615,123 @@ pub struct ModeConfig {
     pub on_enter: Vec<Command>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_exit: Vec<Command>,
-    /// Optional live viewer shown while this mode is active.
+    /// Which projector widgets this mode shows: omitted (mode default),
+    /// `false` (nothing) or a list of widget names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub viewer: Option<ViewerConfig>,
+    pub projector: Option<ProjectorSelection>,
+    /// Move the game window to the headless output for this mode, so the whole
+    /// window (including what a monitor cannot show) is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_output: Option<bool>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Where the viewer takes its pixels from.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ViewerSource {
-    /// Capture the monitor the game window is on (the visible band of a tall
-    /// window).
-    #[default]
-    Monitor,
-    /// Move the game onto a headless output exactly the size of the mode and
-    /// capture that. The capture then contains the whole window, including the
-    /// F3 HUD thousands of pixels outside the monitor's visible band.
-    Virtual,
-}
-
-impl ViewerSource {
-    /// Whether this is the default, used to keep it out of serialized profiles.
-    pub fn is_monitor(&self) -> bool {
-        *self == ViewerSource::Monitor
-    }
-
-    pub fn is_virtual(&self) -> bool {
-        *self == ViewerSource::Virtual
-    }
-}
-
-/// A low-latency view of the game (monitor capture via wlr-screencopy),
-/// started when a mode is entered and stopped when it is left. It centres a
-/// crop of the capture monitor, magnifies it with nearest-neighbour scaling
-/// and shows an optional overlay image. Nothing here is specific to one mode.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ViewerConfig {
-    /// Where to capture from. `monitor` (default) captures the monitor the game
-    /// window is on; `virtual` puts the game on a headless output exactly the
-    /// size of the mode and captures that, so the whole window is available.
-    #[serde(default, skip_serializing_if = "ViewerSource::is_monitor")]
-    pub source: ViewerSource,
-    /// Refresh rate of the virtual output, e.g. `144`. Default: the refresh
-    /// rate of the monitor the viewer is shown on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub virtual_refresh: Option<f64>,
-    /// Output name (e.g. `DP-2`) or index of the monitor to show the viewer on.
-    /// `secondary` picks the monitor the game is not on (the Monitors tab's
-    /// secondary output when it is connected), `primary` the Monitors tab's
-    /// primary output (where the game runs). Without it the viewer opens as a
-    /// normal window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+/// The profile's optional `projector` block: which widgets
+/// are enabled, optional taste overrides and extra custom widgets. The
+/// projector window itself is started once per session; a mode switch only
+/// rewrites its control file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectorConfig {
+    /// Output to show the projector on: name, index, `primary` (the game's
+    /// physical monitor, the Monitors tab's primary output when connected) or
+    /// `secondary`. Default `primary`. Never a headless output.
     pub monitor: Option<String>,
-    /// Output to capture (e.g. `DP-9`), the monitor the game window is centred
-    /// on. Default: the monitor of the game window at mode switch time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capture: Option<String>,
-    /// Horizontal and vertical magnification, default `[1, 1]`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zoom: Option<[f64; 2]>,
-    /// Visible area in captured pixels, e.g. `[60, 540]` for Boat Eye: the
-    /// magnification then follows from the window size (`window / crop`), so
-    /// shrinking or moving the viewer keeps the same field of view. Wins over
-    /// `zoom`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crop: Option<[u32; 2]>,
-    /// Window size on the monitor: `WxH` in pixels (e.g. `"960x540"`),
-    /// `P%xP%` of the monitor (e.g. `"50%x50%"`), or a single percentage for
-    /// both axes. Unset: the whole monitor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<String>,
-    /// Offset of the window's top-left corner from the monitor's top-left
-    /// corner, in pixels. Default `[0, 0]`. Clamped to the monitor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub position: Option<[i32; 2]>,
-    /// Overlay drawn over the whole viewer. Unset: the generated measuring
-    /// ruler; `none`: no overlay; otherwise a PNG path (`~` is expanded).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overlay: Option<String>,
-    /// Frame rate cap, default 288.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Frame rate cap, default: uncapped, damage-driven.
     pub fps: Option<u32>,
+    /// The enabled widgets, in draw order.
+    #[serde(default = "default_projector_widgets")]
+    pub widgets: Vec<String>,
+    /// Per-widget taste overrides, keyed by widget name.
+    pub overrides: BTreeMap<String, WidgetOverride>,
+    /// Extra widgets with an explicit source and place.
+    pub custom: Vec<CustomWidget>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for ProjectorConfig {
+    fn default() -> Self {
+        Self {
+            monitor: None,
+            fps: None,
+            widgets: default_projector_widgets(),
+            overrides: BTreeMap::new(),
+            custom: Vec::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+impl ProjectorConfig {
+    /// The effective monitor selector; `primary` when unset.
+    pub fn monitor(&self) -> &str {
+        self.monitor.as_deref().map(str::trim).unwrap_or("primary")
+    }
+}
+
+/// A widget anchor on the projector monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectorAnchor {
+    Center,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// Optional taste overrides for one widget. Without `anchor`, the automatic
+/// place stays; `zoom` then only changes the size.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WidgetOverride {
+    /// Explicit source rect in game-window pixels; replaces the computed rect.
+    pub src: Option<[i32; 4]>,
+    pub anchor: Option<ProjectorAnchor>,
+    /// Offset in 1080p pixels; scaled by the monitor height when placed.
+    pub offset: Option<[i32; 2]>,
+    /// Integer magnification; independent of the monitor height.
+    pub zoom: Option<[u32; 2]>,
+    /// Labelled EyeZoom columns per side.
+    pub overlay_width: Option<u32>,
+    /// Include the pointer in this widget's capture.
+    pub cursor: Option<bool>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// An extra widget with an explicit source rect and place.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomWidget {
+    pub name: String,
+    /// `[x, y, w, h]` in game-window pixels.
+    pub src: [i32; 4],
+    pub anchor: ProjectorAnchor,
+    /// Offset in 1080p pixels; scaled by the monitor height when placed.
+    #[serde(default)]
+    pub offset: Option<[i32; 2]>,
+    /// Integer magnification; independent of the monitor height.
+    #[serde(default)]
+    pub zoom: Option<[u32; 2]>,
+    #[serde(default)]
+    pub cursor: Option<bool>,
+    #[serde(default)]
+    pub overlay_width: Option<u32>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// The per-mode projector selector.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum ProjectorSelection {
+    /// `false`: show nothing.
+    Off(bool),
+    /// Exactly these widgets.
+    Widgets(Vec<String>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1194,9 +1322,6 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
         for cmd in mode.on_enter.iter().chain(mode.on_exit.iter()) {
             validate_command(cmd)?;
         }
-        if let Some(viewer) = &mode.viewer {
-            validate_viewer(name, viewer)?;
-        }
     }
     for cmd in profile
         .on_start
@@ -1210,7 +1335,199 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
         validate_command(cmd)?;
     }
 
+    validate_projector(profile)?;
+
+    if let Some(warning) = virtual_output_warning(profile) {
+        warnings.push(warning);
+    }
+
     Ok(warnings)
+}
+
+/// With a virtual output the game is not on a physical monitor during that mode,
+/// so an OBS monitor capture records the projector instead of the game. hyprmcsr
+/// cannot see what OBS records; it only warns (Rules v8 §A.2 needs the run
+/// itself).
+fn virtual_output_warning(profile: &Profile) -> Option<String> {
+    let virtual_output = profile.mode_switch.default.virtual_output == Some(true)
+        || profile
+            .mode_switch
+            .modes
+            .values()
+            .any(|config| config.virtual_output == Some(true));
+    if !virtual_output {
+        return None;
+    }
+    const HINT: &str = "virtual output: record with obs-vkcapture (obs-gamecapture) or an OBS window \
+                        capture; a monitor capture does not contain the game while it is on the \
+                        virtual output";
+    match crate::prism::managed_wrapper_inner(profile) {
+        Some(Some(command)) if command.contains("obs-gamecapture") => None,
+        Some(_) => Some(format!(
+            "the launcher wrapper does not start obs-gamecapture; {HINT}"
+        )),
+        None => Some(format!(
+            "hyprmcsr does not manage the launcher wrapper and cannot check it; {HINT}"
+        )),
+    }
+}
+
+fn is_headless_output(name: &str) -> bool {
+    name.trim().to_ascii_uppercase().starts_with("HEADLESS-")
+}
+
+fn validate_projector(profile: &Profile) -> Result<()> {
+    if let Some(settings) = &profile.projector {
+        validate_projector_config(settings)?;
+    }
+    for (mode, config) in &profile.mode_switch.modes {
+        validate_projector_mode(profile, &format!("modeSwitch.modes.{mode}"), config)?;
+    }
+    validate_projector_mode(profile, "modeSwitch.default", &profile.mode_switch.default)?;
+    Ok(())
+}
+
+/// Validates the profile's `projector` block: known widget names, positive source
+/// sizes, integer zooms and headless-free monitor selection.
+pub fn validate_projector_config(settings: &ProjectorConfig) -> Result<()> {
+    let monitor = settings.monitor();
+    if monitor.is_empty() {
+        return Err(Error::Config(
+            "projector.monitor must not be empty".to_string(),
+        ));
+    }
+    if is_headless_output(monitor) {
+        return Err(Error::Config(format!(
+            "projector.monitor must not be a headless output (got {monitor:?}); nobody looks at it"
+        )));
+    }
+    if settings.fps == Some(0) {
+        return Err(Error::Config("projector.fps must be positive".to_string()));
+    }
+
+    let mut custom_names: Vec<&str> = Vec::new();
+    for (index, custom) in settings.custom.iter().enumerate() {
+        let path = format!("projector.custom[{index}]");
+        if custom.name.trim().is_empty() {
+            return Err(Error::Config(format!("{path}.name must not be empty")));
+        }
+        if PROJECTOR_WIDGETS.contains(&custom.name.as_str()) {
+            return Err(Error::Config(format!(
+                "{path}.name {:?} is a built-in widget",
+                custom.name
+            )));
+        }
+        if custom_names.contains(&custom.name.as_str()) {
+            return Err(Error::Config(format!(
+                "{path}.name {:?} is used twice",
+                custom.name
+            )));
+        }
+        custom_names.push(&custom.name);
+        if custom.src[2] <= 0 || custom.src[3] <= 0 {
+            return Err(Error::Config(format!("{path}.src needs a positive size")));
+        }
+        validate_zoom(&custom.zoom, &format!("{path}.zoom"))?;
+        if custom.overlay_width == Some(0) {
+            return Err(Error::Config(format!(
+                "{path}.overlayWidth must be at least 1"
+            )));
+        }
+    }
+
+    let known = |name: &str| PROJECTOR_WIDGETS.contains(&name) || custom_names.contains(&name);
+    for (index, name) in settings.widgets.iter().enumerate() {
+        if !known(name) {
+            return Err(Error::Config(format!(
+                "projector.widgets[{index}] names the unknown widget {name:?}"
+            )));
+        }
+        if settings.widgets[..index].contains(name) {
+            return Err(Error::Config(format!(
+                "projector.widgets names {name:?} twice"
+            )));
+        }
+    }
+    for (name, over) in &settings.overrides {
+        if !known(name) {
+            return Err(Error::Config(format!(
+                "projector.overrides.{name} is for an unknown widget"
+            )));
+        }
+        if let Some([_, _, w, h]) = over.src {
+            if w <= 0 || h <= 0 {
+                return Err(Error::Config(format!(
+                    "projector.overrides.{name}.src needs a positive size"
+                )));
+            }
+        }
+        validate_zoom(&over.zoom, &format!("projector.overrides.{name}.zoom"))?;
+        if over.overlay_width == Some(0) {
+            return Err(Error::Config(format!(
+                "projector.overrides.{name}.overlayWidth must be at least 1"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_zoom(zoom: &Option<[u32; 2]>, path: &str) -> Result<()> {
+    if let Some([x, y]) = zoom {
+        if *x == 0 || *y == 0 {
+            return Err(Error::Config(format!("{path} must be two integers >= 1")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_projector_mode(profile: &Profile, path: &str, config: &ModeConfig) -> Result<()> {
+    // The effective size: the mode's own, otherwise `modeSwitch.default.size`.
+    let size = config
+        .size
+        .clone()
+        .or_else(|| profile.mode_switch.default.size.clone());
+    if config.virtual_output == Some(true) {
+        match size.as_deref().map(str::trim) {
+            Some("fullscreen") => {
+                return Err(Error::Config(format!(
+                    "{path}.virtualOutput needs a real pixel size, not \"fullscreen\""
+                )));
+            }
+            None | Some("") => {
+                return Err(Error::Config(format!("{path}.virtualOutput needs a size")));
+            }
+            Some(_) => {}
+        }
+    }
+    let Some(selection) = &config.projector else {
+        return Ok(());
+    };
+    match selection {
+        ProjectorSelection::Off(false) => {}
+        ProjectorSelection::Off(true) => {
+            return Err(Error::Config(format!(
+                "{path}.projector must be false or a list of widget names"
+            )));
+        }
+        ProjectorSelection::Widgets(names) => {
+            let settings = profile.projector_settings();
+            for (index, name) in names.iter().enumerate() {
+                let known = PROJECTOR_WIDGETS.contains(&name.as_str())
+                    || settings.custom.iter().any(|custom| &custom.name == name);
+                if !known {
+                    return Err(Error::Config(format!(
+                        "{path}.projector[{index}] names the unknown widget {name:?}"
+                    )));
+                }
+                if names[..index].contains(name) {
+                    return Err(Error::Config(format!(
+                        "{path}.projector names {name:?} twice"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_mcsr_launcher(launcher: Option<&McsrLauncher>) -> Result<()> {
@@ -1372,55 +1689,6 @@ fn validate_monitor_position(field: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_viewer(mode: &str, viewer: &ViewerConfig) -> Result<()> {
-    if let Some([x, y]) = viewer.zoom {
-        if !(x.is_finite() && y.is_finite() && x >= 1.0 && y >= 1.0) {
-            return Err(Error::Config(format!(
-                "modeSwitch.modes.{mode}.viewer.zoom must be two numbers >= 1"
-            )));
-        }
-    }
-    if viewer.fps == Some(0) {
-        return Err(Error::Config(format!(
-            "modeSwitch.modes.{mode}.viewer.fps must be positive"
-        )));
-    }
-    if let Some([w, h]) = viewer.crop {
-        if w == 0 || h == 0 {
-            return Err(Error::Config(format!(
-                "modeSwitch.modes.{mode}.viewer.crop must be two positive pixel sizes"
-            )));
-        }
-    }
-    if let Some(size) = viewer.size.as_deref().map(str::trim) {
-        if !size.is_empty() && crate::viewer::parse_window_size(size).is_none() {
-            return Err(Error::Config(format!(
-                "modeSwitch.modes.{mode}.viewer.size must be \"WxH\" (e.g. \"960x540\"), \
-                 \"P%xP%\" or a percentage, got {size:?}"
-            )));
-        }
-    }
-    if viewer
-        .monitor
-        .as_deref()
-        .is_some_and(|m| m.trim().is_empty())
-    {
-        return Err(Error::Config(format!(
-            "modeSwitch.modes.{mode}.viewer.monitor must not be empty"
-        )));
-    }
-    if viewer
-        .capture
-        .as_deref()
-        .is_some_and(|c| c.trim().is_empty())
-    {
-        return Err(Error::Config(format!(
-            "modeSwitch.modes.{mode}.viewer.capture must not be empty"
-        )));
-    }
-    Ok(())
-}
-
 pub fn validate_size(size: &str) -> Result<()> {
     if size == "fullscreen" {
         return Ok(());
@@ -1521,50 +1789,6 @@ mod tests {
         assert_eq!(value["modeSwitch"]["modes"]["tall"]["futureMode"], "x");
         assert_eq!(value["minecraft"]["futureMc"], 2);
         assert_eq!(value["minecraft"]["prismLauncher"]["futurePrism"], true);
-    }
-
-    #[test]
-    fn virtual_viewer_source_roundtrips_and_defaults_to_monitor() {
-        let raw = r#"{
-          "modeSwitch": {
-            "default": {
-              "viewer": {
-                "monitor": "DP-2",
-                "source": "virtual",
-                "virtualRefresh": 144,
-                "zoom": [2, 2]
-              }
-            }
-          }
-        }"#;
-        let value = roundtrip(raw);
-        let viewer = &value["modeSwitch"]["default"]["viewer"];
-        assert_eq!(viewer["source"], "virtual");
-        assert_eq!(viewer["virtualRefresh"].as_f64(), Some(144.0));
-
-        let parsed: Profile = serde_json::from_str(raw).unwrap();
-        let config = parsed.mode_switch.default.viewer.clone().unwrap();
-        assert!(config.source.is_virtual());
-        assert_eq!(config.virtual_refresh, Some(144.0));
-
-        // The default source is not written, so old profiles stay unchanged.
-        let value = roundtrip(r#"{"modeSwitch": {"default": {"viewer": {"zoom": [2, 2]}}}}"#);
-        assert!(
-            value["modeSwitch"]["default"]["viewer"]
-                .get("source")
-                .is_none()
-        );
-        let parsed: Profile =
-            serde_json::from_str(r#"{"modeSwitch": {"default": {"viewer": {}}}}"#).unwrap();
-        assert!(
-            parsed
-                .mode_switch
-                .default
-                .viewer
-                .unwrap()
-                .source
-                .is_monitor()
-        );
     }
 
     #[test]
@@ -1857,5 +2081,446 @@ mod tests {
 
     fn _assert_serde() {
         let _: BTreeMap<String, Value> = BTreeMap::new();
+    }
+
+    fn projector_profile() -> Profile {
+        let mut profile: Profile = serde_json::from_str(
+            r#"{"modeSwitch": {"modes": {
+                "boat-eye": {"size": "384x16384", "virtualOutput": true}
+            }}}"#,
+        )
+        .unwrap();
+        profile.projector = Some(ProjectorConfig::default());
+        profile
+    }
+
+    #[test]
+    fn projector_settings_round_trip_and_keep_unknown_fields() {
+        let raw = r#"{
+          "monitor": "secondary",
+          "fps": 144,
+          "widgets": ["game", "eyeZoom"],
+          "overrides": {"eCounter": {"src": [14, 38, 23, 7], "overlayWidth": 6}},
+          "custom": [
+            {"name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
+             "offset": [10, 10], "zoom": [4, 4]}
+          ],
+          "future": 1
+        }"#;
+        let settings: ProjectorConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(settings.monitor(), "secondary");
+        assert_eq!(settings.fps, Some(144));
+        assert_eq!(settings.widgets, ["game", "eyeZoom"]);
+        assert_eq!(settings.custom.len(), 1);
+        assert_eq!(settings.overrides["eCounter"].overlay_width, Some(6));
+        assert_eq!(settings.extra.get("future"), Some(&serde_json::json!(1)));
+        let text = serde_json::to_string(&settings).unwrap();
+        let back: ProjectorConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, settings);
+        validate_projector_config(&settings).unwrap();
+    }
+
+    #[test]
+    fn the_projector_block_lives_in_the_profile_and_is_optional() {
+        let mut profile = projector_profile();
+        profile.projector = None;
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(!text.contains("\"projector\":{"), "{text}");
+        // Without a block everything uses the defaults.
+        assert_eq!(profile.projector_settings().monitor(), "primary");
+        assert_eq!(
+            profile.projector_widgets("boat-eye"),
+            DEFAULT_PROJECTOR_WIDGETS.map(String::from)
+        );
+
+        profile.projector = Some(ProjectorConfig {
+            monitor: Some("DP-2".into()),
+            ..Default::default()
+        });
+        let text = serde_json::to_string(&profile).unwrap();
+        let back: Profile = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.projector, profile.projector);
+    }
+
+    #[test]
+    fn the_projector_monitor_defaults_to_primary() {
+        let mut profile = projector_profile();
+        assert_eq!(profile.projector.as_ref().unwrap().monitor(), "primary");
+        profile.projector.as_mut().unwrap().monitor = Some("DP-2".into());
+        assert_eq!(profile.projector.unwrap().monitor(), "DP-2");
+    }
+
+    #[test]
+    fn a_mode_shows_all_enabled_widgets_by_default_only_in_virtual_modes() {
+        let mut profile = projector_profile();
+        assert_eq!(
+            profile.projector_widgets("boat-eye"),
+            DEFAULT_PROJECTOR_WIDGETS.map(String::from)
+        );
+        assert!(profile.projector_widgets("normal").is_empty());
+        assert!(profile.wants_projector());
+
+        profile.mode_switch.modes.insert(
+            "tall".into(),
+            ModeConfig {
+                size: Some("350x750".into()),
+                ..Default::default()
+            },
+        );
+        assert!(profile.projector_widgets("tall").is_empty());
+    }
+
+    #[test]
+    fn a_mode_can_select_widgets_explicitly_or_disable_them() {
+        let mut profile = projector_profile();
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .projector = Some(ProjectorSelection::Widgets(vec![
+            "game".into(),
+            "eyeZoom".into(),
+        ]));
+        assert_eq!(profile.projector_widgets("boat-eye"), ["game", "eyeZoom"]);
+
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .projector = Some(ProjectorSelection::Off(false));
+        assert!(profile.projector_widgets("boat-eye").is_empty());
+        assert!(!profile.wants_projector());
+    }
+
+    #[test]
+    fn a_fullscreen_mode_shows_nothing() {
+        let mut profile = projector_profile();
+        profile.mode_switch.modes.insert(
+            "fs".into(),
+            ModeConfig {
+                size: Some("fullscreen".into()),
+                projector: Some(ProjectorSelection::Widgets(vec!["game".into()])),
+                ..Default::default()
+            },
+        );
+        assert!(profile.projector_widgets("fs").is_empty());
+    }
+
+    #[test]
+    fn custom_widgets_join_the_default_virtual_mode_list() {
+        let mut profile = projector_profile();
+        profile
+            .projector
+            .as_mut()
+            .unwrap()
+            .custom
+            .push(CustomWidget {
+                name: "clock".into(),
+                src: [0, 0, 50, 20],
+                anchor: ProjectorAnchor::TopLeft,
+                offset: None,
+                zoom: None,
+                cursor: None,
+                overlay_width: None,
+                extra: BTreeMap::new(),
+            });
+        let widgets = profile.projector_widgets("boat-eye");
+        assert_eq!(widgets.last().map(String::as_str), Some("clock"));
+        assert_eq!(widgets.iter().filter(|name| *name == "clock").count(), 1);
+    }
+
+    #[test]
+    fn virtual_output_needs_a_pixel_size() {
+        let mut profile = projector_profile();
+        profile.mode_switch.modes.get_mut("boat-eye").unwrap().size = Some("fullscreen".into());
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("virtualOutput"), "{err}");
+        assert!(err.contains("fullscreen"), "{err}");
+    }
+
+    #[test]
+    fn a_headless_projector_monitor_is_an_error() {
+        let mut profile = projector_profile();
+        profile.projector.as_mut().unwrap().monitor = Some("HEADLESS-1".into());
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("projector.monitor"), "{err}");
+        assert!(err.contains("headless"), "{err}");
+    }
+
+    #[test]
+    fn unknown_widget_names_are_errors() {
+        let mut profile = projector_profile();
+        profile.projector.as_mut().unwrap().widgets = vec!["game".into(), "clock".into()];
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("projector.widgets[1]"), "{err}");
+        assert!(err.contains("clock"), "{err}");
+
+        let mut profile = projector_profile();
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .projector = Some(ProjectorSelection::Widgets(vec!["missing".into()]));
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(
+            err.contains("modeSwitch.modes.boat-eye.projector[0]"),
+            "{err}"
+        );
+        assert!(err.contains("missing"), "{err}");
+    }
+
+    #[test]
+    fn widget_zooms_sources_and_overrides_are_validated() {
+        let mut settings = ProjectorConfig::default();
+        settings.overrides.insert(
+            "pie".into(),
+            WidgetOverride {
+                zoom: Some([0, 2]),
+                ..Default::default()
+            },
+        );
+        let err = validate_projector_config(&settings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("projector.overrides.pie.zoom"), "{err}");
+
+        let mut settings = ProjectorConfig::default();
+        settings.overrides.insert(
+            "eCounter".into(),
+            WidgetOverride {
+                src: Some([0, 0, 0, 7]),
+                ..Default::default()
+            },
+        );
+        let err = validate_projector_config(&settings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("src needs a positive size"), "{err}");
+
+        let mut settings = ProjectorConfig::default();
+        settings
+            .overrides
+            .insert("clock".into(), WidgetOverride::default());
+        let err = validate_projector_config(&settings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown widget"), "{err}");
+
+        let mut settings = ProjectorConfig::default();
+        settings.custom.push(CustomWidget {
+            name: "game".into(),
+            src: [0, 0, 10, 10],
+            anchor: ProjectorAnchor::TopLeft,
+            offset: None,
+            zoom: None,
+            cursor: None,
+            overlay_width: None,
+            extra: BTreeMap::new(),
+        });
+        let err = validate_projector_config(&settings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("built-in widget"), "{err}");
+    }
+
+    #[test]
+    fn a_mode_projector_true_is_refused() {
+        let mut profile = projector_profile();
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .projector = Some(ProjectorSelection::Off(true));
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("must be false"), "{err}");
+    }
+
+    #[test]
+    fn overlay_width_is_validated_and_round_trips() {
+        let mut settings = ProjectorConfig::default();
+        settings.overrides.insert(
+            "eyeZoom".into(),
+            WidgetOverride {
+                overlay_width: Some(6),
+                ..Default::default()
+            },
+        );
+        validate_projector_config(&settings).unwrap();
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(text.contains(r#""overlayWidth":6"#), "{text}");
+
+        settings.overrides.get_mut("eyeZoom").unwrap().overlay_width = Some(0);
+        let err = validate_projector_config(&settings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("overlayWidth"), "{err}");
+    }
+
+    #[test]
+    fn virtual_output_warns_about_the_recording_path() {
+        fn virtual_mode() -> Profile {
+            let mut profile = Profile::default();
+            profile.mode_switch.modes.insert(
+                "boat".into(),
+                ModeConfig {
+                    size: Some("384x16384".into()),
+                    virtual_output: Some(true),
+                    ..Default::default()
+                },
+            );
+            profile
+        }
+
+        // No virtual output: no warning.
+        let profile = Profile::default();
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|warning| warning.contains("obs-gamecapture"))
+        );
+
+        // No managed wrapper: hyprmcsr cannot know what the launcher starts.
+        let warnings = validate_profile(&virtual_mode()).unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("cannot check") && w.contains("obs-gamecapture")),
+            "{warnings:?}"
+        );
+
+        // Managed wrapper without vkcapture: say so.
+        let mut profile = virtual_mode();
+        profile.minecraft.prism_launcher = Some(PrismLauncher {
+            auto_replace_wrapper_command: Some(AutoReplaceWrapper {
+                enabled: Some(true),
+                inner_command: Some("gamemoderun".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let warnings = validate_profile(&profile).unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("does not start obs-gamecapture")),
+            "{warnings:?}"
+        );
+
+        // The new wrapper field with obs-gamecapture is silent.
+        profile
+            .minecraft
+            .prism_launcher
+            .as_mut()
+            .unwrap()
+            .auto_replace_wrapper_command
+            .as_mut()
+            .unwrap()
+            .inner_command = Some("obs-gamecapture".into());
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("obs-gamecapture"))
+        );
+
+        // ... and so is the deprecated one.
+        let mut profile = virtual_mode();
+        profile.minecraft.prism_wrapper_command = Some(DeprecatedWrapperCommand {
+            auto_replace: Some(true),
+            inner_command: Some("obs-gamecapture".into()),
+            ..Default::default()
+        });
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("obs-gamecapture"))
+        );
+
+        // MCSR: only `manageWrapper` makes the wrapper known to hyprmcsr.
+        let mut profile = virtual_mode();
+        profile.minecraft.launcher = Some("mcsr".into());
+        profile.minecraft.mcsr_launcher = Some(McsrLauncher {
+            base_dir: Some("/tmp/mcsr".into()),
+            launcher: Some("MCSRLauncher.jar".into()),
+            instance_id: Some("1.16.1".into()),
+            manage_wrapper: Some(true),
+            wrapper_inner_command: Some("obs-gamecapture".into()),
+            ..Default::default()
+        });
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("obs-gamecapture"))
+        );
+        profile
+            .minecraft
+            .mcsr_launcher
+            .as_mut()
+            .unwrap()
+            .manage_wrapper = Some(false);
+        assert!(
+            validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("cannot check"))
+        );
+    }
+
+    #[test]
+    fn a_mode_selection_does_not_fall_back_to_the_default_mode() {
+        let mut profile = projector_profile();
+        profile.mode_switch.default.projector =
+            Some(ProjectorSelection::Widgets(vec!["game".into()]));
+        // A non-virtual mode with no selection shows nothing, not the default
+        // mode's explicit list.
+        assert!(profile.projector_widgets("normal").is_empty());
+        // An omitted virtual mode uses the enabled widget list.
+        assert_eq!(
+            profile.projector_widgets("boat-eye"),
+            DEFAULT_PROJECTOR_WIDGETS.map(String::from)
+        );
+    }
+
+    #[test]
+    fn an_old_viewer_block_is_just_an_unknown_key() {
+        let raw = r#"{
+          "modeSwitch": {"modes": {"boat": {"size": "384x16384", "viewer": {"zoom": [32, 2]}}}}
+        }"#;
+        let profile: Profile = serde_json::from_str(raw).unwrap();
+        let mode = profile.mode_switch.modes.get("boat").unwrap();
+        assert!(mode.extra.contains_key("viewer"));
+        assert!(mode.projector.is_none());
+        assert!(mode.virtual_output.is_none());
+        validate_profile(&profile).unwrap();
+        // It survives a save, untouched and with no special handling.
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(text.contains(r#""viewer":{"zoom":[32,2]}"#), "{text}");
+    }
+
+    #[test]
+    fn a_legacy_virtual_refresh_is_preserved_but_has_no_effect() {
+        let mut profile = projector_profile();
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .extra
+            .insert("virtualRefresh".into(), serde_json::json!(144.0));
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(text.contains(r#""virtualRefresh":144"#), "{text}");
+        let back: Profile = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            back.mode_switch.modes["boat-eye"].extra["virtualRefresh"],
+            serde_json::json!(144.0)
+        );
+        validate_profile(&back).unwrap();
     }
 }

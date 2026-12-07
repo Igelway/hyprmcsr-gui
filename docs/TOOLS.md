@@ -59,7 +59,7 @@ be tracked in `legal-dlls.csv`; the waywall patch is allowed.
 > `d25b158ad0e94d73f11c718fff6b84e33bd193a8` (2026-11-12), cloned read-only to
 > `/tmp/opencode/mcsr-research/Toolscreen`. Paths below are relative to that
 > clone. Toolscreen is **Windows-only, DLL injection**; this section is
-> reference material for the Linux viewer (#64), **not** portable code.
+> reference material for the hyprmcsr projector (#64), **not** portable code.
 
 ### 2.1 What “tall mode” is in Toolscreen
 
@@ -121,9 +121,24 @@ sources = [ { type = 'Mirror', id = 'E Counter' },
   derived from the screen and `windowWidth` (`vulkan_renderer.cpp:5250-5274`;
   `render.cpp:6438-6474`). `cloneWidth` sets the per-texel column width and the
   label count (`vulkan_renderer.cpp:5372-5376`), `overlayWidth` caps labelled
-  columns per side (`:5375-5376`). **Open:** `stretchWidth = 810`
-  (`default.toml:97`) is declared but I found no reader in the inspected render
-  paths; panel width is computed from screen/window, not from `stretchWidth`.
+  columns per side (`:5375-5376`). `stretchWidth = 810` (`default.toml:97`) is
+  declared but unused in the inspected render paths; the panel comes from the
+  screen and the window, not from it. With `useCustomSizePosition = false`
+  (`vulkan_renderer.cpp:5250-5274`) on a 1920x1080 monitor and the 384x16384
+  window:
+
+  ```
+  viewportX = (screenW - windowW) / 2 = (1920 - 384) / 2 = 768
+  marginX   = viewportX / 10          = 76   (integer division)
+  marginY   = screenH / 8             = 135
+  panel     = (marginX, marginY)  (viewportX - 2*marginX) x (screenH - 2*marginY)
+            = (76, 135) 616x810
+  source    = cloneWidth x cloneHeight = 30x1300, centred = (177, 7542, 30, 1300)
+  ```
+
+  So the strip is magnified **20.53x horizontally and 0.62x vertically**
+  (non-integer, squashed vertically), nearest-neighbour. hyprmcsr's automatic
+  `eyeZoom` widget reproduces this panel and source (CONFIG.md).
 
 ### 2.3 Capture regions: E-counter, pie, legend
 
@@ -199,7 +214,7 @@ source only in Fullscreen/Thin, not in the tall modes.
 
 All three are **fixed pixel rects** in `default.toml`, tuned to the preset's GUI
 scale and layout; they do not adapt, so a different GUI scale or mode width
-moves the text and the crop misses. The Linux viewer can compute them instead;
+moves the text and the crop misses. The projector can compute them instead;
 see §2.9.
 
 ### 2.4 Magnification and placement
@@ -254,13 +269,29 @@ corners become visible.
   (`dynamicThickness`, `mirror_thread.cpp:1645-1777`); `type = Static` draws a
   fixed shape — `staticShape = Rectangle|Circle` (rounded box / ellipse) with
   `staticWidth/Height/Radius/Thickness/Offset` (`mirror.frag:302-337`).
-- **Ruler** (EyeZoom grid, `vulkan_renderer.cpp:5371-5456`): the magnified strip
-  is split into one column per source texel (`pixelWidth = outputW/cloneWidth`);
+- **Ruler** (EyeZoom grid, `vulkan_renderer.cpp:5371-5465`): the magnified strip
+  is split into one column per source texel (`pixelWidth = panelW / cloneW`);
   columns `−overlayWidth..+overlayWidth` (excluding 0) get alternating
   `gridColor1/2` boxes and absolute-distance labels, centred on a vertical
-  centre line (`:5457-5459`). `fontSizeMode` is `Auto` (one shared fitted size),
-  `PerSquareAuto` (fit per column), or fixed; `linkRectToFont` makes the box
-  height `fontSize×1.2` (`:5380-5443`). This is the boat-eye alignment ruler.
+  centre line (`:5457-5459`). Precisely, with `labelsPerSide = cloneW / 2` and
+  `visible = min(overlayWidth, labelsPerSide)`, for `offset` in
+  `−visible..=visible` (`offset != 0`):
+
+  ```
+  boxIndex = offset + labelsPerSide − (offset > 0 ? 1 : 0)
+  box.x    = panelX + boxIndex * pixelWidth,  width = pixelWidth
+  boxHeight = fontSize * 1.2        (fontSize 42 → 50 px), vertically centred
+  ```
+
+  even `boxIndex` is pink `(255,182,193)`, odd is light blue `(173,216,230)`,
+  opaque; the label is `abs(offset)` in black, fitted to
+  `0.82 * min(pixelWidth, boxHeight)`. The centre line is white, 2 px, full
+  panel height, at `panelX + panelW / 2`. For the 30→616 px strip that is 24
+  boxes (`boxIndex` 3..26), labels `12..1 | 1..12`, centre line at x 308.
+  `fontSizeMode` is `Auto` (one shared fitted size), `PerSquareAuto` (fit per
+  column), or fixed; `linkRectToFont` makes the box height `fontSize×1.2`
+  (`:5380-5443`). This is the boat-eye alignment ruler; hyprmcsr's
+  `overlay: "eyezoom"` implements it on the CPU with a 5x7 bitmap font.
 
 ### 2.7 Why `pieLeft`/`pieRight` are hard-coded — and non-Ninjabrain pies
 
@@ -306,14 +337,14 @@ the game moved onto it, then region capture (`grim -o` / `wlr-screencopy`),
 yields the full framebuffer including the top-left `E:` counter and the
 bottom-right profiler pie/legend (issue #69 §5.3). The anchors/regions/scales
 above transfer directly; the **capture backend does not** (no DLL injection, no
-Windows capture). The viewer is a **display** (magnified pixels), never a
+Windows capture). The projector is a **display** (magnified pixels), never a
 screen-reader: see [COMPLIANCE.md](COMPLIANCE.md) §Open questions and §A.10.6.
 
 ### 2.9 Computing capture regions instead of hard-coding
 
 Toolscreen ships **fixed pixel rects** tuned to one GUI scale/layout (E-counter
 `23×7` at `(14,38)`; pie `319×169` at `pieLeft (-238,-180)`). They do not adapt.
-For the Linux viewer the rects can be **computed** from values we already have:
+For the projector the rects can be **computed** from values we already have:
 
 - **Effective GUI scale.** The F3 overlay scales with the `GUI Scale` setting
   (1.16.1 has no separate debug scale; the `debugGuiScale` option only exists in
@@ -328,8 +359,9 @@ For the Linux viewer the rects can be **computed** from values we already have:
   empirically). The capture rect is `(x0·s, line·lineHeight·s, w·s, h·s)` for
   scale `s`.
 - **Mode/framebuffer size** for anchors and clamps. The profiler pie/legend are
-  bottom-right anchored and scale with the GUI, so `pieLeft`/`pieRight` become
-  computed from the profiler layout instead of `W−92`/`W−36`.
+  bottom-right anchored and drawn in framebuffer pixels: they do **not** scale
+  with the GUI (verified on 1.16.1 at GUI scales 1-3), so the pie is always
+  `319×169` at `(W−330, H−400)`.
 - **Output placement** (`screenCenter + (362,169)`) is an aesthetic profile
   setting, not derivable from the GUI; keep it configurable (optionally scaled
   with the window).

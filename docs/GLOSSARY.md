@@ -41,16 +41,16 @@ Related: [DOMAIN.md](DOMAIN.md) · [TOOLS.md](TOOLS.md) · [COMPLIANCE.md](COMPL
 | **StandardSettings** | Resets settings on new world from `config/mcsr/standardsettings.json`; F3 pause on load; pie directory. | <https://github.com/KingContaria/StandardSettings>; issue #69 §3.1 |
 | **SpeedRunIGT** | In-game RTA/IGT timer, auto start/pause, `record.json`. | <https://github.com/RedLime/SpeedRunIGT>; Rules v8 §A.5.13 `rules.typ:345` |
 | **Ninjabrain Bot** | Bayesian stronghold calculator (eye throws, confidence, boat mode, API). Legal **up to v1.5.2**; API may be used for **display only**, no extra interpretation. | Rules v8 §A.11.7.a `rules.typ:597-598`; <https://github.com/Ninjabrain1/Ninjabrain-Bot> |
-| **boat-eye** | Ender-eye measuring technique: the game window is resized to the one allowed out-of-bounds resolution (**384×16384**) so the thrown eye fills the tall framebuffer. In hyprmcsr: mode `boat-eye` with `sensitivity: -0.9375`. | `docs/CONFIG.md:172`; Rules v8 §A.10.4.b `rules.typ:562` |
-| **tall** | hyprmcsr mode for a narrow tall window (default **350×750**) used for reading F3. Distinct from `boat-eye` (384×16384). Toolscreen's “tall” equivalent is its **EyeZoom/Preemptive** modes at 384×16384. | `docs/CONFIG.md:171`; `Toolscreen/src/config/default.toml:499-510` |
+| **boat-eye** | Ender-eye measuring technique: the game window is resized to the one allowed out-of-bounds resolution (**384×16384**) so the thrown eye fills the tall framebuffer. In hyprmcsr: mode `boat-eye` with `sensitivity: -0.9375`. | `docs/CONFIG.md:174`; Rules v8 §A.10.4.b `rules.typ:562` |
+| **tall** | hyprmcsr mode for a narrow tall window (default **350×750**) used for reading F3. Distinct from `boat-eye` (384×16384). Toolscreen's “tall” equivalent is its **EyeZoom/Preemptive** modes at 384×16384. | `docs/CONFIG.md:173`; `Toolscreen/src/config/default.toml:499-510` |
 | **EyeZoom** | Toolscreen mode + magnifier: 384×16384 game window plus a pixel-grid magnifier around the crosshair for sub-pixel eye alignment. | `Toolscreen/src/config/default.toml:80-104, 499-510`; see [TOOLS.md](TOOLS.md#toolscreen-tall-mode-mechanics) |
 | **waywall** | Nested Wayland compositor: resize, region mirrors, sensitivity switching, Ninjabrain hosting, rebinds, boat-eye helpers. Closest Linux prior art. | <https://github.com/tesselslate/waywall>; issue #69 §3.2 |
 | **resetti** | X11 predecessor to waywall. | <https://github.com/tesselslate/resetti> |
-| **Toolscreen** | Windows-only DLL-injection mirror/overlay/EyeZoom tool. Prior art for the viewer, **not portable**. | <https://github.com/jojoe77777/Toolscreen>; [TOOLS.md](TOOLS.md) |
+| **Toolscreen** | Windows-only DLL-injection mirror/overlay/EyeZoom tool. Prior art for the projector, **not portable**. | <https://github.com/jojoe77777/Toolscreen>; [TOOLS.md](TOOLS.md) |
 | **MCSR Fairplay / ModCheck** | Anti-cheat/verification packaging; ModCheck installs the legal mod set. | <https://github.com/tildejustin/modcheck>; issue #69 §3.1 |
 | **Jingle** | Single-instance utility: clear worlds, borderless, submission packaging, OBS link, PaceMan, safe/quick reset. | <https://github.com/DuncanRuns/Jingle> |
 
-## Viewer / window terms
+## Projector / window terms
 
 | Term | Meaning | Source |
 |---|---|---|
@@ -58,4 +58,5 @@ Related: [DOMAIN.md](DOMAIN.md) · [TOOLS.md](TOOLS.md) · [COMPLIANCE.md](COMPL
 | **E Counter mirror** | Capture `23×7` at `topLeftViewport (14,38)`, nearest-neighbour ×8, placed relative to `centerViewport` at `(362,169)`. | `Toolscreen/src/config/default.toml:305-317` |
 | **pieLeft / pieRight** | Hard-coded anchors for the vanilla debug-profiler legend columns: `x = W − 92` (left) / `x = W − 36` (right), `y = H − 220`. Not computed from Ninjabrain. | `Toolscreen/src/common/utils.cpp:3099-3102`, `src/render/mirror_thread.cpp:2377-2382` |
 | **anchor** | Placement rule: `topLeft`, `topRight`, `center`, `bottomLeft`, `bottomRight`, `pieLeft`, `pieRight`, each optionally suffixed `Viewport` (game rect) or `Screen` (monitor). | `Toolscreen/src/common/utils.cpp:3082-3107`; [TOOLS.md](TOOLS.md#toolscreen-tall-mode-mechanics) |
-| **virtual output** | A headless monitor (e.g. 384×16384) the game is moved onto so region capture can see the full boat-eye framebuffer. **Legality open** under A.10.4.b. | issue #69 §5.3; [COMPLIANCE.md](COMPLIANCE.md) |
+| **virtual output** | A headless monitor (e.g. 384×16384) the game is moved onto so region capture can see the full boat-eye framebuffer. Mode field `virtualOutput`. **Legality open** under A.10.4.b. | issue #69 §5.3; [COMPLIANCE.md](COMPLIANCE.md) |
+| **projector** | One fullscreen `hyprmcsr-viewer` window that draws panes of the game window (capture region → fixed destination, optional magnification and overlay). Started once per session; a mode switch only rewrites its control file. | [CONFIG.md](CONFIG.md) §Projector |

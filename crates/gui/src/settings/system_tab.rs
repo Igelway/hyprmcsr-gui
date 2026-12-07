@@ -1,12 +1,14 @@
-use iced::widget::{button, column, container, row, text, text_input, toggler};
+use iced::widget::{button, column, container, pick_list, row, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_muted, t_ok, tip};
-use hyprmcsr_core::config::{Profile, WorldCleanup};
-use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport, Request, VersionReport};
+use hyprmcsr_core::config::{Profile, ProjectorConfig, WorldCleanup};
+use hyprmcsr_core::protocol::{
+    AudioStatusReport, LogTailReport, MonitorInfo, Request, VersionReport,
+};
 
 #[derive(Default)]
 pub struct Tab {
@@ -26,6 +28,7 @@ pub enum Message {
     AudioTarget(String),
     AudioEnable,
     AudioDisable,
+    ProjectorMonitor(String),
     WorldCleanupEnabled(bool),
     WorldRegex(String),
     WorldKeep(String),
@@ -44,6 +47,7 @@ impl Message {
                 | Message::WorldCleanupSave
                 | Message::RequestDeleteWorlds
                 | Message::ConfirmDeleteWorlds
+                | Message::ProjectorMonitor(_)
         )
     }
 }
@@ -126,6 +130,39 @@ impl Tab {
                             result,
                         )
                     },
+                )
+            }
+            Message::ProjectorMonitor(value) => {
+                if data.config.is_none() {
+                    return Task::none();
+                }
+                let value = value.trim().to_string();
+                if value.is_empty() {
+                    return Task::none();
+                }
+                data.begin_save();
+                let profile = data.config.as_mut().expect("profile checked above");
+                let mut projector = profile.projector.take().unwrap_or_default();
+                // `primary` is the default, so keep the profile free of a
+                // redundant selector (and drop a block that only held it).
+                projector.monitor = if value.eq_ignore_ascii_case("primary") {
+                    None
+                } else {
+                    Some(value)
+                };
+                profile.projector = if projector == ProjectorConfig::default() {
+                    None
+                } else {
+                    Some(projector)
+                };
+                data.sync_advanced();
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "Projector monitor saved.",
+                    "system.projector-monitor",
+                    SettingsTab::System,
+                    Reload::Config,
                 )
             }
             Message::WorldCleanupEnabled(value) => {
@@ -211,7 +248,12 @@ impl Tab {
         }
     }
 
-    pub fn view(&self, data: &Data, shared: &Shared) -> Element<'_, Message> {
+    pub fn view(
+        &self,
+        data: &Data,
+        shared: &Shared,
+        monitors: &[MonitorInfo],
+    ) -> Element<'_, Message> {
         let float_card = card(
             column![
                 text("Hyprland window behavior").size(17),
@@ -234,6 +276,49 @@ impl Tab {
                 toggler(shared.gui.stop_daemon_on_exit)
                     .label("Stop daemon when the GUI closes")
                     .on_toggle(Message::SetStopDaemonOnExit),
+            ]
+            .spacing(10),
+        );
+
+        let projector_monitor = data
+            .config
+            .as_ref()
+            .map(|profile| profile.projector_settings().monitor().to_string())
+            .unwrap_or_else(|| "primary".to_string());
+        let mut projector_outputs = vec!["primary".to_string(), "secondary".to_string()];
+        for monitor in monitors
+            .iter()
+            .filter(|monitor| !monitor.disabled && !monitor.name.is_empty())
+        {
+            if !projector_outputs.contains(&monitor.name) {
+                projector_outputs.push(monitor.name.clone());
+            }
+        }
+        // Keep a currently selected output visible even when it is unplugged.
+        if !projector_outputs.contains(&projector_monitor) {
+            projector_outputs.push(projector_monitor.clone());
+        }
+        let projector_card = card(
+            column![
+                text("Projector").size(17),
+                t_muted("Where the projector window appears during a session.").size(12),
+                column![
+                    t_muted("Monitor"),
+                    pick_list(
+                        projector_outputs,
+                        Some(projector_monitor),
+                        Message::ProjectorMonitor,
+                    )
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                ]
+                .spacing(4),
+                t_muted(
+                    "\"primary\" is the game's physical monitor (or the Monitors tab's primary \
+                     output); \"secondary\" prefers the Monitors tab's secondary output. A \
+                     monitor name pins one output. Headless outputs are never used."
+                )
+                .size(11),
             ]
             .spacing(10),
         );
@@ -370,16 +455,93 @@ impl Tab {
             .spacing(8),
         );
 
-        column![float_card, daemon_card, audio_card, cleanup_card, log_card]
-            .spacing(14)
-            .into()
+        column![
+            float_card,
+            daemon_card,
+            projector_card,
+            audio_card,
+            cleanup_card,
+            log_card
+        ]
+        .spacing(14)
+        .into()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Tab;
+    use super::*;
     use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport};
+
+    #[test]
+    fn choosing_the_projector_monitor_normalises_primary_and_keeps_other_fields() {
+        let projector = ProjectorConfig {
+            fps: Some(144),
+            ..ProjectorConfig::default()
+        };
+        let mut data = Data {
+            config: Some(Profile {
+                projector: Some(projector),
+                ..Profile::default()
+            }),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        let _ = tab.update(
+            Message::ProjectorMonitor("secondary".into()),
+            &mut data,
+            &mut shared,
+        );
+        let projector = data
+            .config
+            .as_ref()
+            .unwrap()
+            .projector
+            .as_ref()
+            .expect("projector block");
+        assert_eq!(projector.monitor.as_deref(), Some("secondary"));
+        assert_eq!(projector.fps, Some(144));
+
+        let _ = tab.update(
+            Message::ProjectorMonitor("primary".into()),
+            &mut data,
+            &mut shared,
+        );
+        let projector = data
+            .config
+            .as_ref()
+            .unwrap()
+            .projector
+            .as_ref()
+            .expect("the fps field keeps the block");
+        assert_eq!(projector.monitor, None, "primary is the implicit default");
+    }
+
+    #[test]
+    fn choosing_the_primary_projector_monitor_drops_an_empty_block() {
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        let _ = tab.update(
+            Message::ProjectorMonitor("secondary".into()),
+            &mut data,
+            &mut shared,
+        );
+        assert!(data.config.as_ref().unwrap().projector.is_some());
+
+        let _ = tab.update(
+            Message::ProjectorMonitor("primary".into()),
+            &mut data,
+            &mut shared,
+        );
+        assert!(data.config.as_ref().unwrap().projector.is_none());
+    }
 
     #[test]
     fn typed_audio_and_log_reports_load() {
