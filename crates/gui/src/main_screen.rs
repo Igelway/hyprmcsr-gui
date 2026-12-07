@@ -1,13 +1,15 @@
 use std::time::{Duration, Instant};
 
-use iced::widget::{Column, Stack, button, column, container, pick_list, row, space, text};
+use iced::widget::{
+    Column, Stack, button, column, container, pick_list, row, scrollable, space, text,
+};
 use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::client::CallError;
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
-use crate::ui::{card, status_dot, t_muted, t_warn, tip};
+use crate::ui::{status_dot, t_muted, t_warn, tip};
 use hyprmcsr_core::protocol::{
     JarsRunReport, MinecraftLaunchReport, Request, SessionStartReport, SessionStopReport,
 };
@@ -556,7 +558,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
-    let quick_card = card(
+    let quick_card = container(
         column![
             row![
                 text("Quick launch").size(16),
@@ -565,10 +567,15 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             ]
             .align_y(Alignment::Center),
             t_muted("Runs directly from repositories.json.").size(12),
-            quick,
+            scrollable(quick).height(Fill).width(Fill),
         ]
-        .spacing(10),
-    );
+        .spacing(10)
+        .height(Fill),
+    )
+    .padding(16)
+    .width(Fill)
+    .height(Fill)
+    .style(style::card);
 
     let mut stack = column![header, profile_row].spacing(14);
 
@@ -630,9 +637,12 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
 
     stack = stack.push(hero).push(quick_card).push(start_minecraft);
 
-    stack = stack.push(
-        t_muted("Modes switch with Hyprland hotkeys; configure everything in Settings.").size(11),
-    );
+    stack = stack
+        .push(
+            t_muted("Modes switch with Hyprland hotkeys; configure everything in Settings.")
+                .size(11),
+        )
+        .height(Fill);
 
     let base: Element<'_, Message> = container(stack)
         .padding(20)
