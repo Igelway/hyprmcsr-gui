@@ -567,7 +567,7 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             ]
             .align_y(Alignment::Center),
             t_muted("Runs directly from repositories.json.").size(12),
-            scrollable(quick).height(Fill).width(Fill),
+            scrollable(quick).spacing(6).height(Fill).width(Fill),
         ]
         .spacing(10)
         .height(Fill),
