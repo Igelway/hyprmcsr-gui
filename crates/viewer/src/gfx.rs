@@ -10,7 +10,7 @@ use glutin::context::PossiblyCurrentContext;
 use glutin::surface::{GlSurface, Surface, WindowSurface};
 
 use crate::capture::Frame;
-use crate::control::{Pane, viewport};
+use crate::control::{Pane, aspect_fit, viewport};
 use crate::eyezoom;
 
 pub struct DrawPane {
@@ -32,6 +32,12 @@ struct Tex {
     size: (i32, i32),
 }
 
+#[derive(Clone, Copy)]
+struct PngTex {
+    id: u32,
+    size: (u32, u32),
+}
+
 pub struct Gfx {
     ctx: PossiblyCurrentContext,
     surf: Surface<WindowSurface>,
@@ -42,7 +48,7 @@ pub struct Gfx {
     /// Generated EyeZoom rulers, keyed by target size, source width,
     /// `overlayWidth` and box height; regenerated when any of those changes.
     eyezooms: HashMap<(u32, u32, u32, u32, u32), u32>,
-    pngs: HashMap<String, u32>,
+    pngs: HashMap<String, Option<PngTex>>,
 }
 
 const VS: &str =
@@ -114,32 +120,37 @@ fn upload_texture(width: u32, height: u32, format: u32, pixels: &[u8]) -> u32 {
     t
 }
 
-fn load_overlay(path: &str) -> u32 {
+fn load_overlay(path: &str) -> Option<PngTex> {
     let Ok(file) = std::fs::File::open(path) else {
         eprintln!("cannot open overlay {path:?}");
-        return 0;
+        return None;
     };
     let dec = png::Decoder::new(std::io::BufReader::new(file));
     let Ok(mut r) = dec.read_info() else {
         eprintln!("cannot read overlay {path:?}");
-        return 0;
+        return None;
     };
     let Some(size) = r.output_buffer_size() else {
-        return 0;
+        eprintln!("overlay {path:?} is too large");
+        return None;
     };
     let mut buf = vec![0; size];
     let Ok(info) = r.next_frame(&mut buf) else {
-        return 0;
+        eprintln!("cannot decode overlay {path:?}");
+        return None;
     };
     let fmt = match info.color_type {
         png::ColorType::Rgba => gl::RGBA,
         png::ColorType::Rgb => gl::RGB,
         _ => {
             eprintln!("overlay {path:?} must be RGB or RGBA");
-            return 0;
+            return None;
         }
     };
-    upload_texture(info.width, info.height, fmt, &buf)
+    Some(PngTex {
+        id: upload_texture(info.width, info.height, fmt, &buf),
+        size: (info.width, info.height),
+    })
 }
 
 impl Gfx {
@@ -227,13 +238,25 @@ impl Gfx {
     }
 
     /// Draws the panes over a black background, in list order (later panes on
-    /// top). Each pane gets its own viewport; drawing clips at the window edge.
-    pub fn draw(&self, win: (u32, u32), panes: &[DrawPane]) {
+    /// top). The optional background PNG is drawn first, aspect-fit with black
+    /// letterbox bars. Each pane gets its own viewport; drawing clips at the
+    /// window edge.
+    pub fn draw(&self, win: (u32, u32), panes: &[DrawPane], background: Option<(u32, u32, u32)>) {
         let win_h = win.1 as i32;
         unsafe {
             gl::Viewport(0, 0, win.0 as i32, win_h);
             gl::ClearColor(0., 0., 0., 1.);
             gl::Clear(gl::COLOR_BUFFER_BIT);
+            if let Some((tex, width, height)) = background {
+                let (dst, size) = aspect_fit((width, height), win);
+                let (x, y, w, h) = viewport(win_h, dst, size);
+                gl::Viewport(x, y, w, h);
+                gl::UseProgram(self.ov_prog);
+                gl::ActiveTexture(gl::TEXTURE0);
+                gl::BindTexture(gl::TEXTURE_2D, tex);
+                gl::Disable(gl::BLEND);
+                gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
+            }
             for pane in panes {
                 let Some(tex) = self.textures.get(pane.tex).and_then(Option::as_ref) else {
                     continue;
@@ -303,12 +326,28 @@ impl Gfx {
         id
     }
 
-    fn png(&mut self, path: &str) -> u32 {
-        if let Some(id) = self.pngs.get(path) {
-            return *id;
+    /// The control file's `background`: absent/blank draws nothing, otherwise
+    /// the PNG is loaded and cached once. A missing or broken file is logged
+    /// and ignored, never an error.
+    pub fn background(&mut self, path: Option<&str>) -> Option<(u32, u32, u32)> {
+        let path = path?.trim();
+        if path.is_empty() {
+            return None;
         }
-        let id = load_overlay(path);
-        self.pngs.insert(path.to_string(), id);
-        id
+        self.png_tex(path)
+            .map(|png| (png.id, png.size.0, png.size.1))
+    }
+
+    fn png(&mut self, path: &str) -> u32 {
+        self.png_tex(path).map(|png| png.id).unwrap_or(0)
+    }
+
+    fn png_tex(&mut self, path: &str) -> Option<PngTex> {
+        if let Some(png) = self.pngs.get(path) {
+            return *png;
+        }
+        let png = load_overlay(path);
+        self.pngs.insert(path.to_string(), png);
+        png
     }
 }

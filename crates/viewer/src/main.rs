@@ -359,9 +359,17 @@ impl ApplicationHandler<Frame> for App {
                     return;
                 }
                 self.needs_draw = false;
+                let background_path = self
+                    .projector
+                    .as_ref()
+                    .and_then(|projector| projector.control.background.clone());
+                let background = self
+                    .gfx
+                    .as_mut()
+                    .and_then(|gfx| gfx.background(background_path.as_deref()));
                 let panes = self.draw_panes();
                 if let Some(gfx) = self.gfx.as_ref() {
-                    gfx.draw(win, &panes);
+                    gfx.draw(win, &panes, background);
                 }
                 self.frames += 1;
                 if self.last.elapsed().as_secs() >= 2 {

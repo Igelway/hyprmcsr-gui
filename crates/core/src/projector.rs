@@ -20,6 +20,10 @@ pub struct ControlFile {
     /// changes it, which restarts the viewer's capture threads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_size: Option<[u32; 2]>,
+    /// Optional PNG the viewer draws behind the panes, aspect-fit. Missing or
+    /// unreadable files are ignored by the viewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
     #[serde(default)]
     pub panes: Vec<ControlPane>,
 }
@@ -32,6 +36,7 @@ impl ControlFile {
             visible: false,
             capture: None,
             capture_size: None,
+            background: None,
             panes: Vec::new(),
         }
     }
@@ -1086,6 +1091,7 @@ pub fn control(
     placed: &[PlacedPane],
     geometry: &Geometry,
     capture_output: &str,
+    background: Option<&str>,
 ) -> (ControlFile, Vec<String>) {
     let mut panes = Vec::new();
     let mut warnings = Vec::new();
@@ -1183,6 +1189,10 @@ pub fn control(
             visible: true,
             capture: Some(capture_output.to_string()),
             capture_size: Some([geometry.capture.0, geometry.capture.1]),
+            background: background
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(str::to_string),
             panes,
         },
         warnings,
@@ -1759,7 +1769,7 @@ mod tests {
             &specs,
             ProjectorLayout::Auto,
         );
-        let (control, warnings) = control(&placed, &geometry, "HEADLESS-1");
+        let (control, warnings) = control(&placed, &geometry, "HEADLESS-1", None);
         assert!(warnings.is_empty(), "{warnings:?}");
         let eye = &control.panes[0];
         assert_eq!(eye.src, [177, 7542, 30, 1300]);
@@ -1784,7 +1794,7 @@ mod tests {
             ProjectorLayout::Auto,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
-        let (control, warnings) = control(&placed, &geometry, "DP-9");
+        let (control, warnings) = control(&placed, &geometry, "DP-9", None);
         assert!(
             warnings
                 .iter()
@@ -1824,7 +1834,7 @@ mod tests {
             overlay_width: None,
             overlay_box_height: None,
         }];
-        let (control, warnings) = control(&placed, &geometry, "DP-9");
+        let (control, warnings) = control(&placed, &geometry, "DP-9", None);
         assert!(control.panes.is_empty());
         assert!(
             warnings
@@ -1832,6 +1842,49 @@ mod tests {
                 .any(|w| w.contains("\"e\"") && w.contains("skipped")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn the_control_file_carries_an_optional_background() {
+        let settings = ProjectorConfig::default();
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["game"], &geometry, 1);
+        let game = game_rect(&geometry, true, false);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+
+        let (file, _) = control(
+            &placed,
+            &geometry,
+            "HEADLESS-1",
+            Some("/home/player/pictures/projector.png"),
+        );
+        let json = file.to_json();
+        assert!(
+            json.contains("\"background\":\"/home/player/pictures/projector.png\""),
+            "{json}"
+        );
+        let back: ControlFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, file);
+
+        let (file, _) = control(&placed, &geometry, "HEADLESS-1", None);
+        let json = file.to_json();
+        assert!(!json.contains("background"), "{json}");
+        let back: ControlFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, file);
+
+        // Older files without the field still load.
+        let old: ControlFile =
+            serde_json::from_str(r#"{"visible":true,"capture":"DP-9","panes":[]}"#).unwrap();
+        assert_eq!(old.background, None);
+        // A blank path is treated as no background.
+        let (blank, _) = control(&placed, &geometry, "HEADLESS-1", Some("   "));
+        assert_eq!(blank.background, None);
     }
 
     #[test]
@@ -1853,7 +1906,7 @@ mod tests {
             &specs,
             ProjectorLayout::Auto,
         );
-        let (control, _) = control(&placed, &geometry, "HEADLESS-1");
+        let (control, _) = control(&placed, &geometry, "HEADLESS-1", None);
         let json = control.to_json();
         assert!(!json.contains("\"cursor\":false"), "{json}");
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();

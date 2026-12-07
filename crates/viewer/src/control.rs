@@ -54,6 +54,22 @@ pub fn viewport(win_h: i32, dst: [i32; 2], size: [i32; 2]) -> (i32, i32, i32, i3
     )
 }
 
+/// Aspect-fit placement of `image` inside `window`: the largest size with the
+/// image's aspect ratio that fits, centred. The uncovered bars stay black, so
+/// the image is never stretched. Returns `(dst, size)` with a top-left origin.
+pub fn aspect_fit(image: (u32, u32), window: (u32, u32)) -> ([i32; 2], [i32; 2]) {
+    let (iw, ih) = (image.0.max(1) as i64, image.1.max(1) as i64);
+    let (ww, wh) = (window.0.max(1) as i64, window.1.max(1) as i64);
+    // Width-limited when the window is narrower than the image's ratio.
+    let (dw, dh) = if ww * ih <= wh * iw {
+        (ww, (ww * ih / iw).max(1))
+    } else {
+        ((wh * iw / ih).max(1), wh)
+    };
+    let dst = [((ww - dw) / 2) as i32, ((wh - dh) / 2) as i32];
+    (dst, [dw as i32, dh as i32])
+}
+
 /// The source column that screen column `x` (0-based, inside a pane of `dst_w`
 /// pixels) samples: nearest-neighbour, `floor((x + 0.5) * src_w / dst_w)`.
 ///
@@ -133,6 +149,8 @@ pub struct Control {
     /// The capture output's current pixel size. Part of the file so that a
     /// reconfigured headless output always changes it.
     pub capture_size: Option<[u32; 2]>,
+    /// Optional PNG drawn behind the panes, aspect-fit with letterbox.
+    pub background: Option<String>,
     pub panes: Vec<Pane>,
 }
 
@@ -145,6 +163,12 @@ impl Control {
             let capture = capture.trim();
             if !capture.is_empty() {
                 control.capture = Some(capture.to_string());
+            }
+        }
+        if let Some(background) = control.background.take() {
+            let background = background.trim();
+            if !background.is_empty() {
+                control.background = Some(background.to_string());
             }
         }
         for (index, pane) in control.panes.iter().enumerate() {
@@ -277,6 +301,44 @@ mod tests {
         let control = Control::parse(r#"{"visible": true, "capture": "  "}"#).unwrap();
         assert_eq!(control.capture, None);
         assert!(!control.wants_capture());
+    }
+
+    #[test]
+    fn a_background_path_is_optional_and_trimmed() {
+        let with = Control::parse(
+            r#"{"visible": true, "background": " /home/player/bg.png ", "panes": []}"#,
+        )
+        .unwrap();
+        assert_eq!(with.background.as_deref(), Some("/home/player/bg.png"));
+
+        let without = Control::parse(r#"{"visible": true, "panes": []}"#).unwrap();
+        assert_eq!(without.background, None);
+
+        let blank = Control::parse(r#"{"visible": true, "background": "  "}"#).unwrap();
+        assert_eq!(blank.background, None);
+    }
+
+    #[test]
+    fn aspect_fit_letterboxes_without_stretching() {
+        // The same shape fills the window exactly.
+        assert_eq!(
+            aspect_fit((1920, 1080), (1920, 1080)),
+            ([0, 0], [1920, 1080])
+        );
+        // A square image in a wide window gets side bars.
+        assert_eq!(
+            aspect_fit((1000, 1000), (1920, 1080)),
+            ([420, 0], [1080, 1080])
+        );
+        // A wide image in a square window gets top and bottom bars.
+        assert_eq!(
+            aspect_fit((1920, 1080), (1000, 1000)),
+            ([0, 219], [1000, 562])
+        );
+        // A smaller window scales the image down proportionally.
+        assert_eq!(aspect_fit((1920, 1080), (1280, 720)), ([0, 0], [1280, 720]));
+        // Degenerate sizes never produce an empty rectangle.
+        assert_eq!(aspect_fit((0, 0), (0, 0)), ([0, 0], [1, 1]));
     }
 
     #[test]

@@ -582,6 +582,11 @@ pub struct ProjectorConfig {
     pub monitor: Option<String>,
     /// Frame rate cap, default: uncapped, damage-driven.
     pub fps: Option<u32>,
+    /// Optional PNG drawn behind the widgets, aspect-fit with letterbox. A
+    /// missing or non-PNG file is ignored by the viewer; the value stays in the
+    /// profile so the choice is not lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
     /// The enabled widgets, in draw order.
     #[serde(default = "default_projector_widgets")]
     pub widgets: Vec<String>,
@@ -598,6 +603,7 @@ impl Default for ProjectorConfig {
         Self {
             monitor: None,
             fps: None,
+            background: None,
             widgets: default_projector_widgets(),
             overrides: BTreeMap::new(),
             custom: Vec::new(),
@@ -2073,6 +2079,33 @@ mod tests {
         let back: ProjectorConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(back, settings);
         validate_projector_config(&settings).unwrap();
+    }
+
+    #[test]
+    fn a_projector_background_round_trips_and_is_omitted_when_unset() {
+        let raw = r#"{
+          "background": "/home/player/pictures/projector.png",
+          "widgets": ["game"],
+          "future": 2
+        }"#;
+        let settings: ProjectorConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            settings.background.as_deref(),
+            Some("/home/player/pictures/projector.png")
+        );
+        assert_eq!(settings.extra.get("future"), Some(&serde_json::json!(2)));
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(text.contains("\"background\":\"/home/player/pictures/projector.png\""));
+        let back: ProjectorConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, settings);
+        validate_projector_config(&settings).unwrap();
+
+        // No background: the key must stay absent, not `null`.
+        let plain = ProjectorConfig::default();
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("background"), "{text}");
+        let back: ProjectorConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, plain);
     }
 
     #[test]

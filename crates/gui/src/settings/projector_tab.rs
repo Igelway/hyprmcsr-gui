@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use iced::widget::{
-    button, canvas, checkbox, column, container, pick_list, row, space, text, text_input, toggler,
+    Stack, button, canvas, checkbox, column, container, pick_list, row, scrollable, space, text,
+    text_input, toggler,
 };
 use iced::{Alignment, Element, Length, Task};
 use serde_json::Value;
@@ -10,7 +12,7 @@ use crate::app::{self, Shared};
 use crate::projector_editor::{self, ProjectorEditor, WidgetBox};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, delete_button, edit_button, t_muted, tip};
+use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, tip};
 use hyprmcsr_core::config::{
     CustomWidget, Profile, ProjectorAnchor, ProjectorConfig, ProjectorLayout, ProjectorSelection,
     WidgetOverride,
@@ -25,6 +27,138 @@ fn default_widgets() -> Vec<String> {
         .iter()
         .map(|name| (*name).to_string())
         .collect()
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Expands a typed path: `~` becomes the home directory and relative paths
+/// become absolute, so the viewer process resolves the same file.
+fn expand_path(value: &str) -> PathBuf {
+    let raw = value.trim();
+    if raw == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return home_dir().join(rest);
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        path
+    } else {
+        std::path::absolute(&path).unwrap_or(path)
+    }
+}
+
+fn has_png_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+}
+
+/// A soft validation hint: the projector ignores a bad path at runtime, so the
+/// profile save must not fail on it.
+fn background_hint(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let path = expand_path(value);
+    if !path.is_file() {
+        return Some(format!(
+            "No file at {}. The projector will ignore it.",
+            path.display()
+        ));
+    }
+    if !has_png_extension(&path) {
+        return Some(
+            "The background must be a .png file. The projector will ignore it.".to_string(),
+        );
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+struct BackgroundEntry {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackgroundPicker {
+    dir: PathBuf,
+    entries: Vec<BackgroundEntry>,
+    error: Option<String>,
+}
+
+impl BackgroundPicker {
+    fn open(current: &str) -> Self {
+        let current = current.trim();
+        let dir = if current.is_empty() {
+            home_dir()
+        } else {
+            let path = expand_path(current);
+            if path.is_dir() {
+                path
+            } else {
+                path.parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(home_dir)
+            }
+        };
+        let mut picker = Self {
+            dir,
+            entries: Vec::new(),
+            error: None,
+        };
+        picker.reload();
+        picker
+    }
+
+    fn reload(&mut self) {
+        match read_background_entries(&self.dir) {
+            Ok(entries) => {
+                self.entries = entries;
+                self.error = None;
+            }
+            Err(err) => {
+                self.entries.clear();
+                self.error = Some(err);
+            }
+        }
+    }
+
+    fn navigate(&mut self, dir: PathBuf) {
+        self.dir = dir;
+        self.reload();
+    }
+}
+
+fn read_background_entries(dir: &Path) -> Result<Vec<BackgroundEntry>, String> {
+    let mut entries = Vec::new();
+    for entry in
+        std::fs::read_dir(dir).map_err(|err| format!("Cannot read {}: {err}", dir.display()))?
+    {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let is_dir = path.is_dir();
+        if !is_dir && !(path.is_file() && has_png_extension(&path)) {
+            continue;
+        }
+        entries.push(BackgroundEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            path,
+            is_dir,
+        });
+    }
+    entries.sort_by_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
+    Ok(entries)
 }
 
 fn projector_names(value: &str) -> Vec<String> {
@@ -303,10 +437,12 @@ pub struct Tab {
     pub enabled: bool,
     pub monitor: String,
     pub fps: String,
+    pub background: String,
     pub widgets: Vec<String>,
     pub custom: Vec<CustomWidget>,
     pub overrides: BTreeMap<String, WidgetOverride>,
     pub extra: BTreeMap<String, Value>,
+    picker: Option<BackgroundPicker>,
     had_block: bool,
     last_widgets: Vec<String>,
     custom_form: CustomWidgetForm,
@@ -325,10 +461,12 @@ impl Default for Tab {
             enabled: false,
             monitor: String::new(),
             fps: String::new(),
+            background: String::new(),
             widgets: Vec::new(),
             custom: Vec::new(),
             overrides: BTreeMap::new(),
             extra: BTreeMap::new(),
+            picker: None,
             had_block: false,
             last_widgets: Vec::new(),
             custom_form: CustomWidgetForm::default(),
@@ -349,6 +487,13 @@ pub enum Message {
     Toggle(bool),
     Monitor(String),
     Fps(String),
+    Background(String),
+    BackgroundPick,
+    PickerDirectory(PathBuf),
+    PickerFile(PathBuf),
+    PickerUp,
+    PickerHome,
+    PickerCancel,
     Widget {
         name: String,
         selected: bool,
@@ -415,6 +560,8 @@ impl Tab {
             .fps
             .map(|value| value.to_string())
             .unwrap_or_default();
+        self.background = settings.background.clone().unwrap_or_default();
+        self.picker = None;
         self.widgets = settings.widgets.clone();
         self.custom = settings.custom.clone();
         self.overrides = settings.overrides.clone();
@@ -693,6 +840,43 @@ impl Tab {
                 self.fps = value;
                 Task::none()
             }
+            Message::Background(value) => {
+                self.background = value;
+                Task::none()
+            }
+            Message::BackgroundPick => {
+                self.picker = Some(BackgroundPicker::open(&self.background));
+                Task::none()
+            }
+            Message::PickerDirectory(path) => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.navigate(path);
+                }
+                Task::none()
+            }
+            Message::PickerFile(path) => {
+                self.background = path.display().to_string();
+                self.picker = None;
+                Task::none()
+            }
+            Message::PickerUp => {
+                if let Some(picker) = self.picker.as_mut() {
+                    if let Some(parent) = picker.dir.parent().map(Path::to_path_buf) {
+                        picker.navigate(parent);
+                    }
+                }
+                Task::none()
+            }
+            Message::PickerHome => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.navigate(home_dir());
+                }
+                Task::none()
+            }
+            Message::PickerCancel => {
+                self.picker = None;
+                Task::none()
+            }
             Message::Widget { name, selected } => {
                 if selected {
                     if !self.widgets.contains(&name) {
@@ -903,6 +1087,14 @@ impl Tab {
             },
         };
         let monitor = self.monitor.trim();
+        let background = {
+            let raw = self.background.trim();
+            if raw.is_empty() {
+                None
+            } else {
+                Some(expand_path(raw).display().to_string())
+            }
+        };
         let config = ProjectorConfig {
             monitor: if monitor.is_empty() || monitor.eq_ignore_ascii_case("game") {
                 None
@@ -910,6 +1102,7 @@ impl Tab {
                 Some(monitor.to_string())
             },
             fps,
+            background,
             widgets: self.widgets.clone(),
             overrides: self.overrides.clone(),
             custom: self.custom.clone(),
@@ -951,6 +1144,12 @@ impl Tab {
             SettingsTab::Projector,
             Reload::Config,
         )
+    }
+
+    /// The background-file picker as a modal layer, like the Kanata file picker.
+    pub fn modal(&self) -> Option<Element<'_, Message>> {
+        let picker = self.picker.as_ref()?;
+        Some(modal_layer(picker_card(picker), Message::PickerCancel))
     }
 
     pub fn view(
@@ -1019,6 +1218,29 @@ impl Tab {
                      never used.",
                 )
                 .size(11),
+                column![
+                    t_muted("Background image (PNG, optional)"),
+                    row![
+                        text_input("/path/to/background.png", &self.background)
+                            .on_input(Message::Background)
+                            .width(Length::Fill),
+                        button(text("Choose..."))
+                            .on_press(Message::BackgroundPick)
+                            .style(style::secondary_button),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    match background_hint(&self.background) {
+                        Some(hint) => t_danger(hint).size(11),
+                        None => t_muted(
+                            "Drawn behind the widgets, aspect-fit with black bars (never \
+                             stretched). Only PNG is read; a missing or broken file is \
+                             ignored.",
+                        )
+                        .size(11),
+                    },
+                ]
+                .spacing(4),
                 column![t_muted("Enabled widgets"), widget_list].spacing(6),
             ]
             .spacing(10),
@@ -1606,6 +1828,94 @@ fn default_preview_dst(index: usize, size: (f64, f64), monitor: (f64, f64)) -> [
     ]
 }
 
+fn modal_layer<'a>(content: Element<'a, Message>, close: Message) -> Element<'a, Message> {
+    let scrim: Element<'a, Message> = button(text(""))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .on_press(close)
+        .style(style::scrim)
+        .into();
+    let layer: Element<'a, Message> = container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into();
+    Stack::with_children([scrim, layer])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn picker_card(picker: &BackgroundPicker) -> Element<'_, Message> {
+    let mut list = column![].spacing(4);
+    for entry in &picker.entries {
+        let label = if entry.is_dir {
+            format!("{}/", entry.name)
+        } else {
+            entry.name.clone()
+        };
+        let message = if entry.is_dir {
+            Message::PickerDirectory(entry.path.clone())
+        } else {
+            Message::PickerFile(entry.path.clone())
+        };
+        let style_fn = if entry.is_dir {
+            style::tab_button
+        } else {
+            style::secondary_button
+        };
+        list = list.push(
+            button(text(label))
+                .width(Length::Fill)
+                .padding(6)
+                .on_press(message)
+                .style(style_fn),
+        );
+    }
+    if picker.entries.is_empty() {
+        list = list.push(t_muted("No PNG files or folders"));
+    }
+    let listing = scrollable(list)
+        .height(Length::Fixed(260.0))
+        .width(Length::Fill);
+
+    let mut body = column![
+        text("Choose a background image (PNG)").size(18),
+        row![
+            button(text("Up"))
+                .on_press(Message::PickerUp)
+                .style(style::secondary_button),
+            button(text("Home"))
+                .on_press(Message::PickerHome)
+                .style(style::secondary_button),
+            t_muted(picker.dir.display().to_string()).size(11),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        container(listing)
+            .padding(8)
+            .width(Length::Fill)
+            .style(style::inset),
+        t_muted("Only .png files are listed.").size(11),
+    ]
+    .spacing(10);
+    if let Some(error) = &picker.error {
+        body = body.push(t_danger(error.clone()).size(11));
+    }
+    body = body.push(
+        button(text("Cancel"))
+            .on_press(Message::PickerCancel)
+            .style(style::secondary_button),
+    );
+
+    container(body)
+        .padding(18)
+        .width(Length::Fixed(620.0))
+        .style(style::card)
+        .into()
+}
+
 fn override_summary(over: &WidgetOverride) -> String {
     let mut parts = Vec::new();
     if let Some(src) = over.src {
@@ -1720,6 +2030,7 @@ mod tests {
                 },
             )]),
             custom: vec![custom_widget("clock")],
+            background: None,
             extra: BTreeMap::new(),
         };
         let mut data = data_with(Profile {
@@ -1828,6 +2139,7 @@ mod tests {
             projector: Some(ProjectorConfig {
                 monitor: Some("DP-2".into()),
                 fps: Some(144),
+                background: Some("/home/player/pictures/projector.png".into()),
                 widgets: vec!["game".into(), "eyeZoom".into()],
                 overrides: BTreeMap::from([(
                     "pie".to_string(),
