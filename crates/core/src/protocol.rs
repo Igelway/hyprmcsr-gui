@@ -688,6 +688,8 @@ pub struct MonitorInfo {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub description: String,
+    #[serde(default)]
     pub x: f64,
     #[serde(default)]
     pub y: f64,

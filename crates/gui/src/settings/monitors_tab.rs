@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, canvas, column, container, pick_list, row, rule, space, text, text_editor, text_input,
-    toggler,
+    toggler, tooltip,
 };
 use iced::{Alignment, Element, Fill, Length, Task};
 use serde_json::Value;
@@ -947,13 +947,26 @@ impl Tab {
             let session_selected = (!session_mode.is_empty()).then_some(session_mode);
             let restore_selected = (!restore_mode.is_empty()).then_some(restore_mode);
 
+            let name_label: Element<'_, Message> = if monitor.description.trim().is_empty() {
+                text(monitor.name.clone()).size(14).into()
+            } else {
+                tooltip(
+                    text(monitor.name.clone()).size(14),
+                    text(monitor.description.clone()).size(11),
+                    tooltip::Position::Bottom,
+                )
+                .gap(4)
+                .style(style::tooltip)
+                .into()
+            };
+
             let mut info = row![
                 status_dot(if connected {
                     style::ok()
                 } else {
                     style::muted()
                 }),
-                text(monitor.name.clone()).size(14),
+                name_label,
             ]
             .spacing(8)
             .align_y(Alignment::Center);

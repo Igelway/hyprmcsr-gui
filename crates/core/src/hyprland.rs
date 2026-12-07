@@ -87,6 +87,7 @@ pub struct Client {
 pub struct Monitor {
     pub id: String,
     pub name: String,
+    pub description: String,
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -137,6 +138,8 @@ struct RawMonitor {
     id: Value,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -926,6 +929,7 @@ pub fn parse_monitors(raw: &str) -> Result<Vec<Monitor>> {
                 other => other.to_string(),
             },
             name: monitor.name.unwrap_or_default(),
+            description: monitor.description.unwrap_or_default(),
             x: monitor.x,
             y: monitor.y,
             width: monitor.width,
@@ -1349,17 +1353,27 @@ mod tests {
         assert_eq!(clients[0].monitor.as_deref(), Some("0"));
 
         let monitors = parse_monitors(
-            r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":3840,"height":2160,"scale":2.0,"refreshRate":143.9,"disabled":false,"availableModes":["1920x1080@60.00Hz","1920x1080@60.00Hz","2560x1440@144.00Hz"]}]"#,
+            r#"[{"id":0,"name":"DP-1","description":"Dell Inc. DELL U2720Q (DP-1)","x":0,"y":0,"width":3840,"height":2160,"scale":2.0,"refreshRate":143.9,"disabled":false,"availableModes":["1920x1080@60.00Hz","1920x1080@60.00Hz","2560x1440@144.00Hz"]}]"#,
         )
         .unwrap();
         assert_eq!(monitors[0].center(), (960.0, 540.0));
         assert_eq!(monitors[0].logical_size(), (1920.0, 1080.0));
+        assert_eq!(monitors[0].description, "Dell Inc. DELL U2720Q (DP-1)");
         assert_eq!(monitors[0].refresh_rate, 143.9);
         assert!(!monitors[0].disabled);
         assert_eq!(
             monitors[0].available_modes,
             vec!["1920x1080@60".to_string(), "2560x1440@144".to_string()]
         );
+    }
+
+    #[test]
+    fn missing_or_empty_description_falls_back_cleanly() {
+        let monitors =
+            parse_monitors(r#"[{"id":0,"name":"DP-1"},{"id":1,"name":"DP-2","description":""}]"#)
+                .unwrap();
+        assert_eq!(monitors[0].description, "");
+        assert_eq!(monitors[1].description, "");
     }
 
     #[test]

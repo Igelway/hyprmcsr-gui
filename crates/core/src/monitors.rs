@@ -211,6 +211,7 @@ pub fn get(engine: &Engine) -> Result<MonitorData> {
                     mode: monitor_mode(&monitor),
                     id: monitor.id,
                     name: monitor.name,
+                    description: monitor.description,
                     x: monitor.x,
                     y: monitor.y,
                     width: monitor.width,
@@ -577,6 +578,7 @@ mod tests {
         let monitor = Monitor {
             id: "0".into(),
             name: "HDMI-A-1".into(),
+            description: String::new(),
             x: 0.0,
             y: 0.0,
             width: 1920.0,

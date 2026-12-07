@@ -210,6 +210,7 @@ mod tests {
         Monitor {
             id: id.into(),
             name: name.into(),
+            description: String::new(),
             x,
             y: 0.0,
             width,
