@@ -737,29 +737,28 @@ pub struct CustomWidget {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Where a mode's projector widgets go.
+/// Where a mode's projector widgets go, relative to the middle: the game
+/// window on the projector's monitor, else the `game` band.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectorLayout {
-    /// The free space around the game, largest first.
+    /// Left and right when the middle is narrower than the monitor, above and
+    /// below otherwise. `standalone` from earlier builds meant the same thing:
+    /// without a game on the monitor the middle is the `game` band, or nothing.
     #[default]
+    #[serde(alias = "standalone")]
     Auto,
-    /// Only left and right of the game (tall: the game spans the height).
+    /// Only left and right of the middle.
     LeftRight,
-    /// Only above and below the game (wide: the game spans the width).
+    /// Only above and below the middle, the full monitor width.
     AboveBelow,
-    /// The game window is not on the projector (virtual output, or the
-    /// projector on another monitor): the whole monitor is free and the
-    /// `game` band is a widget like the others.
-    Standalone,
 }
 
 impl ProjectorLayout {
-    pub const ALL: [ProjectorLayout; 4] = [
+    pub const ALL: [ProjectorLayout; 3] = [
         ProjectorLayout::Auto,
         ProjectorLayout::LeftRight,
         ProjectorLayout::AboveBelow,
-        ProjectorLayout::Standalone,
     ];
 
     pub fn label(self) -> &'static str {
@@ -767,7 +766,6 @@ impl ProjectorLayout {
             ProjectorLayout::Auto => "Auto",
             ProjectorLayout::LeftRight => "Left and right",
             ProjectorLayout::AboveBelow => "Above and below",
-            ProjectorLayout::Standalone => "Standalone",
         }
     }
 }
@@ -2540,13 +2538,13 @@ mod tests {
             profile.projector_layout("wide"),
             ProjectorLayout::AboveBelow
         );
-        assert_eq!(
-            profile.projector_layout("boat-eye"),
-            ProjectorLayout::Standalone
-        );
+        // `standalone` was the fourth value; it is what `auto` resolves to
+        // when no game is on the monitor, so old profiles still load.
+        assert_eq!(profile.projector_layout("boat-eye"), ProjectorLayout::Auto);
         assert_eq!(profile.projector_layout("normal"), ProjectorLayout::Auto);
         let text = serde_json::to_string(&profile).unwrap();
         assert!(text.contains(r#""projectorLayout":"aboveBelow""#), "{text}");
+        assert!(!text.contains("standalone"), "{text}");
         assert!(
             serde_json::from_str::<Profile>(
                 r#"{"modeSwitch": {"modes": {"x": {"projectorLayout": "diagonal"}}}}"#

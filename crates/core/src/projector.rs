@@ -178,34 +178,57 @@ fn eyezoom_panel(region: Rect) -> Rect {
     )
 }
 
+/// The client options the widget rects depend on: the configured GUI scale and
+/// whether the Unicode font is forced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClientOptions {
+    /// `guiScale`, `0` = auto.
+    pub gui_scale: u32,
+    pub force_unicode_font: bool,
+}
+
 /// The effective GUI scale: the configured ceiling, lowered while the
 /// framebuffer is too small (1.16.1 counts down while `W/s >= 320` and
 /// `H/s >= 240`). `0` (auto) starts at the vanilla maximum 4.
-pub fn effective_gui_scale(window_w: u32, window_h: u32, configured: u32) -> u32 {
-    let mut scale = if configured == 0 {
+///
+/// Like `calculateScaleFactor` in 1.16.1, `forceUnicodeFont` then raises an
+/// odd scale to the next even one, because the Unicode glyphs are 2 px wide.
+pub fn effective_gui_scale(window_w: u32, window_h: u32, options: ClientOptions) -> u32 {
+    let mut scale = if options.gui_scale == 0 {
         4
     } else {
-        configured.max(1)
+        options.gui_scale.max(1)
     };
     while scale > 1 && (window_w / scale < 320 || window_h / scale < 240) {
         scale -= 1;
     }
+    if options.force_unicode_font && scale % 2 == 1 {
+        scale += 1;
+    }
     scale.max(1)
 }
 
-/// Reads `guiScale` from `<minecraft_root>/options.txt`; missing file or line
-/// means auto (`0`).
-pub fn read_gui_scale(minecraft_root: Option<&Path>) -> u32 {
+/// Reads `guiScale` and `forceUnicodeFont` from
+/// `<minecraft_root>/options.txt`; a missing file or line means the default
+/// (auto, no Unicode font).
+pub fn read_client_options(minecraft_root: Option<&Path>) -> ClientOptions {
     let Some(root) = minecraft_root else {
-        return 0;
+        return ClientOptions::default();
     };
     let Ok(text) = std::fs::read_to_string(root.join("options.txt")) else {
-        return 0;
+        return ClientOptions::default();
     };
-    text.lines()
-        .find_map(|line| line.strip_prefix("guiScale:"))
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(0)
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(|value| value.trim())
+    };
+    ClientOptions {
+        gui_scale: value("guiScale:")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+        force_unicode_font: value("forceUnicodeFont:") == Some("true"),
+    }
 }
 
 /// The computed source rects in game-window pixels. The game band needs the
@@ -487,6 +510,19 @@ fn free_regions(monitor: (u32, u32), reserved: Option<Rect>, layout: ProjectorLa
     let right = game.right().clamp(0, screen_w);
     let top = game.y.clamp(0, screen_h);
     let bottom = game.bottom().clamp(0, screen_h);
+    // `auto` picks the side that matches the middle's shape: a middle that is
+    // narrower than the monitor leaves room left and right, a flatter one
+    // above and below.
+    let layout = match layout {
+        ProjectorLayout::Auto => {
+            if game.w.max(0) * screen_h < game.h.max(0) * screen_w {
+                ProjectorLayout::LeftRight
+            } else {
+                ProjectorLayout::AboveBelow
+            }
+        }
+        layout => layout,
+    };
     let mut regions = match layout {
         ProjectorLayout::LeftRight => vec![
             Rect::new(0, 0, left, screen_h),
@@ -497,12 +533,8 @@ fn free_regions(monitor: (u32, u32), reserved: Option<Rect>, layout: ProjectorLa
             Rect::new(0, 0, screen_w, top),
             Rect::new(0, bottom, screen_w, screen_h - bottom),
         ],
-        ProjectorLayout::Auto | ProjectorLayout::Standalone => vec![
-            Rect::new(0, 0, left, screen_h),
-            Rect::new(right, 0, screen_w - right, screen_h),
-            Rect::new(left, 0, right - left, top),
-            Rect::new(left, bottom, right - left, screen_h - bottom),
-        ],
+        // `auto` never gets here; it is resolved above.
+        ProjectorLayout::Auto => Vec::new(),
     };
     regions.retain(|region| region.w >= 32 && region.h >= 32);
     // Stable sort: equal areas keep left, right, top, bottom.
@@ -990,6 +1022,18 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
+    /// The effective scale without a forced Unicode font.
+    fn scale(window_w: u32, window_h: u32, gui_scale: u32) -> u32 {
+        effective_gui_scale(
+            window_w,
+            window_h,
+            ClientOptions {
+                gui_scale,
+                force_unicode_font: false,
+            },
+        )
+    }
+
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
     }
@@ -1029,7 +1073,7 @@ mod tests {
 
     #[test]
     fn sources_assume_gui_scale_one_on_the_boat_eye_window() {
-        let sources = sources(384, 16384, effective_gui_scale(384, 16384, 0));
+        let sources = sources(384, 16384, scale(384, 16384, 0));
         assert_eq!(sources.eye_zoom, Rect::new(177, 7542, 30, 1300));
         assert_eq!(sources.e_counter, Rect::new(14, 38, 23, 7));
         assert_eq!(sources.pie, Rect::new(54, 15984, 319, 169));
@@ -1037,7 +1081,7 @@ mod tests {
 
     #[test]
     fn sources_for_the_tall_window() {
-        let sources = sources(350, 750, effective_gui_scale(350, 750, 3));
+        let sources = sources(350, 750, scale(350, 750, 3));
         assert_eq!(sources.eye_zoom, Rect::new(160, 0, 30, 750));
         assert_eq!(sources.e_counter, Rect::new(14, 38, 23, 7));
         assert_eq!(sources.pie, Rect::new(20, 350, 319, 169));
@@ -1045,35 +1089,69 @@ mod tests {
 
     #[test]
     fn only_the_e_counter_scales_with_the_gui() {
-        let full = sources(1920, 1080, effective_gui_scale(1920, 1080, 2));
+        let full = sources(1920, 1080, scale(1920, 1080, 2));
         assert_eq!(full.e_counter, Rect::new(28, 76, 46, 14));
         assert_eq!(full.pie, Rect::new(1590, 680, 319, 169));
         assert_eq!(full.c_counter, Rect::new(28, 58, 94, 14));
         assert_eq!(full.coords, Rect::new(4, 184, 420, 32));
         assert_eq!(full.pie_percent, Rect::new(1828, 860, 11, 31));
-        let wide = sources(1920, 420, effective_gui_scale(1920, 420, 3));
+        let wide = sources(1920, 420, scale(1920, 420, 3));
         assert_eq!(wide.pie, Rect::new(1590, 20, 319, 169));
     }
 
     #[test]
     fn the_effective_gui_scale_is_clamped_by_the_window() {
-        assert_eq!(effective_gui_scale(384, 16384, 0), 1);
-        assert_eq!(effective_gui_scale(384, 16384, 4), 1);
-        assert_eq!(effective_gui_scale(350, 750, 0), 1);
-        assert_eq!(effective_gui_scale(1920, 1080, 3), 3);
-        assert_eq!(effective_gui_scale(1920, 1080, 0), 4);
+        assert_eq!(scale(384, 16384, 0), 1);
+        assert_eq!(scale(384, 16384, 4), 1);
+        assert_eq!(scale(350, 750, 0), 1);
+        assert_eq!(scale(1920, 1080, 3), 3);
+        assert_eq!(scale(1920, 1080, 0), 4);
+    }
+
+    #[test]
+    fn the_unicode_font_rounds_an_odd_scale_up() {
+        let unicode = |gui_scale| ClientOptions {
+            gui_scale,
+            force_unicode_font: true,
+        };
+        // 3 becomes 4, 2 stays 2, and auto (4) stays 4.
+        assert_eq!(effective_gui_scale(1920, 1080, unicode(3)), 4);
+        assert_eq!(effective_gui_scale(1920, 1080, unicode(2)), 2);
+        assert_eq!(effective_gui_scale(1920, 1080, unicode(0)), 4);
+        // A scale the window clamps down to 1 is still odd, so it also doubles:
+        // that is what 1.16.1 does with the Unicode font.
+        assert_eq!(effective_gui_scale(350, 750, unicode(3)), 2);
     }
 
     #[test]
     fn a_missing_options_file_means_auto_scale() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(read_gui_scale(Some(root.path())), 0);
-        assert_eq!(read_gui_scale(None), 0);
+        assert_eq!(
+            read_client_options(Some(root.path())),
+            ClientOptions::default()
+        );
+        assert_eq!(read_client_options(None), ClientOptions::default());
 
         std::fs::write(root.path().join("options.txt"), "fov:70\nguiScale:3\n").unwrap();
-        assert_eq!(read_gui_scale(Some(root.path())), 3);
-        std::fs::write(root.path().join("options.txt"), "guiScale:0\n").unwrap();
-        assert_eq!(read_gui_scale(Some(root.path())), 0);
+        assert_eq!(
+            read_client_options(Some(root.path())),
+            ClientOptions {
+                gui_scale: 3,
+                force_unicode_font: false
+            }
+        );
+        std::fs::write(
+            root.path().join("options.txt"),
+            "guiScale:0\nforceUnicodeFont:true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_client_options(Some(root.path())),
+            ClientOptions {
+                gui_scale: 0,
+                force_unicode_font: true
+            }
+        );
     }
 
     #[test]
@@ -1284,15 +1362,21 @@ mod tests {
         let e = by_name(&panes, "eCounter");
         assert!(e.rect().bottom() <= 180, "{:?}", e.rect());
 
-        // Standalone: the game window does not count, the stack is centred on
-        // the whole monitor, at twice the size.
-        let (panes, warnings) = place(
+        // Auto: a tall middle is narrower than the monitor, so the same regions
+        // as left and right.
+        let (auto, _) = place("tall", (1920, 1080), tall, &specs, ProjectorLayout::Auto);
+        let (left_right, _) = place(
             "tall",
             (1920, 1080),
-            None,
+            tall,
             &specs,
-            ProjectorLayout::Standalone,
+            ProjectorLayout::LeftRight,
         );
+        assert_eq!(auto, left_right);
+
+        // No middle: the game is not on this monitor and there is no band, so
+        // the whole monitor is free and the stack is centred at twice the size.
+        let (panes, warnings) = place("tall", (1920, 1080), None, &specs, ProjectorLayout::Auto);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(
             by_name(&panes, "eCounter").rect(),
@@ -1302,26 +1386,44 @@ mod tests {
     }
 
     #[test]
-    fn standalone_boat_eye_places_the_band_as_a_widget() {
+    fn auto_picks_the_side_from_the_middle() {
         let settings = ProjectorConfig::default();
-        let geometry = boat_eye_geometry((1920, 1080));
-        let specs = build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &geometry, 1);
-        let auto = place(
+        // Boat Eye: the 384 px band is narrower than the 1920 px monitor, so
+        // the widgets go left and right of it.
+        let eye = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &DEFAULT_PROJECTOR_WIDGETS, &eye, 1);
+        let band = game_rect(&eye, true, false);
+        let (auto, _) = place(
             "boat-eye",
-            geometry.projector,
-            game_rect(&geometry, true, false),
+            eye.projector,
+            band,
             &specs,
             ProjectorLayout::Auto,
         );
-        let standalone = place(
+        let (left_right, _) = place(
             "boat-eye",
-            geometry.projector,
-            None,
+            eye.projector,
+            band,
             &specs,
-            ProjectorLayout::Standalone,
+            ProjectorLayout::LeftRight,
         );
-        assert_eq!(auto, standalone);
-        assert_eq!(by_name(&standalone.0, "game").dst, [768, 0]);
+        assert_eq!(auto, left_right);
+        assert_eq!(by_name(&auto, "game").dst, [768, 0]);
+
+        // A planar window is flatter than the monitor, so above and below.
+        let wide = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
+        let specs = build_specs(&settings, &["eCounter", "pie"], &wide, 1);
+        let game = game_rect(&wide, false, true);
+        let (auto, _) = place("wide", wide.projector, game, &specs, ProjectorLayout::Auto);
+        let (above_below, _) = place(
+            "wide",
+            wide.projector,
+            game,
+            &specs,
+            ProjectorLayout::AboveBelow,
+        );
+        assert_eq!(auto, above_below);
+        assert!(auto.iter().all(|pane| pane.name != "pie"));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use tracing::{info, warn};
 
 use crate::commands::{ChildEnv, RunMode, run_commands};
-use crate::config::{Profile, ProjectorLayout, validate_size};
+use crate::config::{Profile, validate_size};
 use crate::error::{Error, Result};
 use crate::hyprland::{Hyprland, Monitor, WindowPlacement};
 use crate::projector::{self, ControlFile, Geometry};
@@ -516,15 +516,16 @@ fn update_projector(
         .ok()
         .flatten()
         .filter(|root| !root.is_empty());
-    let configured = projector::read_gui_scale(minecraft_root.as_deref().map(std::path::Path::new));
+    let configured =
+        projector::read_client_options(minecraft_root.as_deref().map(std::path::Path::new));
     let gui_scale = projector::effective_gui_scale(window.0, window.1, configured);
     let shows_game = widgets.iter().any(|widget| widget == "game");
     let layout = profile.projector_layout(mode);
-    // `standalone` ignores the game window; the `game` widget, if shown,
-    // reserves its own rect in `place`.
-    let game = if layout == ProjectorLayout::Standalone {
-        None
-    } else if virtual_mode && shows_game {
+    // The middle the widgets keep free: the band of a virtual mode that shows
+    // the game, the real window when the projector is on the game's monitor,
+    // otherwise nothing (the whole monitor is free). The `game` widget, if
+    // shown, reserves its own centred rect in `place`.
+    let game = if virtual_mode && shows_game {
         projector::game_rect(&geometry, true, false)
     } else if !virtual_mode && game_monitor == Some(monitor_name.as_str()) {
         projector::game_rect(&geometry, false, true)

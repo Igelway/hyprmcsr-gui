@@ -886,11 +886,11 @@ impl Tab {
         );
         projector_fields = projector_fields.push(
             t_muted(
-                "Where the widgets go. Auto: the largest free space around the game. \
-                 Left and right / Above and below: only beside or only above and below \
-                 the game window. Standalone: the game window is not on this monitor \
-                 (virtual output or another monitor), the whole monitor is free and the \
-                 game band is a widget like the others.",
+                "Where the widgets go. Auto: left and right when the middle is narrower than \
+                 the monitor, above and below otherwise. Left and right / Above and below: \
+                 force that side. The middle is the game window when it is on the projector \
+                 monitor, otherwise the game band (virtual output); without one the whole \
+                 monitor is free.",
             )
             .size(11),
         );

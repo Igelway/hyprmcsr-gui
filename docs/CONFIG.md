@@ -165,7 +165,7 @@ current contract.
       "onEnter": [ Command, ... ],
       "onExit":  [ Command, ... ],
       "projector": false,              // optional: false or a widget list, see "Projector"
-      "projectorLayout": "auto",       // optional: auto, leftRight, aboveBelow or standalone
+      "projectorLayout": "auto",       // optional: auto, leftRight or aboveBelow
       "virtualOutput": true            // optional, see "Virtual output"
     },
     "modes": {
@@ -373,18 +373,23 @@ A mode selects its widgets with `modeSwitch.modes.<mode>.projector`:
 | `["eCounter", "pie", "piePercent"]` | exactly these widgets, also for non-virtual modes: e.g. E counter, pie and percentages right of the tall window, as in Toolscreen |
 
 `modeSwitch.modes.<mode>.projectorLayout` sets where the widgets go relative
-to the game (GUI: Modes tab, "Projector layout"):
+to the middle (GUI: Modes tab, "Projector layout"):
 
 | Value | Result |
 |---|---|
-| `auto` (default) | all free space around the game window, largest region first |
-| `leftRight` | only left and right of the game window (tall: the window spans the height) |
-| `aboveBelow` | only above and below the game window, the full monitor width (wide/planar) |
-| `standalone` | the game window is not on the projector monitor (virtual output, or the projector on another monitor): the whole monitor is free, and the `game` band, if shown, is a widget: centred, with the others around it |
+| `auto` (default) | left and right when the middle is narrower than the monitor, above and below otherwise |
+| `leftRight` | only left and right of the middle |
+| `aboveBelow` | only above and below the middle, the full monitor width |
 
-In a virtual-output mode such as Boat Eye, `auto` and `standalone` give the same
-result: the game is not on any monitor, the band is the `game` widget in the
-middle and the other widgets go left and right of it.
+The middle is the game window when it is on the projector monitor. In a
+virtual-output mode such as Boat Eye it is the `game` band, if that widget is
+shown; without either, the whole monitor is free and the widgets are centred.
+
+`auto` compares shapes, not pixels: a 350 px tall window and a 384 px Boat Eye
+band are both narrower than a 1920 px monitor (`width/monitorWidth <
+height/monitorHeight`), so the widgets go left and right; a 1920x420 planar
+window is flatter, so they go above and below. `standalone` from earlier
+builds was the same thing and is still read as `auto`.
 
 The game window's real position counts: Hyprland centres a mode window in the
 area a bar (waybar) leaves free, so the projector reads the window position
@@ -408,8 +413,10 @@ The built-in widgets:
 
 `s` is the effective GUI scale: read `guiScale` from
 `<minecraft_root>/options.txt` (missing or `0` = auto, as large as possible)
-and lowered while `W/s < 320` or `H/s < 240` (1.16.1 clamps the F3 overlay).
-At the 384 px Boat Eye width it is always `1`. The F3 text scales with `s`:
+and lowered while `W/s < 320` or `H/s < 240` (1.16.1 clamps the F3 overlay),
+then raised to the next even value when `forceUnicodeFont:true` is set, like
+`calculateScaleFactor` in 1.16.1. At the 384 px Boat Eye width it is always
+`1` unless the Unicode font is forced. The F3 text scales with `s`:
 its lines are 9 GUI px apart from `y = 2`, so C is line 3 (`29`), E line 4
 (`38`) and XYZ line 10 (`92`; singleplayer, where line 7 is
 `ServerChunkCache`). The profiler pie and its legend are drawn in framebuffer
@@ -431,9 +438,9 @@ plus the profiler pie (Shift+F3 in 1.16.1) are on; if a rect misses, set a
 The automatic placement:
 
 1. The `game` band (or, on the game's own monitor, the game window) reserves
-   its rect; the free regions are left, right, top and bottom of it, limited
-   by `projectorLayout` (regions narrower or lower than 32 px are dropped,
-   larger regions come first).
+   its rect; `projectorLayout` turns `auto` into left/right or above/below,
+   and the free regions are the ones on that side (regions narrower or lower
+   than 32 px are dropped, larger regions come first).
 2. `eyeZoom` takes the largest region. Inside it, Toolscreen's panel formula is
    `marginX = regionW / 10`, `marginY = regionH / 8`, so the panel is the region
    minus those margins (integer divisions). On a 1920x1080 projector with Boat
