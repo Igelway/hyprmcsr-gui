@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
 use iced::widget::{
-    button, checkbox, column, container, pick_list, row, space, text, text_input, toggler,
+    button, canvas, checkbox, column, container, pick_list, row, space, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Length, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
+use crate::projector_editor::{self, ProjectorEditor, WidgetBox};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_muted, tip};
@@ -298,7 +299,6 @@ pub struct ModeDraft {
     pub dirty: bool,
 }
 
-#[derive(Default)]
 pub struct Tab {
     pub enabled: bool,
     pub monitor: String,
@@ -315,6 +315,33 @@ pub struct Tab {
     pub mode: String,
     mode_drafts: BTreeMap<String, ModeDraft>,
     pub mode_open: bool,
+    preview_selected: Option<String>,
+    preview_snap: bool,
+}
+
+impl Default for Tab {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            monitor: String::new(),
+            fps: String::new(),
+            widgets: Vec::new(),
+            custom: Vec::new(),
+            overrides: BTreeMap::new(),
+            extra: BTreeMap::new(),
+            had_block: false,
+            last_widgets: Vec::new(),
+            custom_form: CustomWidgetForm::default(),
+            override_widget: String::new(),
+            override_form: OverrideForm::default(),
+            mode: String::new(),
+            mode_drafts: BTreeMap::new(),
+            mode_open: false,
+            preview_selected: None,
+            // Snapping is on by default; the preview card can turn it off.
+            preview_snap: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -322,7 +349,10 @@ pub enum Message {
     Toggle(bool),
     Monitor(String),
     Fps(String),
-    Widget { name: String, selected: bool },
+    Widget {
+        name: String,
+        selected: bool,
+    },
     CustomNew,
     CustomEdit(String),
     CustomName(String),
@@ -343,11 +373,21 @@ pub enum Message {
     OverrideOverlayWidth(String),
     OverrideSave,
     OverrideDelete(String),
+    PreviewSelect(String),
+    PreviewDrag {
+        name: String,
+        anchor: ProjectorAnchor,
+        offset: [i32; 2],
+    },
+    PreviewSnap(bool),
     ModeSelected(String),
     ModeToggle,
     ModeDefault,
     ModeNone,
-    ModeWidget { name: String, selected: bool },
+    ModeWidget {
+        name: String,
+        selected: bool,
+    },
     ModeLayout(ProjectorLayout),
     Save,
 }
@@ -393,6 +433,7 @@ impl Tab {
             .unwrap_or_default();
         self.override_form = OverrideForm::default();
         self.load_override_form();
+        self.preview_selected = None;
 
         self.mode_drafts.clear();
         for (name, mode) in &profile.mode_switch.modes {
@@ -756,6 +797,32 @@ impl Tab {
                 }
                 Task::none()
             }
+            Message::PreviewSelect(name) => {
+                self.preview_selected = Some(name);
+                Task::none()
+            }
+            Message::PreviewDrag {
+                name,
+                anchor,
+                offset,
+            } => {
+                {
+                    // Only anchor and offset are touched; any other override
+                    // field (src, zoom, overlayWidth, cursor, unknown keys)
+                    // stays exactly as it was.
+                    let over = self.overrides.entry(name.clone()).or_default();
+                    over.anchor = Some(anchor);
+                    over.offset = Some(offset);
+                }
+                if self.override_widget == name {
+                    self.load_override_form();
+                }
+                Task::none()
+            }
+            Message::PreviewSnap(value) => {
+                self.preview_snap = value;
+                Task::none()
+            }
             Message::ModeSelected(name) => {
                 self.mode = name;
                 self.mode_open = false;
@@ -888,8 +955,8 @@ impl Tab {
 
     pub fn view(
         &self,
-        _data: &Data,
-        _shared: &Shared,
+        data: &Data,
+        shared: &Shared,
         monitors: &[MonitorInfo],
     ) -> Element<'_, Message> {
         let available = self.available_widgets();
@@ -961,8 +1028,42 @@ impl Tab {
         let override_card = self.override_card(available);
         let mode_card = self.mode_card();
 
+        let editor = self.preview_editor(data, monitors);
+        let available_width = (shared.settings_width - 96.0).max(360.0);
+        let canvas_height = editor.height_for_width(available_width);
+        let preview_monitor = self.preview_monitor(data, monitors);
+        let preview_card = card(
+            column![
+                text("Widget preview").size(17),
+                t_muted(
+                    "Drag a widget on the projector preview to pin it with an anchor and an \
+                     offset. The preview approximates the real place; the core still computes \
+                     the geometry. Per-mode overrides are a follow-up.",
+                )
+                .size(12),
+                canvas(editor)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(canvas_height)),
+                row![
+                    toggler(self.preview_snap)
+                        .label("Snap to grid and monitor edges")
+                        .on_toggle(Message::PreviewSnap),
+                    space::horizontal(),
+                    t_muted(format!(
+                        "Preview monitor: {}×{}",
+                        preview_monitor.0, preview_monitor.1
+                    ))
+                    .size(11),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10),
+        );
+
         column![
             settings_card,
+            preview_card,
             custom_card,
             override_card,
             mode_card,
@@ -996,6 +1097,120 @@ impl Tab {
             options.push(self.monitor.clone());
         }
         options
+    }
+
+    /// The projector monitor's physical pixel size, reusing the monitor data
+    /// the tab already gets from the settings. `game` resolves through the
+    /// profile's game monitor; an unknown or absent monitor falls back to the
+    /// first enabled output and then to 1080p.
+    fn preview_monitor(&self, data: &Data, monitors: &[MonitorInfo]) -> (u32, u32) {
+        let selector = self.monitor.trim();
+        let wanted = if selector.is_empty() || selector.eq_ignore_ascii_case("game") {
+            data.config
+                .as_ref()
+                .and_then(|profile| profile.monitors.as_ref())
+                .and_then(|monitors| monitors.game_monitor())
+                .map(str::to_string)
+        } else {
+            Some(selector.to_string())
+        };
+        let monitor = wanted
+            .as_deref()
+            .and_then(|name| {
+                monitors
+                    .iter()
+                    .find(|monitor| monitor.name == name && !monitor.disabled)
+            })
+            .or_else(|| {
+                monitors.iter().find(|monitor| {
+                    !monitor.disabled && monitor.width > 0.0 && monitor.height > 0.0
+                })
+            });
+        match monitor {
+            Some(monitor) => (
+                monitor.width.round().max(1.0) as u32,
+                monitor.height.round().max(1.0) as u32,
+            ),
+            None => (1920, 1080),
+        }
+    }
+
+    /// The enabled widgets plus the draft's custom widgets, without duplicate
+    /// names. Custom widgets can be positioned even before they are checked in
+    /// the enabled list.
+    fn preview_names(&self) -> Vec<String> {
+        let mut names = self.widgets.clone();
+        for custom in &self.custom {
+            let name = custom.name.trim();
+            if !name.is_empty() && !names.iter().any(|known| known == name) {
+                names.push(name.to_string());
+            }
+        }
+        names
+    }
+
+    /// Approximate target size in projector pixels. Custom widgets are exact
+    /// (source rect times zoom); built-ins use the documented 1080p
+    /// destinations because the real source rect needs the game window.
+    fn preview_widget_size(&self, name: &str) -> (f64, f64) {
+        if let Some(custom) = self.custom.iter().find(|custom| custom.name == name) {
+            let zoom = self
+                .overrides
+                .get(name)
+                .and_then(|over| over.zoom)
+                .or(custom.zoom)
+                .unwrap_or([1, 1]);
+            let width = custom.src[2].max(1) as f64 * zoom[0].max(1) as f64;
+            let height = custom.src[3].max(1) as f64 * zoom[1].max(1) as f64;
+            return (width, height);
+        }
+        approximate_builtin_size(name)
+    }
+
+    fn preview_editor(&self, data: &Data, monitors: &[MonitorInfo]) -> ProjectorEditor {
+        let monitor = self.preview_monitor(data, monitors);
+        let size = (monitor.0 as f64, monitor.1 as f64);
+        let mut boxes = Vec::new();
+        let mut cascade = 0usize;
+        for name in self.preview_names() {
+            let widget_size = self.preview_widget_size(&name);
+            let target = (widget_size.0.round() as i64, widget_size.1.round() as i64);
+            let custom = self.custom.iter().find(|custom| custom.name == name);
+            let over = self.overrides.get(&name);
+            let anchor = over
+                .and_then(|over| over.anchor)
+                .or(custom.map(|c| c.anchor));
+            let offset = over
+                .and_then(|over| over.offset)
+                .or(custom.and_then(|c| c.offset));
+            let dst = match anchor {
+                Some(anchor) => {
+                    let placed = projector_editor::anchored_dst(
+                        monitor,
+                        target,
+                        anchor,
+                        offset.unwrap_or([0, 0]),
+                    );
+                    [placed[0] as f64, placed[1] as f64]
+                }
+                None => {
+                    let placed = default_preview_dst(cascade, widget_size, size);
+                    cascade += 1;
+                    placed
+                }
+            };
+            boxes.push(WidgetBox {
+                name,
+                dst,
+                size: [widget_size.0, widget_size.1],
+            });
+        }
+        ProjectorEditor {
+            monitor: size,
+            widgets: boxes,
+            selected: self.preview_selected.clone(),
+            snap: self.preview_snap,
+        }
     }
 
     fn custom_card(&self) -> Element<'_, Message> {
@@ -1356,6 +1571,39 @@ impl Tab {
             .spacing(10),
         )
     }
+}
+
+/// Approximate on-projector size (pixels) of a built-in widget at its default
+/// zoom. These match the documented 1080p destinations in `docs/CONFIG.md`.
+/// They only shape the preview; the core still computes the real rects from the
+/// game window.
+fn approximate_builtin_size(name: &str) -> (f64, f64) {
+    match name {
+        "game" => (384.0, 1080.0),
+        "eyeZoom" => (616.0, 810.0),
+        "pie" => (319.0, 338.0),
+        "piePercent" => (88.0, 248.0),
+        "eCounter" => (184.0, 56.0),
+        "cCounter" => (376.0, 56.0),
+        "coords" => (424.0, 38.0),
+        _ => (160.0, 60.0),
+    }
+}
+
+/// A cascade around the monitor centre for widgets that have no anchor yet.
+/// They all start centred and step down-right so every box is reachable; the
+/// first drag replaces the cascade with a real anchor and offset.
+fn default_preview_dst(index: usize, size: (f64, f64), monitor: (f64, f64)) -> [f64; 2] {
+    let step = (24.0 * monitor.1 / 1080.0).max(6.0);
+    let base_x = (monitor.0 - size.0) / 2.0;
+    let base_y = (monitor.1 - size.1) / 2.0;
+    let shift = index as f64 * step;
+    let max_x = (monitor.0 - size.0).max(0.0);
+    let max_y = (monitor.1 - size.1).max(0.0);
+    [
+        (base_x + shift).clamp(0.0, max_x),
+        (base_y + shift).clamp(0.0, max_y),
+    ]
 }
 
 fn override_summary(over: &WidgetOverride) -> String {
@@ -1837,5 +2085,128 @@ mod tests {
         assert!(tab.overrides.contains_key("timer"));
         assert!(!tab.overrides.contains_key("clock"));
         assert_eq!(tab.override_widget, "timer");
+    }
+
+    #[test]
+    fn dragging_a_widget_only_changes_anchor_and_offset() {
+        let mut data = data_with(Profile {
+            projector: Some(ProjectorConfig {
+                overrides: BTreeMap::from([(
+                    "pie".to_string(),
+                    WidgetOverride {
+                        src: Some([14, 38, 23, 7]),
+                        zoom: Some([1, 2]),
+                        cursor: Some(true),
+                        overlay_width: Some(12),
+                        extra: BTreeMap::from([("note".to_string(), serde_json::json!("keep"))]),
+                        ..WidgetOverride::default()
+                    },
+                )]),
+                ..ProjectorConfig::default()
+            }),
+            ..Profile::default()
+        });
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::PreviewDrag {
+                name: "pie".into(),
+                anchor: ProjectorAnchor::BottomRight,
+                offset: [10, 20],
+            },
+            &mut data,
+            &mut shared,
+        );
+
+        let shared = save(&mut tab, &mut data);
+
+        assert!(shared.busy, "{}", shared.error_text());
+        let over = &data
+            .config
+            .as_ref()
+            .unwrap()
+            .projector
+            .as_ref()
+            .unwrap()
+            .overrides["pie"];
+        assert_eq!(over.anchor, Some(ProjectorAnchor::BottomRight));
+        assert_eq!(over.offset, Some([10, 20]));
+        assert_eq!(over.src, Some([14, 38, 23, 7]));
+        assert_eq!(over.zoom, Some([1, 2]));
+        assert_eq!(over.cursor, Some(true));
+        assert_eq!(over.overlay_width, Some(12));
+        assert_eq!(over.extra.get("note"), Some(&serde_json::json!("keep")));
+    }
+
+    #[test]
+    fn dragging_an_unpositioned_widget_creates_a_position_override() {
+        let mut data = data_with(Profile::default());
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::PreviewDrag {
+                name: "eCounter".into(),
+                anchor: ProjectorAnchor::TopRight,
+                offset: [0, 24],
+            },
+            &mut data,
+            &mut shared,
+        );
+
+        let shared = save(&mut tab, &mut data);
+
+        assert!(shared.busy, "{}", shared.error_text());
+        let over = &data
+            .config
+            .as_ref()
+            .unwrap()
+            .projector
+            .as_ref()
+            .unwrap()
+            .overrides["eCounter"];
+        assert_eq!(over.anchor, Some(ProjectorAnchor::TopRight));
+        assert_eq!(over.offset, Some([0, 24]));
+        assert_eq!(over.src, None);
+        assert_eq!(over.zoom, None);
+    }
+
+    #[test]
+    fn the_preview_monitor_uses_the_selected_output_resolution() {
+        let monitors = vec![MonitorInfo {
+            name: "DP-2".into(),
+            width: 2560.0,
+            height: 1440.0,
+            ..MonitorInfo::default()
+        }];
+        let data = data_with(Profile::default());
+        let tab = Tab {
+            monitor: "DP-2".into(),
+            ..Tab::default()
+        };
+
+        assert_eq!(tab.preview_monitor(&data, &monitors), (2560, 1440));
+    }
+
+    #[test]
+    fn a_custom_widget_is_previewed_at_its_own_source_size() {
+        let data = data_with(Profile {
+            projector: Some(ProjectorConfig {
+                custom: vec![CustomWidget {
+                    zoom: Some([2, 3]),
+                    ..custom_widget("clock")
+                }],
+                ..ProjectorConfig::default()
+            }),
+            ..Profile::default()
+        });
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+
+        // custom_widget("clock") uses src [0, 0, 50, 20].
+        assert_eq!(tab.preview_widget_size("clock"), (100.0, 60.0));
     }
 }

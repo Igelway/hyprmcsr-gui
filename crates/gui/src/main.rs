@@ -4,6 +4,7 @@ mod data;
 mod main_screen;
 mod monitor_editor;
 mod notice;
+mod projector_editor;
 mod settings;
 mod style;
 mod ui;
