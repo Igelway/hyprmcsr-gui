@@ -193,7 +193,7 @@ fn switch_impl(
     let monitor = hypr
         .monitor_by_id_or_name(monitor_id)?
         .ok_or_else(|| Error::Mode(format!("monitor {monitor_id:?} not found")))?;
-    let mut placement = WindowPlacement::Centered;
+    let placement;
     let (width, height) = if size == "fullscreen" {
         let (w, h) = monitor.logical_size();
         // Anchor fullscreen at the monitor's top-left corner: the window
@@ -217,7 +217,17 @@ fn switch_impl(
         (w, h)
     } else {
         let (w, h) = parse_dimensions(size)?;
-        scaled_logical_size(size, w, h, &monitor.name, monitor.scale)?
+        let (logical_w, logical_h) = scaled_logical_size(size, w, h, &monitor.name, monitor.scale)?;
+        // Centre on the whole monitor, not in the area a bar leaves free: the
+        // projector draws on the monitor's geometry, and a bar must not shift
+        // the window away from the centre. `centerwindow` would do exactly
+        // that, so the corner is computed here.
+        let (monitor_w, monitor_h) = monitor.logical_size();
+        placement = WindowPlacement::Corner {
+            x: (monitor.x + (monitor_w - logical_w as f64) / 2.0).round() as i32,
+            y: (monitor.y + (monitor_h - logical_h as f64) / 2.0).round() as i32,
+        };
+        (logical_w, logical_h)
     };
 
     let sensitivity = target
@@ -450,7 +460,16 @@ fn update_projector(
     window_at: Option<(f64, f64)>,
 ) {
     let settings = profile.projector_settings();
-    let widgets = profile.projector_widgets(mode);
+    let mut widgets = profile.projector_widgets(mode);
+    // The `game` widget only makes sense when the game is not on any monitor:
+    // otherwise it is a copy of what the projector monitor already shows.
+    if !virtual_mode && widgets.iter().any(|widget| widget == "game") {
+        warn!(
+            mode,
+            "the game widget is only shown on a virtual output; leaving it out"
+        );
+        widgets.retain(|widget| widget != "game");
+    }
     if widgets.is_empty() {
         if let Err(err) = projector_process::write_control(store, &ControlFile::hidden()) {
             warn!(%err, "could not hide the projector");

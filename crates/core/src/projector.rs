@@ -269,9 +269,13 @@ pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
         // the "C: "/"E: " prefix.
         e_counter: Rect::new(14 * s, 38 * s, 23 * s, 7 * s),
         c_counter: Rect::new(14 * s, 29 * s, 47 * s, 7 * s),
-        // XYZ and Block lines. 210 px keeps clear of the right F3 column
-        // ("Targeted Block", same line) in the 384 px Boat Eye window.
-        coords: Rect::new(2 * s, 92 * s, 210 * s, 16 * s),
+        // XYZ and Block lines, one pixel of padding on every side: the F3
+        // lines are 9 px apart and a glyph is 8 px high, so a tight rect cuts
+        // the top or bottom row, which shows at 2x. The padding is background
+        // and disappears on the black projector. 210 px keeps clear of the
+        // right F3 column ("Targeted Block", same line) in the 384 px Boat Eye
+        // window.
+        coords: Rect::new(s, 90 * s, 212 * s, 19 * s),
     }
 }
 
@@ -608,7 +612,12 @@ fn row_size(widgets: &[WidgetSpec], row: &[usize], gap: i64, k: u32) -> (i64, i6
 /// The largest shared factor `k >= 1` at which the stacked widgets fit into
 /// 80 % of the region's width and height, with the stack size at that `k`.
 /// Widgets with an explicit zoom keep it; if all of them have one, only
-/// `k = 1` is tried.
+/// `k = 1` is tried. `k` is capped at 2: `k = 1` already draws the F3 text 8x,
+/// so 16x (112 px high at 1080p) is plenty; without the cap a lone counter
+/// grows until it fills the strip and becomes unreadable as text.
+/// The largest shared zoom factor of a stack, see [`stack_layout`].
+const MAX_STACK_K: u32 = 2;
+
 fn stack_layout(
     widgets: &[WidgetSpec],
     stack: &[usize],
@@ -634,7 +643,7 @@ fn stack_layout(
         |(width, height): (i64, i64)| width * 5 <= region.w * 4 && height * 5 <= region.h * 4;
     let grows = stack.iter().any(|index| widgets[*index].zoom.is_none());
     let mut best = None;
-    for k in 1..=64 {
+    for k in 1..=MAX_STACK_K {
         let candidate = size(k);
         if !fits(candidate) {
             break;
@@ -645,6 +654,146 @@ fn stack_layout(
         }
     }
     best
+}
+
+/// The pie and, if shown, its legend in `region`: the pie at the fractional
+/// size that fills 80 % of the region (at most 2x, so a chart never gets
+/// absurd), the legend at the largest integer zoom that fits. `None` when not
+/// even a small pie fits, so the caller can keep the usual drop warning.
+fn place_pie_group(
+    widgets: &[WidgetSpec],
+    pie: usize,
+    percent: Option<usize>,
+    region: Rect,
+    gap: i64,
+) -> Option<Vec<(usize, PlacedPane)>> {
+    let spec = &widgets[pie];
+    let (source_w, source_h) = (spec.src.w.max(1) as f64, (spec.src.h * 2).max(1) as f64);
+    let factor = (region.w as f64 * 0.8 / source_w)
+        .min(region.h as f64 * 0.8 / source_h)
+        .min(2.0);
+    // Below half size the chart is unreadable; the caller drops it with a
+    // warning instead.
+    if factor < 0.5 {
+        return None;
+    }
+    let size = [
+        (source_w * factor).round().max(1.0) as i64,
+        (source_h * factor).round().max(1.0) as i64,
+    ];
+    let legend = percent.and_then(|index| {
+        stack_layout(widgets, &[index], region, gap)
+            .map(|(k, (w, h))| (index, stack_zoom(&widgets[index], k), w, h))
+    });
+    let width = size[0] + legend.map_or(0, |(_, _, w, _)| gap + w);
+    let height = size[1].max(legend.map_or(0, |(_, _, _, h)| h));
+    let left = region.x + (region.w - width) / 2;
+    let top = region.y + (region.h - height) / 2;
+    let mut panes = vec![(
+        pie,
+        PlacedPane {
+            name: spec.name.clone(),
+            src: spec.src,
+            dst: [left, top + (height - size[1]) / 2],
+            scale: None,
+            size: Some(size),
+            cursor: spec.cursor,
+            overlay: spec.overlay.clone(),
+            overlay_width: spec.overlay_width,
+            overlay_box_height: None,
+        },
+    )];
+    if let Some((index, zoom, _w, h)) = legend {
+        panes.push((
+            index,
+            stacked_pane(
+                &widgets[index],
+                [left + size[0] + gap, top + (height - h) / 2],
+                zoom,
+            ),
+        ));
+    }
+    Some(panes)
+}
+
+/// Places the text widgets across a wide, flat region (above or below the
+/// game): coordinates at the left edge, the E counter in the middle, the C
+/// counter at the right edge, all on the edge that faces the game. The E
+/// counter gets the largest zoom that still fits between the others. `None`
+/// when the region is not flat, a widget is not one of the three, or nothing
+/// fits, so the caller falls back to the usual stack.
+fn place_spread(
+    widgets: &[WidgetSpec],
+    stack: &[usize],
+    region: Rect,
+    game: Option<Rect>,
+    gap: i64,
+) -> Option<Vec<(usize, PlacedPane)>> {
+    if stack.is_empty() || region.w < region.h * 3 {
+        return None;
+    }
+    if stack.iter().any(|index| {
+        !matches!(
+            widgets[*index].builtin,
+            Some(Builtin::Coords | Builtin::ECounter | Builtin::CCounter)
+        )
+    }) {
+        return None;
+    }
+    let find = |builtin: Builtin| {
+        stack
+            .iter()
+            .copied()
+            .find(|index| widgets[*index].builtin == Some(builtin))
+    };
+    // The edge of the region that touches the game.
+    let above = game.is_some_and(|game| region.bottom() <= game.y);
+    let below = game.is_some_and(|game| region.y >= game.bottom());
+    // Keep a gap to the window: the text should sit near it, not touch it.
+    let margin = gap;
+    let top = |h: i64| {
+        if above {
+            region.bottom() - h - margin
+        } else if below {
+            region.y + margin
+        } else {
+            region.y + (region.h - h) / 2
+        }
+    };
+    let size = |index: usize, k: u32| {
+        let spec = &widgets[index];
+        let zoom = stack_zoom(spec, k);
+        (spec.target(zoom), zoom)
+    };
+
+    // The coordinates get 3x here, one step above their 2x stack zoom: a flat
+    // strip has the room beside the E counter, the 768 px Boat Eye panel strip
+    // does not.
+    let left = find(Builtin::Coords).map(|index| {
+        let spec = &widgets[index];
+        let zoom = spec.zoom.unwrap_or([3, 3]);
+        let (w, h) = spec.target(zoom);
+        (index, [region.x + gap, top(h)], w, zoom)
+    });
+    let right = find(Builtin::CCounter).map(|index| {
+        let ((w, h), zoom) = size(index, 1);
+        (index, [region.right() - gap - w, top(h)], w, zoom)
+    });
+    let left_edge = left.map_or(i64::MIN, |(_, [x, _], w, _)| x + w + gap);
+    let right_edge = right.map_or(i64::MAX, |(_, [x, _], _, _)| x - gap);
+    let middle = find(Builtin::ECounter).and_then(|index| {
+        [2, 1].into_iter().find_map(|k| {
+            let ((w, h), zoom) = size(index, k);
+            let x = region.x + (region.w - w) / 2;
+            (x >= left_edge && x + w <= right_edge).then(|| (index, [x, top(h)], w, zoom))
+        })
+    });
+
+    let mut panes = Vec::new();
+    for (index, dst, _w, zoom) in left.into_iter().chain(right).chain(middle) {
+        panes.push((index, stacked_pane(&widgets[index], dst, zoom)));
+    }
+    Some(panes)
 }
 
 fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane {
@@ -814,22 +963,63 @@ pub fn place(
         }
     }
 
+    let gap = ((24.0 * monitor.1 as f64 / 1080.0).round() as i64).max(0);
+    let eye_region = eye_index.and_then(|_| (!regions.is_empty()).then_some(0));
     // The stack (E and C counter, pie with percentages) takes the next region,
     // or without EyeZoom the largest one; on a tie right before left (Toolscreen
     // keeps these right of the game) and top before bottom.
+    let stack_index = if eye_index.is_some() {
+        (!regions.is_empty()).then(|| 1.min(regions.len() - 1))
+    } else {
+        let largest = regions
+            .iter()
+            .map(|region| region.area())
+            .max()
+            .unwrap_or(0);
+        regions
+            .iter()
+            .enumerate()
+            .filter(|(_, region)| region.area() == largest)
+            .min_by_key(|(_, region)| (std::cmp::Reverse(region.x), region.y))
+            .map(|(index, _)| index)
+    };
+
+    // The pie is drawn 2x its source height (338 px at 1080p) and does not fit
+    // a flat strip next to the counter rows. If it does not fit as part of the
+    // stack, it moves to another free region and is drawn at a fractional
+    // size: a chart does not need square pixels, unlike the F3 text.
+    if let Some(pie) = auto(Builtin::Pie) {
+        if let Some(index) = stack_index {
+            if stack_layout(widgets, &stack, regions[index], gap).is_none() {
+                let free = (0..regions.len()).find(|candidate| {
+                    Some(*candidate) != stack_index && Some(*candidate) != eye_region
+                });
+                let percent = auto(Builtin::PiePercent);
+                if let Some(panes) =
+                    free.and_then(|free| place_pie_group(widgets, pie, percent, regions[free], gap))
+                {
+                    for (index, pane) in panes {
+                        placed[index] = Some(pane);
+                    }
+                    stack.retain(|index| *index != pie && Some(*index) != percent);
+                }
+            }
+        }
+    }
+
+    // A wide, flat region has room beside the text: coordinates left, the E
+    // counter in the middle, the C counter right, all on the game's edge.
+    if let Some(region) = stack_index.map(|index| regions[index]) {
+        if let Some(panes) = place_spread(widgets, &stack, region, reserved, gap) {
+            for (index, pane) in panes {
+                placed[index] = Some(pane);
+            }
+            stack.clear();
+        }
+    }
+
     if !stack.is_empty() {
-        let region = if eye_index.is_some() {
-            regions.get(1).or(regions.first()).copied()
-        } else {
-            let largest = regions.first().map(Rect::area).unwrap_or(0);
-            regions
-                .iter()
-                .filter(|region| region.area() == largest)
-                .min_by_key(|region| (std::cmp::Reverse(region.x), region.y))
-                .copied()
-        };
-        let gap = ((24.0 * monitor.1 as f64 / 1080.0).round() as i64).max(0);
-        let Some(region) = region else {
+        let Some(region) = stack_index.map(|index| regions[index]) else {
             for index in stack {
                 warnings.push(format!(
                     "{} does not fit in mode {mode}",
@@ -1093,7 +1283,7 @@ mod tests {
         assert_eq!(full.e_counter, Rect::new(28, 76, 46, 14));
         assert_eq!(full.pie, Rect::new(1590, 680, 319, 169));
         assert_eq!(full.c_counter, Rect::new(28, 58, 94, 14));
-        assert_eq!(full.coords, Rect::new(4, 184, 420, 32));
+        assert_eq!(full.coords, Rect::new(2, 180, 424, 38));
         assert_eq!(full.pie_percent, Rect::new(1828, 860, 11, 31));
         let wide = sources(1920, 420, scale(1920, 420, 3));
         assert_eq!(wide.pie, Rect::new(1590, 20, 319, 169));
@@ -1230,9 +1420,9 @@ mod tests {
 
         // The strip under the 616x810 panel is (0, 945, 768, 135).
         let coords = by_name(&panes, "coords");
-        assert_eq!(coords.src, Rect::new(2, 92, 210, 16));
+        assert_eq!(coords.src, Rect::new(1, 90, 212, 19));
         assert_eq!(coords.scale, Some([2, 2]));
-        assert_eq!(coords.rect(), Rect::new(174, 996, 420, 32));
+        assert_eq!(coords.rect(), Rect::new(172, 993, 424, 38));
 
         // Rows E, C, pie + percentages: 498 px high, 431 px wide.
         assert_eq!(
@@ -1346,7 +1536,8 @@ mod tests {
             Rect::new(1312, 331, 184, 56)
         );
 
-        // Above and below: only 180 and 150 px high strips, the pie does not fit.
+        // Above and below: only 180 and 150 px high strips; the pie would be
+        // smaller than half its size there, so it is dropped.
         let (panes, warnings) = place(
             "tall",
             (1920, 1080),
@@ -1423,11 +1614,13 @@ mod tests {
             ProjectorLayout::AboveBelow,
         );
         assert_eq!(auto, above_below);
-        assert!(auto.iter().all(|pane| pane.name != "pie"));
+        // The pie no longer fits beside the counter and gets the other strip
+        // at a fractional size instead of being dropped.
+        assert!(by_name(&auto, "pie").size.is_some());
     }
 
     #[test]
-    fn a_wide_window_does_not_fit_the_pie_but_keeps_the_counter() {
+    fn a_wide_window_puts_the_pie_below_and_the_counter_on_the_game_edge() {
         let settings = ProjectorConfig::default();
         let geometry = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
         let game = game_rect(&geometry, false, true);
@@ -1438,11 +1631,46 @@ mod tests {
             &build_specs(&settings, &["pie", "eCounter"], &geometry, 1),
             ProjectorLayout::Auto,
         );
-        assert_eq!(warnings, vec!["pie does not fit in mode wide".to_string()]);
-        assert_eq!(panes.len(), 1);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(panes.len(), 2);
+        // The counter sits on the window's edge, centred, at 2x.
         let e = by_name(&panes, "eCounter");
-        // Without the pie the largest integer zoom is 4x.
-        assert_eq!(e.rect(), Rect::new(592, 53, 736, 224));
+        assert_eq!(e.rect(), Rect::new(776, 194, 368, 112));
+        // The pie is 338 px high at 1:1 and does not fit the 330 px strip with
+        // the counters, so it moves to the other one at a fractional size.
+        let pie = by_name(&panes, "pie");
+        assert_eq!(pie.size, Some([249, 264]));
+        assert_eq!(pie.rect(), Rect::new(835, 783, 249, 264));
+    }
+
+    #[test]
+    fn a_wide_window_spreads_the_text_on_the_game_edge() {
+        let settings = ProjectorConfig::default();
+        let geometry = geometry((1920, 420), (1920, 1080), (0, 330), (1920, 1080));
+        let game = game_rect(&geometry, false, true);
+        let specs = build_specs(&settings, &["eCounter", "cCounter", "coords"], &geometry, 1);
+        let (panes, warnings) = place(
+            "wide",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // Above the window: coordinates left, E in the middle (2x), C right,
+        // all a gap above the window's top edge.
+        assert_eq!(
+            by_name(&panes, "coords").rect(),
+            Rect::new(24, 249, 636, 57)
+        );
+        assert_eq!(
+            by_name(&panes, "eCounter").rect(),
+            Rect::new(776, 194, 368, 112)
+        );
+        assert_eq!(
+            by_name(&panes, "cCounter").rect(),
+            Rect::new(1520, 250, 376, 56)
+        );
     }
 
     #[test]

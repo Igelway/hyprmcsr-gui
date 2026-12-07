@@ -403,7 +403,7 @@ The built-in widgets:
 
 | Widget | Source in game-window pixels | Placement |
 |---|---|---|
-| `game` | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector |
+| `game` | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector; only on a virtual output, where the game is not on any monitor |
 | `eyeZoom` | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the largest free region, with the generated ruler |
 | `eCounter` | `(14s, 38s, 23s, 7s)`: the number after "E: " | top of the stack, `[8k, 8k]` |
 | `cCounter` | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
@@ -454,10 +454,22 @@ The automatic placement:
    rows in that order, like Toolscreen, with a `round(24 * H / 1080)` gap; the
    rows are left-aligned and the stack is centred in the region. The largest
    integer `k` at which the whole stack (zooms in the widget table) fits 80 %
-   of the region is used. If even `k = 1` does not fit, widgets that do not fit on their own
-   are dropped, then the largest ones until the rest fits; each drop logs a
+   of the region is used, capped at `k = 2`: `k = 1` already draws the F3 text
+   8x, and without the cap a lone counter grows until it fills the strip.
+5. In a wide, flat region (three times wider than high, i.e. above or below the
+   game in planar/wide modes) the text widgets are not stacked: `coords` sits
+   at the left edge, `eCounter` in the middle and `cCounter` at the right edge,
+   all on the edge that faces the game. The E counter takes the largest zoom
+   (up to 2) that still fits between the other two.
+6. The pie is 2x its source height (338 px at 1080p) and does not fit a flat
+   strip next to the counter rows. If it does not fit as part of the stack, it
+   moves to another free region there and is drawn at a fractional size that
+   fills 80 % of it (at most 2x): a chart does not need square pixels. Below
+   half its size it is dropped like before.
+7. If even `k = 1` does not fit, widgets that do not fit on their own are
+   dropped, then the largest ones until the rest fits; each drop logs a
    warning such as `pie does not fit in mode wide`.
-5. Custom widgets and widgets with an `anchor` override are placed exactly as
+8. Custom widgets and widgets with an `anchor` override are placed exactly as
    configured and may overlap the automatic panes.
 
 On a 1920x1080 projector the default Boat Eye result is the game band at
