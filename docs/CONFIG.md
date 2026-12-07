@@ -55,7 +55,9 @@ The file is managed by hyprmcsr: it starts with the marker comment
 existing file without that marker, so a user-owned config is never replaced.
 Export writes a copy to a path you choose and refuses to overwrite an existing
 file. A previous managed config is copied to `hyprmcsr.kbd.bak` before it is
-replaced.
+replaced. Reading the setup — opening the Input tab, switching profiles, or
+seeding the starter list into the editor — never writes; only an explicit
+**Apply** replaces the file.
 
 A small GUI-only metadata file stores the global **Use Kanata** state and the
 optional custom executable path:
