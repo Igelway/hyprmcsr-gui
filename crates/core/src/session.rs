@@ -668,16 +668,23 @@ pub fn stop_session(
     engine: &mut Engine,
     installed_binds: &mut Vec<String>,
 ) -> Result<DestroyReport> {
-    engine.reload_profile()?;
+    // Stopping must always work: a profile that no longer parses is reported as
+    // a warning and the last valid configuration is used for the cleanup.
+    let profile_warning = engine.reload_profile_lenient();
     let profile = engine.profile().clone();
     engine.set_observing(false);
-    let report = destroy(
+    let mut report = destroy(
         &engine.paths,
         &profile,
         &engine.hypr,
         &engine.store,
         Some(std::process::id()),
     )?;
+    if let Some(error) = profile_warning {
+        report.warnings.push(format!(
+            "the profile is invalid ({error}); stopped with the last valid configuration"
+        ));
+    }
     installed_binds.clear();
     Ok(report)
 }
@@ -953,6 +960,35 @@ mod tests {
             .find(|warning| warning.contains("automatic world cleanup failed"))
             .unwrap_or_else(|| panic!("no cleanup warning in {:?}", report.warnings));
         assert!(warning.contains("minecraft_root"), "{warning}");
+    }
+
+    #[test]
+    fn stop_session_uses_the_cached_profile_when_the_file_is_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, _store, hypr) = destroy_fixture(dir.path());
+        std::fs::write(&paths.profile_file, "{ this is not a profile").unwrap();
+        let mut engine = Engine::new(paths.clone(), Profile::template(), hypr);
+        engine.store.set_binds_enabled(true).unwrap();
+        engine.store.write(state::PROFILE, &paths.profile).unwrap();
+        let mut installed = vec![",B".to_string()];
+
+        let report = stop_session(&mut engine, &mut installed)
+            .expect("a stop must not depend on a valid profile file");
+
+        assert!(installed.is_empty(), "planned binds are forgotten");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("profile is invalid")),
+            "missing warning in {:?}",
+            report.warnings
+        );
+        assert!(
+            engine.store.read(state::PROFILE).unwrap().is_none(),
+            "the session marker is cleared by the stop"
+        );
+        assert!(!engine.store.binds_enabled().unwrap());
     }
 
     #[test]

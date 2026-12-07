@@ -1211,6 +1211,9 @@ fn cmd_session(cmd: SessionCmd) -> std::result::Result<i32, Box<dyn std::error::
             if json {
                 print_json(&serde_json::to_value(&result)?);
             } else {
+                for warning in result.warnings {
+                    eprintln!("warning: {warning}");
+                }
                 println!("Session stopped.");
             }
             Ok(0)
