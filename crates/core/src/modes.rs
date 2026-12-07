@@ -269,8 +269,8 @@ fn switch_impl(
         }
     }
 
-    // The projector window was mapped once at preload and is never touched
-    // here: entering a mode only rewrites its control file.
+    // The projector window was mapped once at session start and is never
+    // touched here: entering a mode only rewrites its control file.
     {
         let game_monitor = if target_virtual {
             virtual_output::last_monitor_name(hypr, store)
@@ -427,8 +427,8 @@ pub fn hooks(profile: &Profile, mode: &str, entering: bool) -> Vec<crate::config
 
 /// Writes the projector's control file for the mode just entered: the layout's
 /// panes with the capture geometry of this mode, or black when the mode has no
-/// layout. Never starts or re-maps the projector (decision: only the preload
-/// does that), so a crashed projector stays absent for the rest of the session.
+/// layout. Never starts or re-maps the projector (only session start does
+/// that), so a crashed projector stays absent for the rest of the session.
 #[allow(clippy::too_many_arguments)]
 fn update_projector(
     profile: &Profile,

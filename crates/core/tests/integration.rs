@@ -738,8 +738,8 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
     let store = StateStore::from_paths(&fixture.paths);
     store.set_window_address("0x1").unwrap();
     store.set_current_mode("normal").unwrap();
-    // A projector that was started at preload: the mode switch must neither
-    // stop nor restart it, so its pid file stays untouched.
+    // A projector that was started at session start: the mode switch must
+    // neither stop nor restart it, so its pid file stays untouched.
     store.write("projector.pid", "999999").unwrap();
     store
         .write("projector.json", r#"{"visible": false, "panes": []}"#)

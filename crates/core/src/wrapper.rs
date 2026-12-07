@@ -16,7 +16,6 @@ use crate::mcsrlauncher;
 use crate::observer::Engine;
 use crate::paths::Paths;
 use crate::prism::PrismContext;
-use crate::projector_process;
 use crate::protocol::WrapperReport;
 use crate::session;
 use crate::state::StateStore;
@@ -172,37 +171,6 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
         // The reference still performs audio routing and minecraft.onStart when
         // window detection fails (e.g. xwayland titles that never match).
         warn!("Minecraft window not found within 20s");
-    }
-
-    // The projector is started once, when the game window appears, and never
-    // re-mapped afterwards: a mode switch only rewrites its control file.
-    if let Some(window) = found.as_ref().filter(|_| profile.wants_projector()) {
-        let physical = hypr
-            .monitor_for_window(&window.address)
-            .ok()
-            .flatten()
-            .map(|monitor| monitor.name);
-        let monitor = projector_process::resolve_projector_monitor(
-            &profile.projector_settings(),
-            profile,
-            hypr,
-            physical.as_deref(),
-        );
-        match monitor {
-            Some(monitor) => {
-                if let Ok(snapshot) = store.snapshot() {
-                    let env_base = ChildEnv::from_state(paths, &snapshot);
-                    projector_process::preload_projector(
-                        profile,
-                        &monitor,
-                        &window.address,
-                        &store,
-                        &env_base,
-                    );
-                }
-            }
-            None => warn!("no monitor to show the projector on"),
-        }
     }
 
     if audio::config_path(&paths.env)?.is_file() {

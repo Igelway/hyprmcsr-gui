@@ -25,8 +25,8 @@ pub struct ControlFile {
 }
 
 impl ControlFile {
-    /// Black: no capture, no panes. The initial file at preload and every mode
-    /// that shows no widgets.
+    /// Black: no capture, no panes. The initial file at session start and every
+    /// mode that shows no widgets.
     pub fn hidden() -> Self {
         Self {
             visible: false,
