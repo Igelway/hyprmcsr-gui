@@ -170,6 +170,26 @@ pub fn game_rect(
     }
 }
 
+/// The rect the `game` widget reserves on the projector, i.e. the middle the
+/// automatic placement keeps free. This is the single source of the policy:
+/// in a virtual mode it reserves the band only when the `game` widget is shown
+/// (the game is on no monitor there); when the projector is on the game's own
+/// monitor it reserves the window rect; otherwise the whole monitor is free.
+pub fn reserved_game_rect(
+    geometry: &Geometry,
+    virtual_mode: bool,
+    shows_game: bool,
+    projector_on_game_monitor: bool,
+) -> Option<Rect> {
+    if virtual_mode && shows_game {
+        game_rect(geometry, true, false)
+    } else if !virtual_mode && projector_on_game_monitor {
+        game_rect(geometry, false, true)
+    } else {
+        None
+    }
+}
+
 /// Toolscreen's EyeZoom panel inside a free region: `w/10` in from the sides
 /// and `h/8` from top and bottom.
 fn eyezoom_panel(region: Rect) -> Rect {
@@ -682,7 +702,9 @@ impl PlacedPane {
     }
 }
 
-fn scaled_offset(monitor_h: u32, offset: [i64; 2]) -> [i64; 2] {
+/// Scales a 1080p-pixel offset by `monitorH / 1080` and rounds it. Shared with
+/// the GUI editor so the saved values and the preview agree.
+pub fn scaled_offset(monitor_h: u32, offset: [i64; 2]) -> [i64; 2] {
     let factor = monitor_h as f64 / 1080.0;
     [
         (offset[0] as f64 * factor).round() as i64,
@@ -690,7 +712,10 @@ fn scaled_offset(monitor_h: u32, offset: [i64; 2]) -> [i64; 2] {
     ]
 }
 
-fn anchored_dst(
+/// The top-left corner of a widget pinned to `anchor` with an offset in 1080p
+/// pixels. Shared with the GUI editor so the saved values and the preview
+/// agree.
+pub fn anchored_dst(
     monitor: (u32, u32),
     target: (i64, i64),
     anchor: ProjectorAnchor,
@@ -1719,6 +1744,36 @@ mod tests {
             ),
             pie
         );
+    }
+
+    #[test]
+    fn reserved_game_rect_is_the_single_reserve_policy() {
+        // Virtual mode with the game widget: the band, centred on the projector.
+        let boat_eye = boat_eye_geometry((1920, 1080));
+        assert_eq!(
+            reserved_game_rect(&boat_eye, true, true, false),
+            Some(Rect::new(768, 0, 384, 1080))
+        );
+        // A virtual mode reserves nothing without the game widget, even when
+        // the projector is reported on the game monitor.
+        assert_eq!(reserved_game_rect(&boat_eye, true, false, false), None);
+        assert_eq!(reserved_game_rect(&boat_eye, true, false, true), None);
+
+        // Projector on the game's monitor: the real window rect.
+        let tall = geometry((350, 750), (1920, 1080), (785, 165), (1920, 1080));
+        assert_eq!(
+            reserved_game_rect(&tall, false, true, true),
+            Some(Rect::new(785, 165, 350, 750))
+        );
+        // The game widget does not matter there; the window always reserves.
+        assert_eq!(
+            reserved_game_rect(&tall, false, false, true),
+            Some(Rect::new(785, 165, 350, 750))
+        );
+
+        // Free: neither virtual nor on the game monitor, the whole monitor is free.
+        assert_eq!(reserved_game_rect(&tall, false, true, false), None);
+        assert_eq!(reserved_game_rect(&tall, false, false, false), None);
     }
 
     #[test]

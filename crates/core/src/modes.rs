@@ -549,13 +549,12 @@ fn update_projector(
     // the game, the real window when the projector is on the game's monitor,
     // otherwise nothing (the whole monitor is free). The `game` widget, if
     // shown, reserves its own centred rect in `place`.
-    let game = if virtual_mode && shows_game {
-        projector::game_rect(&geometry, true, false)
-    } else if !virtual_mode && game_monitor == Some(monitor_name.as_str()) {
-        projector::game_rect(&geometry, false, true)
-    } else {
-        None
-    };
+    let game = projector::reserved_game_rect(
+        &geometry,
+        virtual_mode,
+        shows_game,
+        game_monitor == Some(monitor_name.as_str()),
+    );
     let specs = projector::widget_specs(&setup, &geometry, gui_scale);
     let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs, layout);
     for warning in warnings {

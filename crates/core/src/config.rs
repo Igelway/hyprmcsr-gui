@@ -67,6 +67,13 @@ pub struct Profile {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// The `virtualOutput` inheritance rule: a mode's own value wins, otherwise the
+/// profile default, otherwise off. Shared by the runtime, validation and the
+/// GUI preview so the rule lives in one place.
+pub fn effective_virtual_output(mode: Option<bool>, default: Option<bool>) -> bool {
+    mode.or(default).unwrap_or(false)
+}
+
 impl Profile {
     pub fn auto_destroy_on_exit(&self) -> bool {
         self.auto_destroy_on_exit.unwrap_or(true)
@@ -173,12 +180,12 @@ impl Profile {
     /// Whether a mode moves the game to the headless output, with or without a
     /// viewer window.
     pub fn virtual_output(&self, mode: &str) -> bool {
-        self.mode_switch
+        let mode_value = self
+            .mode_switch
             .modes
             .get(mode)
-            .and_then(|config| config.virtual_output)
-            .or(self.mode_switch.default.virtual_output)
-            .unwrap_or(false)
+            .and_then(|config| config.virtual_output);
+        effective_virtual_output(mode_value, self.mode_switch.default.virtual_output)
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -1341,12 +1348,13 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
 /// cannot see what OBS records; it only warns (Rules v8 §A.2 needs the run
 /// itself).
 fn virtual_output_warning(profile: &Profile) -> Option<String> {
-    let virtual_output = profile.mode_switch.default.virtual_output == Some(true)
+    let default = profile.mode_switch.default.virtual_output;
+    let virtual_output = effective_virtual_output(default, default)
         || profile
             .mode_switch
             .modes
             .values()
-            .any(|config| config.virtual_output == Some(true));
+            .any(|config| effective_virtual_output(config.virtual_output, default));
     if !virtual_output {
         return None;
     }
@@ -2656,6 +2664,19 @@ mod tests {
         });
         let err = validate_profile(&profile).unwrap_err().to_string();
         assert!(err.contains("twice"), "{err}");
+    }
+
+    #[test]
+    fn the_virtual_output_inheritance_rule_covers_every_combination() {
+        assert!(!effective_virtual_output(None, None));
+        assert!(!effective_virtual_output(None, Some(false)));
+        assert!(effective_virtual_output(None, Some(true)));
+        assert!(!effective_virtual_output(Some(false), None));
+        assert!(!effective_virtual_output(Some(false), Some(false)));
+        assert!(!effective_virtual_output(Some(false), Some(true)));
+        assert!(effective_virtual_output(Some(true), None));
+        assert!(effective_virtual_output(Some(true), Some(false)));
+        assert!(effective_virtual_output(Some(true), Some(true)));
     }
 
     #[test]

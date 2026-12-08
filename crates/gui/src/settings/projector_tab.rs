@@ -18,7 +18,7 @@ use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     CustomWidget, ModeConfig, ModeProjector, Monitors, Profile, ProjectorAnchor, ProjectorConfig,
-    ProjectorLayout, ProjectorWidget,
+    ProjectorLayout, ProjectorWidget, effective_virtual_output,
 };
 use hyprmcsr_core::projector::{self, ClientOptions, Geometry, SourceAnchor};
 use hyprmcsr_core::protocol::MonitorInfo;
@@ -1046,7 +1046,7 @@ impl Tab {
     }
 
     fn effective_virtual(&self, draft: &ModeDraft) -> bool {
-        draft.virtual_output.unwrap_or(self.default_virtual_output)
+        effective_virtual_output(draft.virtual_output, Some(self.default_virtual_output))
     }
 
     /// Read `guiScale`/`forceUnicodeFont` from the profile's Minecraft root so
@@ -3521,13 +3521,12 @@ impl Tab {
         let setup = setup_selection(draft);
         let virtual_mode = self.effective_virtual(draft);
         let shows_game = names.iter().any(|name| name == "game");
-        let game = if virtual_mode && shows_game {
-            projector::game_rect(&geometry, true, false)
-        } else if !virtual_mode && self.projector_on_game_monitor(data, virtual_mode) {
-            projector::game_rect(&geometry, false, true)
-        } else {
-            None
-        };
+        let game = projector::reserved_game_rect(
+            &geometry,
+            virtual_mode,
+            shows_game,
+            self.projector_on_game_monitor(data, virtual_mode),
+        );
 
         let specs = projector::widget_specs(&setup, &geometry, gui_scale);
         let mut source_sizes: BTreeMap<String, [i64; 2]> = BTreeMap::new();
@@ -3572,11 +3571,12 @@ impl Tab {
                     let target = (widget_size.0.round() as i64, widget_size.1.round() as i64);
                     let dst = match anchor {
                         Some(anchor) => {
-                            let placed = projector_editor::anchored_dst(
+                            let offset = offset.unwrap_or([0, 0]);
+                            let placed = projector::anchored_dst(
                                 monitor,
                                 target,
                                 anchor,
-                                offset.unwrap_or([0, 0]),
+                                [offset[0] as i64, offset[1] as i64],
                             );
                             [placed[0] as f64, placed[1] as f64]
                         }
