@@ -2,10 +2,9 @@
 //!
 //! The preview is an approximation: it draws one box per active widget on a
 //! scaled picture of the projector monitor and turns a drag into that mode's
-//! `projector.widgets[].{anchor, offset}`. The real geometry still lives in
-//! `crates/core/src/projector.rs`; this module only mirrors the
-//! `anchored_dst`/`scaled_offset` formula so the preview and the saved values
-//! agree.
+//! `projector.widgets[].{anchor, offset}`. The real geometry lives in
+//! `crates/core/src/projector.rs`; this module calls its `anchored_dst`/
+//! `scaled_offset` so the preview and the saved values agree.
 
 use iced::alignment;
 use iced::mouse;
@@ -531,42 +530,6 @@ pub fn resize_target(
     ]
 }
 
-/// `offset * monitorH / 1080`, rounded, exactly like the core's
-/// `scaled_offset`.
-pub fn scaled_offset(monitor_h: u32, offset: [i32; 2]) -> [i64; 2] {
-    let factor = monitor_h as f64 / 1080.0;
-    [
-        (offset[0] as f64 * factor).round() as i64,
-        (offset[1] as f64 * factor).round() as i64,
-    ]
-}
-
-/// The top-left corner of a widget pinned to `anchor` with an offset in 1080p
-/// pixels. Mirrors the core's `anchored_dst` so the preview matches the real
-/// placement.
-pub fn anchored_dst(
-    monitor: (u32, u32),
-    target: (i64, i64),
-    anchor: ProjectorAnchor,
-    offset: [i32; 2],
-) -> [i64; 2] {
-    let (screen_w, screen_h) = (monitor.0 as i64, monitor.1 as i64);
-    let offset = scaled_offset(monitor.1, offset);
-    match anchor {
-        ProjectorAnchor::Center => [
-            (screen_w - target.0) / 2 + offset[0],
-            (screen_h - target.1) / 2 + offset[1],
-        ],
-        ProjectorAnchor::TopLeft => [offset[0], offset[1]],
-        ProjectorAnchor::TopRight => [screen_w - target.0 - offset[0], offset[1]],
-        ProjectorAnchor::BottomLeft => [offset[0], screen_h - target.1 - offset[1]],
-        ProjectorAnchor::BottomRight => [
-            screen_w - target.0 - offset[0],
-            screen_h - target.1 - offset[1],
-        ],
-    }
-}
-
 /// The offset in monitor pixels that puts `target` at `dst` for `anchor`.
 pub fn offset_for_anchor(
     monitor: (u32, u32),
@@ -590,7 +553,7 @@ pub fn offset_for_anchor(
 }
 
 /// Converts an offset in monitor pixels back to the stored 1080p pixels,
-/// rounding like [`scaled_offset`].
+/// rounding like the core's `scaled_offset`.
 pub fn to_1080p(monitor_h: u32, offset: [i64; 2]) -> [i32; 2] {
     let factor = monitor_h as f64 / 1080.0;
     [
@@ -694,16 +657,17 @@ pub fn drag_to_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hyprmcsr_core::projector;
 
     fn monitor() -> (u32, u32) {
         (1920, 1080)
     }
 
     #[test]
-    fn the_scaled_offset_matches_the_core_formula() {
-        assert_eq!(scaled_offset(1080, [100, -50]), [100, -50]);
-        assert_eq!(scaled_offset(2160, [100, -50]), [200, -100]);
-        assert_eq!(scaled_offset(1440, [100, -50]), [133, -67]);
+    fn the_scaled_offset_scales_by_the_monitor_height() {
+        assert_eq!(projector::scaled_offset(1080, [100, -50]), [100, -50]);
+        assert_eq!(projector::scaled_offset(2160, [100, -50]), [200, -100]);
+        assert_eq!(projector::scaled_offset(1440, [100, -50]), [133, -67]);
     }
 
     #[test]
@@ -711,16 +675,16 @@ mod tests {
         // CONFIG.md: pie, anchor center, offset [360, 0], target 319x338 on a
         // 1920x1080 projector.
         assert_eq!(
-            anchored_dst(monitor(), (319, 338), ProjectorAnchor::Center, [360, 0]),
+            projector::anchored_dst(monitor(), (319, 338), ProjectorAnchor::Center, [360, 0]),
             [1160, 371]
         );
         // The four corners pin flush with the offset as the gap.
         assert_eq!(
-            anchored_dst(monitor(), (184, 56), ProjectorAnchor::TopRight, [10, 20]),
+            projector::anchored_dst(monitor(), (184, 56), ProjectorAnchor::TopRight, [10, 20]),
             [1920 - 184 - 10, 20]
         );
         assert_eq!(
-            anchored_dst(monitor(), (184, 56), ProjectorAnchor::BottomRight, [10, 20]),
+            projector::anchored_dst(monitor(), (184, 56), ProjectorAnchor::BottomRight, [10, 20]),
             [1920 - 184 - 10, 1080 - 56 - 20]
         );
     }
@@ -735,10 +699,36 @@ mod tests {
             ProjectorAnchor::BottomLeft,
             ProjectorAnchor::BottomRight,
         ] {
-            let original = [37, -19];
-            let dst = anchored_dst(monitor(), target, anchor, original);
+            let original = [37_i32, -19];
+            let dst = projector::anchored_dst(
+                monitor(),
+                target,
+                anchor,
+                [original[0] as i64, original[1] as i64],
+            );
             let offset = offset_for_anchor(monitor(), target, anchor, dst);
             assert_eq!(to_1080p(1080, offset), original);
+        }
+    }
+
+    #[test]
+    fn offset_for_anchor_then_anchored_dst_returns_the_same_dst() {
+        let target = (184, 56);
+        for anchor in [
+            ProjectorAnchor::Center,
+            ProjectorAnchor::TopLeft,
+            ProjectorAnchor::TopRight,
+            ProjectorAnchor::BottomLeft,
+            ProjectorAnchor::BottomRight,
+        ] {
+            for dst in [[0, 0], [1320, 331], [1736, 1024], [960, 512]] {
+                let offset = offset_for_anchor(monitor(), target, anchor, dst);
+                assert_eq!(
+                    projector::anchored_dst(monitor(), target, anchor, offset),
+                    dst,
+                    "anchor {anchor:?}, dst {dst:?}"
+                );
+            }
         }
     }
 
@@ -749,7 +739,12 @@ mod tests {
         assert_eq!(anchor, ProjectorAnchor::Center);
         assert_eq!(offset, [452, -181]);
         assert_eq!(
-            anchored_dst(monitor(), (184, 56), anchor, offset),
+            projector::anchored_dst(
+                monitor(),
+                (184, 56),
+                anchor,
+                [offset[0] as i64, offset[1] as i64]
+            ),
             [1320, 331]
         );
     }
@@ -761,7 +756,12 @@ mod tests {
         assert_eq!(anchor, ProjectorAnchor::Center);
         assert_eq!(offset, [86, -26]);
         assert_eq!(
-            anchored_dst((3840, 2160), (184, 56), anchor, offset),
+            projector::anchored_dst(
+                (3840, 2160),
+                (184, 56),
+                anchor,
+                [offset[0] as i64, offset[1] as i64]
+            ),
             [2000, 1000]
         );
     }

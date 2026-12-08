@@ -2381,11 +2381,12 @@ impl Tab {
                     let target = (widget_size.0.round() as i64, widget_size.1.round() as i64);
                     let dst = match anchor {
                         Some(anchor) => {
-                            let placed = projector_editor::anchored_dst(
+                            let offset = offset.unwrap_or([0, 0]);
+                            let placed = projector::anchored_dst(
                                 monitor,
                                 target,
                                 anchor,
-                                offset.unwrap_or([0, 0]),
+                                [offset[0] as i64, offset[1] as i64],
                             );
                             [placed[0] as f64, placed[1] as f64]
                         }

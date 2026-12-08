@@ -539,7 +539,9 @@ impl PlacedPane {
     }
 }
 
-fn scaled_offset(monitor_h: u32, offset: [i64; 2]) -> [i64; 2] {
+/// Scales a 1080p-pixel offset by `monitorH / 1080` and rounds it. Shared with
+/// the GUI editor so the saved values and the preview agree.
+pub fn scaled_offset(monitor_h: u32, offset: [i64; 2]) -> [i64; 2] {
     let factor = monitor_h as f64 / 1080.0;
     [
         (offset[0] as f64 * factor).round() as i64,
@@ -547,7 +549,10 @@ fn scaled_offset(monitor_h: u32, offset: [i64; 2]) -> [i64; 2] {
     ]
 }
 
-fn anchored_dst(
+/// The top-left corner of a widget pinned to `anchor` with an offset in 1080p
+/// pixels. Shared with the GUI editor so the saved values and the preview
+/// agree.
+pub fn anchored_dst(
     monitor: (u32, u32),
     target: (i64, i64),
     anchor: ProjectorAnchor,
