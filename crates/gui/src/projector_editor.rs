@@ -38,14 +38,10 @@ pub struct WidgetBox {
     /// target size back to an integer `zoom` through this, never through the
     /// source rect itself.
     pub source_size: [f64; 2],
-    /// The widget's effective integer zoom, when its target is exactly
-    /// `source * zoom`. `None` means it keeps a computed fractional size (for
-    /// example EyeZoom's compressed panel) and cannot be resized here.
-    pub zoom: Option<[u32; 2]>,
     /// The widget's configured anchor, when it already has one.
     pub anchor: Option<ProjectorAnchor>,
-    /// `game` is centred automatically and cannot be moved or resized; a
-    /// widget without an integer zoom (EyeZoom) is fixed in the same way.
+    /// `game` is centred automatically and cannot be moved or resized; the
+    /// computed EyeZoom panel is fixed in the same way.
     pub movable: bool,
     pub resizable: bool,
 }
@@ -87,9 +83,6 @@ struct DragState {
     orig_dst: [f64; 2],
     size: [f64; 2],
     source_size: [f64; 2],
-    /// The current integer zoom; a resize scales it uniformly so the widget
-    /// keeps its width:height ratio.
-    zoom: Option<[u32; 2]>,
     anchor: Option<ProjectorAnchor>,
     mapping: Mapping,
 }
@@ -233,7 +226,6 @@ impl canvas::Program<Message> for ProjectorEditor {
                         orig_dst: widget.dst,
                         size: widget.size,
                         source_size: widget.source_size,
-                        zoom: widget.zoom,
                         anchor: widget.anchor,
                         mapping,
                     });
@@ -249,7 +241,6 @@ impl canvas::Program<Message> for ProjectorEditor {
                         orig_dst: hit.dst,
                         size: hit.size,
                         source_size: hit.source_size,
-                        zoom: None,
                         anchor: hit.anchor,
                         mapping,
                     });
@@ -296,18 +287,14 @@ impl canvas::Program<Message> for ProjectorEditor {
                             drag.size,
                             [world_x, world_y],
                         );
-                        // One uniform factor on both axes: the widget keeps its
-                        // current width:height ratio. EyeZoom keeps a computed
-                        // fractional size instead, so it has no integer zoom
-                        // and is not resizable.
-                        let Some(current) = drag.zoom else {
-                            return Some(Action::capture());
-                        };
-                        let zoom = scale_zoom(current, resize_scale(drag.size, target));
+                        // One uniform factor on both axes keeps the current
+                        // width:height ratio. The target is stored as pixel
+                        // dimensions, so the size can be changed in 1-px steps.
+                        let size = scale_size(drag.size, resize_scale(drag.size, target));
                         Some(
                             Action::publish(Message::PreviewResize {
                                 name: drag.name.clone(),
-                                zoom,
+                                size,
                             })
                             .and_capture(),
                         )
@@ -483,28 +470,12 @@ pub fn resize_scale(current: [f64; 2], raw: [f64; 2]) -> f64 {
     }
 }
 
-/// Scales an integer zoom by `scale` while keeping the current width:height
-/// ratio exact. The pair is reduced to its smallest integers and multiplied by
-/// the nearest whole factor, so `[8, 8]` stays square and the pie's `[1, 2]`
-/// stays 1:2.
-pub fn scale_zoom(current: [u32; 2], scale: f64) -> [u32; 2] {
-    let current = [current[0].max(1), current[1].max(1)];
-    let divisor = gcd(current[0], current[1]);
-    let ratio = [current[0] / divisor, current[1] / divisor];
-    let factor = (scale.max(0.0) * divisor as f64).round().clamp(1.0, 4096.0) as u32;
-    [
-        ratio[0].saturating_mul(factor).min(4096),
-        ratio[1].saturating_mul(factor).min(4096),
-    ]
-}
-
-fn gcd(mut a: u32, mut b: u32) -> u32 {
-    while b != 0 {
-        let remainder = a % b;
-        a = b;
-        b = remainder;
-    }
-    a.max(1)
+/// Scales the current pixel size by one factor and rounds to whole pixels.
+/// Both axes use the same factor, so the widget keeps its width:height ratio
+/// (within one pixel) while the size can be adjusted in fine steps.
+pub fn scale_size(current: [f64; 2], scale: f64) -> [u32; 2] {
+    let axis = |value: f64| (value.max(1.0) * scale.max(0.0)).round().clamp(1.0, 4096.0) as u32;
+    [axis(current[0]), axis(current[1])]
 }
 
 /// Rounds a dragged target size to an integer zoom. `zoom` is the only size
@@ -833,19 +804,19 @@ mod tests {
     }
 
     #[test]
-    fn scale_zoom_keeps_the_current_widget_aspect() {
-        // Square widgets stay square at every factor.
+    fn scale_size_keeps_the_current_widget_aspect_in_fine_steps() {
+        // Square widgets stay square.
         for factor in [0.5_f64, 1.0, 1.25, 2.0, 3.5] {
-            let zoom = scale_zoom([8, 8], factor);
-            assert_eq!(zoom[0], zoom[1], "square zoom became {zoom:?}");
+            let size = scale_size([800.0, 800.0], factor);
+            assert_eq!(size[0], size[1], "square size became {size:?}");
         }
-        // The pie's 1:2 ratio is preserved (2x -> 4x, 3x -> 6x).
-        assert_eq!(scale_zoom([1, 2], 2.0), [2, 4]);
-        assert_eq!(scale_zoom([1, 2], 3.0), [3, 6]);
-        // A reduced non-square ratio scales as a whole.
-        assert_eq!(scale_zoom([8, 16], 1.25), [10, 20]);
-        // Shrinking never goes below the smallest representable ratio.
-        assert_eq!(scale_zoom([4, 4], 0.25), [1, 1]);
+        // The pie's current 319x338 box scales proportionally in 1-px steps.
+        assert_eq!(scale_size([319.0, 338.0], 1.25), [399, 423]);
+        assert_eq!(scale_size([319.0, 338.0], 2.0), [638, 676]);
+        // A 1:2 box stays 1:2.
+        assert_eq!(scale_size([800.0, 1600.0], 1.25), [1000, 2000]);
+        // Shrinking never goes below one pixel.
+        assert_eq!(scale_size([400.0, 400.0], 0.0), [1, 1]);
     }
 
     #[test]

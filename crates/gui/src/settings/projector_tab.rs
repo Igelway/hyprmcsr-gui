@@ -9,7 +9,7 @@ use iced::{Alignment, Element, Length, Size, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
-use crate::projector_editor::{self, ProjectorEditor, WidgetBox, resize_scale, scale_zoom};
+use crate::projector_editor::{self, ProjectorEditor, WidgetBox, resize_scale, scale_size};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
@@ -360,20 +360,6 @@ fn session_layout_size(monitors: &Monitors, output: &str) -> Option<(u32, u32)> 
         .as_deref()?;
     let size = mode.split('@').next()?.trim();
     hyprmcsr_core::modes::parse_dimensions(size).ok()
-}
-
-/// The widget's effective integer zoom when its target is exactly
-/// `source * zoom`. `None` for a computed fractional size such as EyeZoom's
-/// compressed panel, which therefore cannot be resized by the editor.
-fn placed_zoom(target: [i64; 2], source: [f64; 2]) -> Option<[u32; 2]> {
-    let axis = |target: i64, source: f64| -> Option<u32> {
-        if target <= 0 || source <= 0.0 {
-            return None;
-        }
-        let zoom = (target as f64 / source).round();
-        (zoom >= 1.0 && (zoom * source - target as f64).abs() <= 1.0).then_some(zoom as u32)
-    };
-    Some([axis(target[0], source[0])?, axis(target[1], source[1])?])
 }
 
 fn sort_widgets(order: &[String], names: &mut [ProjectorWidget]) {
@@ -803,7 +789,9 @@ pub enum Message {
     },
     PreviewResize {
         name: String,
-        zoom: [u32; 2],
+        /// Exact output size in projector pixels. It replaces `zoom`, so the
+        /// size can be adjusted in fine steps while keeping the aspect ratio.
+        size: [u32; 2],
     },
     PreviewSnap(bool),
     PreviewZoom(f32),
@@ -1201,6 +1189,7 @@ impl Tab {
                 for known in &mut draft.widgets {
                     if &known.name == original {
                         known.name = widget.name.clone();
+                        known.size = None;
                     }
                 }
             }
@@ -1217,6 +1206,7 @@ impl Tab {
                     anchor: Some(widget.anchor),
                     offset: widget.offset,
                     zoom: widget.zoom,
+                    size: None,
                     overlay_width: widget.overlay_width,
                     cursor: widget.cursor,
                     extra: widget.extra.clone(),
@@ -1272,6 +1262,11 @@ impl Tab {
                 widget.anchor = anchor;
                 widget.offset = offset;
                 widget.zoom = zoom;
+                // A newly typed Advanced zoom replaces a fine size override;
+                // an empty zoom keeps the size.
+                if zoom.is_some() {
+                    widget.size = None;
+                }
                 widget.overlay_width = overlay_width;
                 widget.cursor = cursor;
             }
@@ -1619,7 +1614,7 @@ impl Tab {
                 self.refresh_editor_size_fields(data, monitors);
                 Task::none()
             }
-            Message::PreviewResize { name, zoom } => {
+            Message::PreviewResize { name, size } => {
                 if name == "game" {
                     return Task::none();
                 }
@@ -1627,7 +1622,9 @@ impl Tab {
                     if let Some(widget) =
                         draft.widgets.iter_mut().find(|widget| widget.name == name)
                     {
-                        widget.zoom = Some(zoom);
+                        widget.size = Some(size);
+                        // An explicit size replaces the integer zoom.
+                        widget.zoom = None;
                     }
                 });
                 if self.detail_widget == name {
@@ -2037,7 +2034,7 @@ impl Tab {
             .widgets
             .iter()
             .find(|widget| widget.name == name)
-            .map(|widget| (widget.size, widget.source_size, widget.zoom.is_some()))
+            .map(|widget| (widget.size, widget.source_size, widget.resizable))
         else {
             return t_muted("That widget is not visible in the preview.").into();
         };
@@ -2102,8 +2099,7 @@ impl Tab {
         content = content.push(
             t_muted(
                 "The widget keeps its current width:height ratio: one axis drives the other. The \
-                 result snaps to whole integer zoom steps. Drag a corner handle for the same \
-                 effect.",
+                 size is adjusted in 1-pixel steps. Drag a corner handle for the same effect.",
             )
             .size(10),
         );
@@ -2406,20 +2402,22 @@ impl Tab {
                     (dst, [widget_size.0, widget_size.1], source)
                 }
             };
+            // `game` is centred from the mode geometry, and EyeZoom keeps its
+            // computed compressed panel unless it has an explicit size/zoom
+            // override. Everything else can be resized in fine pixel steps.
             let is_game = name == "game";
-            let zoom = placed_zoom(
-                [target_size[0].round() as i64, target_size[1].round() as i64],
-                source_size,
-            );
+            let eye_zoom_fixed = name == "eyeZoom"
+                && entry.and_then(|entry| entry.size).is_none()
+                && entry.and_then(|entry| entry.zoom).is_none();
+            let fixed = is_game || eye_zoom_fixed;
             boxes.push(WidgetBox {
                 name,
                 dst,
                 size: target_size,
                 source_size,
-                zoom,
                 anchor,
-                movable: !is_game && zoom.is_some(),
-                resizable: !is_game && zoom.is_some(),
+                movable: !fixed,
+                resizable: !fixed,
             });
         }
         ProjectorEditor {
@@ -2478,12 +2476,12 @@ impl Tab {
                 "game is centred automatically; edit the mode size on the Modes tab.",
             );
         }
-        let Some((current_size, current_zoom)) = self
+        let Some((current_size, resizable)) = self
             .preview_editor(data, monitors)
             .widgets
             .iter()
             .find(|widget| widget.name == name)
-            .map(|widget| (widget.size, widget.zoom))
+            .map(|widget| (widget.size, widget.resizable))
         else {
             return shared.fail_settings(
                 SettingsTab::Projector,
@@ -2491,13 +2489,13 @@ impl Tab {
                 "That widget is not part of the selected mode.",
             );
         };
-        let Some(current_zoom) = current_zoom else {
+        if !resizable {
             return shared.fail_settings(
                 SettingsTab::Projector,
                 "projector.editor",
-                "This widget keeps its computed fractional size and cannot be resized here.",
+                "This widget keeps its computed size and cannot be resized here.",
             );
-        };
+        }
         let width = self.editor_width.trim().parse::<f64>();
         let height = self.editor_height.trim().parse::<f64>();
         let (Ok(width), Ok(height)) = (width, height) else {
@@ -2515,11 +2513,12 @@ impl Tab {
             );
         }
         // One axis drives both: the typed size is scaled back to the widget's
-        // current width:height ratio, then applied as an integer zoom.
-        let zoom = scale_zoom(current_zoom, resize_scale(current_size, [width, height]));
+        // current width:height ratio and stored as exact output pixels.
+        let size = scale_size(current_size, resize_scale(current_size, [width, height]));
         self.edit_draft(|draft| {
             if let Some(widget) = draft.widgets.iter_mut().find(|widget| widget.name == name) {
-                widget.zoom = Some(zoom);
+                widget.size = Some(size);
+                widget.zoom = None;
             }
         });
         self.refresh_editor_size_fields(data, monitors);
@@ -2565,6 +2564,7 @@ impl Tab {
                     anchor: Some(copy.anchor),
                     offset: copy.offset,
                     zoom: copy.zoom,
+                    size: None,
                     overlay_width: copy.overlay_width,
                     cursor: copy.cursor,
                     extra: copy.extra.clone(),
@@ -3713,15 +3713,20 @@ mod tests {
             &mut tab,
             Message::PreviewResize {
                 name: "pie".into(),
-                zoom: [3, 4],
+                size: [638, 676],
             },
             &mut data,
             &mut shared,
         );
-        assert_eq!(widget(&tab.mode_drafts["boat"], "pie").zoom, Some([3, 4]));
+        assert_eq!(
+            widget(&tab.mode_drafts["boat"], "pie").size,
+            Some([638, 676])
+        );
+        assert_eq!(widget(&tab.mode_drafts["boat"], "pie").zoom, None);
 
         let _ = update(&mut tab, Message::EditorCancel, &mut data, &mut shared);
         assert!(!tab.editor_open);
+        assert_eq!(widget(&tab.mode_drafts["boat"], "pie").size, None);
         assert_eq!(widget(&tab.mode_drafts["boat"], "pie").zoom, Some([1, 2]));
 
         let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
@@ -3729,14 +3734,17 @@ mod tests {
             &mut tab,
             Message::PreviewResize {
                 name: "pie".into(),
-                zoom: [3, 4],
+                size: [638, 676],
             },
             &mut data,
             &mut shared,
         );
         let _ = update(&mut tab, Message::EditorClose, &mut data, &mut shared);
         assert!(!tab.editor_open);
-        assert_eq!(widget(&tab.mode_drafts["boat"], "pie").zoom, Some([3, 4]));
+        assert_eq!(
+            widget(&tab.mode_drafts["boat"], "pie").size,
+            Some([638, 676])
+        );
 
         let saved = save(&mut tab, &mut data);
         assert!(saved.busy, "{}", saved.error_text());
@@ -3751,7 +3759,8 @@ mod tests {
             .iter()
             .find(|widget| widget.name == "pie")
             .unwrap();
-        assert_eq!(pie.zoom, Some([3, 4]));
+        assert_eq!(pie.size, Some([638, 676]));
+        assert_eq!(pie.zoom, None);
     }
 
     #[test]
@@ -3783,21 +3792,30 @@ mod tests {
             &mut tab,
             Message::PreviewResize {
                 name: "pie".into(),
-                zoom: [2, 3],
+                size: [400, 400],
             },
             &mut data,
             &mut shared,
         );
 
-        assert_eq!(widget(&tab.mode_drafts["boat"], "pie").zoom, Some([2, 3]));
+        assert_eq!(
+            widget(&tab.mode_drafts["boat"], "pie").size,
+            Some([400, 400])
+        );
+        assert_eq!(widget(&tab.mode_drafts["boat"], "pie").zoom, None);
+        assert_eq!(widget(&tab.mode_drafts["tall"], "pie").size, None);
         assert_eq!(widget(&tab.mode_drafts["tall"], "pie").zoom, Some([1, 1]));
 
         let saved = save(&mut tab, &mut data);
         assert!(saved.busy, "{}", saved.error_text());
         let modes = &data.config.as_ref().unwrap().mode_switch.modes;
         assert_eq!(
+            modes["boat"].projector.as_ref().unwrap().widgets[1].size,
+            Some([400, 400])
+        );
+        assert_eq!(
             modes["boat"].projector.as_ref().unwrap().widgets[1].zoom,
-            Some([2, 3])
+            None
         );
         assert_eq!(
             modes["tall"].projector.as_ref().unwrap().widgets[0].zoom,
@@ -3816,7 +3834,7 @@ mod tests {
             &mut tab,
             Message::PreviewResize {
                 name: "game".into(),
-                zoom: [4, 4],
+                size: [4, 4],
             },
             &mut data,
             &mut shared,
@@ -3836,6 +3854,7 @@ mod tests {
         assert_eq!(game.anchor, Some(ProjectorAnchor::Center));
         assert_eq!(game.offset, Some([10, 20]));
         assert_eq!(game.zoom, None);
+        assert_eq!(game.size, None);
 
         let _ = update(
             &mut tab,
@@ -4035,14 +4054,14 @@ mod tests {
             .unwrap();
         assert_eq!(eye.source_size, [30.0, 1300.0]);
         assert_eq!(eye.size, [616.0, 810.0]);
-        // It has no exact integer zoom, so it is fixed in the preview.
-        assert_eq!(eye.zoom, None);
+        // The computed panel has no explicit size/zoom override, so it is
+        // fixed in the preview.
         assert!(!eye.movable);
         assert!(!eye.resizable);
     }
 
     #[test]
-    fn numeric_size_edits_zoom_and_keeps_the_widget_aspect() {
+    fn numeric_size_edits_size_and_keeps_the_widget_aspect() {
         let mut data = data_with(profile_with_modes(&[("boat", setup_mode())]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
@@ -4069,8 +4088,10 @@ mod tests {
         let _ = update(&mut tab, Message::EditorApplySize, &mut data, &mut shared);
 
         let pie = widget(&tab.mode_drafts["boat"], "pie");
-        // The pie's current 1:2 zoom is preserved; the width doubles both axes.
-        assert_eq!(pie.zoom, Some([2, 4]));
+        // The pie's current 1:2 shape is preserved; the width doubles both
+        // axes and the result is stored as exact output pixels.
+        assert_eq!(pie.size, Some([638, 676]));
+        assert_eq!(pie.zoom, None);
         assert_eq!(pie.src, None);
     }
 
