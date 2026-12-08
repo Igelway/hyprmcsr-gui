@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use iced::keyboard;
 use iced::widget::{
     Stack, button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, space,
     text, text_input, toggler,
@@ -10,6 +11,7 @@ use serde_json::Value;
 
 use crate::app::{self, Shared};
 use crate::projector_editor::{self, ProjectorEditor, WidgetBox, resize_scale, scale_size};
+use crate::region_picker::{RegionEditor, RegionPreview};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
@@ -601,6 +603,34 @@ pub struct WidgetDetailForm {
     pub overlay_width: String,
 }
 
+/// The region picker's form. It edits a widget's source crop (`src`) and its
+/// placement (`anchor`, `offset`, `zoom`/`size`) and, for a new widget, its
+/// name. Edits only reach the mode draft on Apply.
+#[derive(Debug, Clone)]
+pub struct RegionForm {
+    pub new: bool,
+    pub name: String,
+    pub src: String,
+    pub anchor: AnchorChoice,
+    pub offset: String,
+    pub zoom: String,
+    pub size: String,
+}
+
+impl Default for RegionForm {
+    fn default() -> Self {
+        Self {
+            new: false,
+            name: String::new(),
+            src: String::new(),
+            anchor: AnchorChoice::Center,
+            offset: String::new(),
+            zoom: String::new(),
+            size: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ModeDraft {
     pub widgets: Vec<ProjectorWidget>,
@@ -688,6 +718,14 @@ pub struct Tab {
     preview_zoom: f32,
     editor_open: bool,
     editor_snapshot: Option<(String, ModeDraft)>,
+    /// The region picker is its own top-level window. It edits one widget's
+    /// source crop and placement and commits to the mode draft on Apply.
+    region_open: bool,
+    region_snapshot: Option<(String, ModeDraft)>,
+    region_widget: String,
+    region_form: RegionForm,
+    /// Validation error shown inline in the region picker window.
+    region_error: Option<String>,
     client_options: ClientOptions,
     /// Size of the real game window, read once when the editor opens. It is
     /// the second session-resolution source after an explicit pixel mode size.
@@ -724,6 +762,11 @@ impl Default for Tab {
             preview_zoom: 1.0,
             editor_open: false,
             editor_snapshot: None,
+            region_open: false,
+            region_snapshot: None,
+            region_widget: String::new(),
+            region_form: RegionForm::default(),
+            region_error: None,
             client_options: ClientOptions::default(),
             game_window_size: None,
             session_override: None,
@@ -805,6 +848,23 @@ pub enum Message {
     EditorWidth(String),
     EditorHeight(String),
     EditorApplySize,
+    RegionOpen,
+    RegionCancel,
+    RegionApply,
+    RegionWidgetSelected(String),
+    RegionNew,
+    RegionDelete(String),
+    RegionDuplicate(String),
+    RegionName(String),
+    RegionSrc(String),
+    RegionAnchor(AnchorChoice),
+    RegionOffset(String),
+    RegionZoom(String),
+    RegionSize(String),
+    RegionDrag {
+        src: [i32; 4],
+    },
+    RegionKey(iced::keyboard::Event),
     CustomDuplicate(String),
     AdvancedToggle,
     Save,
@@ -826,11 +886,30 @@ impl Tab {
         self.editor_open = false;
         self.editor_snapshot = None;
         self.picker = None;
+        self.close_region_picker_here();
+    }
+
+    /// Done/close semantics for the region picker: keep the committed draft
+    /// edits and drop the snapshot. `RegionCancel` restores instead.
+    pub fn close_region_picker(&mut self) {
+        self.close_region_picker_here();
+    }
+
+    fn close_region_picker_here(&mut self) {
+        self.region_open = false;
+        self.region_snapshot = None;
+        self.region_form = RegionForm::default();
+        self.region_widget.clear();
+        self.region_error = None;
     }
 
     #[cfg(test)]
     pub(crate) fn is_editor_open(&self) -> bool {
         self.editor_open
+    }
+
+    pub(crate) fn is_region_picker_open(&self) -> bool {
+        self.region_open
     }
 
     pub fn sync(&mut self, config: &Option<Profile>) {
@@ -854,6 +933,11 @@ impl Tab {
         self.advanced_open = false;
         self.editor_open = false;
         self.editor_snapshot = None;
+        self.region_open = false;
+        self.region_snapshot = None;
+        self.region_widget.clear();
+        self.region_form = RegionForm::default();
+        self.region_error = None;
         self.preview_zoom = 1.0;
         self.client_options = ClientOptions::default();
         self.game_window_size = None;
@@ -1272,6 +1356,294 @@ impl Tab {
             }
         });
         Ok(())
+    }
+
+    /// The `[x, y, w, h]` source rect the core would use for `name`, seeded
+    /// from `widget_specs` so a built-in without an explicit `src` shows its
+    /// real computed crop instead of an empty field.
+    fn region_source_rect(
+        &self,
+        data: &Data,
+        monitors: &[MonitorInfo],
+        name: &str,
+    ) -> Option<[i32; 4]> {
+        let draft = self.active_draft()?;
+        if let Some(src) = draft
+            .widgets
+            .iter()
+            .find(|widget| widget.name == name)
+            .and_then(|widget| widget.src)
+        {
+            return Some(src);
+        }
+        let (geometry, gui_scale) = self.preview_geometry(data, monitors);
+        let specs = projector::widget_specs(&setup_selection(draft), &geometry, gui_scale);
+        specs.iter().find(|spec| spec.name() == name).map(|spec| {
+            let [x, y, w, h] = spec.source_rect();
+            [x as i32, y as i32, w.max(1) as i32, h.max(1) as i32]
+        })
+    }
+
+    fn load_region_form(&mut self, data: &Data, monitors: &[MonitorInfo], name: &str) {
+        let Some(draft) = self.active_draft() else {
+            self.region_form = RegionForm::default();
+            return;
+        };
+        let Some(widget) = draft.widgets.iter().find(|widget| widget.name == name) else {
+            self.region_form = RegionForm::default();
+            return;
+        };
+        let src = self
+            .region_source_rect(data, monitors, name)
+            .unwrap_or([0, 0, 100, 100]);
+        self.region_form = RegionForm {
+            new: false,
+            name: name.to_string(),
+            src: rect_text(Some(src)),
+            anchor: AnchorChoice::from_anchor(widget.anchor),
+            offset: pair_text(widget.offset),
+            zoom: zoom_text(widget.zoom),
+            size: zoom_text(widget.size),
+        };
+        self.region_widget = name.to_string();
+    }
+
+    /// A fresh custom widget: a central quarter of the session, anchor centre.
+    fn load_new_region(&mut self, data: &Data, monitors: &[MonitorInfo]) {
+        let (w, h) = self.preview_window(data, monitors);
+        let src = [
+            (w as i32) / 4,
+            (h as i32) / 4,
+            (w as i32 / 2).max(1),
+            (h as i32 / 2).max(1),
+        ];
+        self.region_form = RegionForm {
+            new: true,
+            name: String::new(),
+            src: rect_text(Some(src)),
+            anchor: AnchorChoice::Center,
+            offset: String::new(),
+            zoom: String::new(),
+            size: String::new(),
+        };
+        self.region_widget.clear();
+    }
+
+    fn open_region_picker(&mut self, data: &Data, monitors: &[MonitorInfo], shared: &mut Shared) {
+        if self.active_draft().is_none() {
+            return;
+        }
+        self.load_client_options(&shared.profile);
+        self.game_window_size = running_game_window_size(shared);
+        let selected = if !self.region_widget.is_empty()
+            && self
+                .active_draft()
+                .is_some_and(|draft| draft.widgets.iter().any(|w| w.name == self.region_widget))
+        {
+            self.region_widget.clone()
+        } else {
+            self.preview_selected
+                .clone()
+                .filter(|name| {
+                    self.active_draft()
+                        .is_some_and(|draft| draft.widgets.iter().any(|w| &w.name == name))
+                })
+                .or_else(|| {
+                    self.active_draft()
+                        .and_then(|draft| draft.widgets.first())
+                        .map(|widget| widget.name.clone())
+                })
+                .unwrap_or_default()
+        };
+        if selected.is_empty() {
+            return;
+        }
+        self.load_region_form(data, monitors, &selected);
+        self.region_open = true;
+        self.region_error = None;
+        let mode = self.mode.clone();
+        self.region_snapshot = self.active_draft().cloned().map(|draft| (mode, draft));
+    }
+
+    fn cancel_region_picker(&mut self) {
+        if let Some((mode, draft)) = self.region_snapshot.take() {
+            self.mode_drafts.insert(mode, draft);
+        }
+        self.region_open = false;
+        self.region_form = RegionForm::default();
+        self.region_error = None;
+    }
+
+    fn region_src_value(&self) -> Result<[i32; 4], &'static str> {
+        let src = parse_i32_list::<4>(&self.region_form.src, "Use x,y,w,h (four whole numbers).")?
+            .ok_or("The source region needs x,y,w,h.")?;
+        if src[2] <= 0 || src[3] <= 0 {
+            return Err("The source region needs a positive width and height.");
+        }
+        Ok(src)
+    }
+
+    /// Applies the region form to the active mode draft. A new custom widget is
+    /// created when `region_form.new` is set. On success the picker closes with
+    /// Done semantics; the profile itself is still written by Save.
+    fn apply_region_picker(
+        &mut self,
+        data: &mut Data,
+        monitors: &[MonitorInfo],
+    ) -> Result<(), &'static str> {
+        let src = self.region_src_value()?;
+        let anchor = self.region_form.anchor.anchor();
+        let offset = parse_i32_list::<2>(&self.region_form.offset, "Use x,y (two whole numbers).")?;
+        let zoom = parse_u32_pair(&self.region_form.zoom)?;
+        if let Some([x, y]) = zoom {
+            if x == 0 || y == 0 {
+                return Err("Zoom must be two integers >= 1.");
+            }
+        }
+        let size = parse_u32_pair(&self.region_form.size)?;
+        if let Some([w, h]) = size {
+            if w == 0 || h == 0 {
+                return Err("The output size must be at least 1×1.");
+            }
+        }
+
+        if self.region_form.new {
+            let name = self.region_form.name.trim().to_string();
+            if name.is_empty() {
+                return Err("The new widget needs a name.");
+            }
+            if hyprmcsr_core::projector::BUILTIN_WIDGETS.contains(&name.as_str()) {
+                return Err("That name is already a built-in widget.");
+            }
+            let taken = self.active_draft().is_some_and(|draft| {
+                draft.custom.iter().any(|custom| custom.name == name)
+                    || draft.widgets.iter().any(|widget| widget.name == name)
+            });
+            if taken {
+                return Err("A widget with that name already exists in this mode.");
+            }
+            let custom = CustomWidget {
+                name: name.clone(),
+                src,
+                anchor: anchor.unwrap_or(ProjectorAnchor::Center),
+                offset,
+                zoom,
+                cursor: None,
+                overlay_width: None,
+                extra: BTreeMap::new(),
+            };
+            let order = self
+                .active_draft()
+                .map(ModeDraft::available_widgets)
+                .unwrap_or_default();
+            self.edit_draft(|draft| {
+                draft.custom.push(custom.clone());
+                draft.widgets.push(ProjectorWidget {
+                    name: name.clone(),
+                    src: Some(src),
+                    anchor: Some(custom.anchor),
+                    offset,
+                    zoom,
+                    size,
+                    overlay_width: None,
+                    cursor: None,
+                    extra: BTreeMap::new(),
+                });
+                sort_widgets(&order, &mut draft.widgets);
+            });
+            self.region_widget = name.clone();
+            self.preview_selected = Some(name.clone());
+            self.detail_widget = name;
+            self.load_detail_form();
+        } else {
+            let name = self.region_widget.clone();
+            let is_custom = self
+                .active_draft()
+                .is_some_and(|draft| draft.custom.iter().any(|custom| custom.name == name));
+            self.edit_draft(|draft| {
+                if let Some(widget) = draft.widgets.iter_mut().find(|widget| widget.name == name) {
+                    widget.src = Some(src);
+                    widget.anchor = anchor;
+                    widget.offset = offset;
+                    widget.zoom = zoom;
+                    widget.size = size;
+                }
+                if is_custom {
+                    if let Some(custom) = draft.custom.iter_mut().find(|custom| custom.name == name)
+                    {
+                        custom.src = src;
+                        custom.anchor = anchor.unwrap_or(ProjectorAnchor::Center);
+                        custom.offset = offset;
+                        custom.zoom = zoom;
+                    }
+                }
+            });
+            if self.detail_widget == name {
+                self.load_detail_form();
+            }
+        }
+        self.refresh_editor_size_fields(data, monitors);
+        self.region_open = false;
+        self.region_form = RegionForm::default();
+        Ok(())
+    }
+
+    fn nudge_region(&mut self, data: &Data, monitors: &[MonitorInfo], dx: i32, dy: i32) {
+        let session = self.preview_window(data, monitors);
+        let session = (session.0 as i32, session.1 as i32);
+        let current = self
+            .region_src_value()
+            .unwrap_or([0, 0, session.0.max(1), session.1.max(1)]);
+        let moved = crate::region_picker::nudge_src(session, current, dx, dy);
+        self.region_form.src = rect_text(Some(moved));
+    }
+
+    /// Keyboard shortcuts in the region picker window: Esc cancels, Enter
+    /// applies, and the arrow keys nudge the source rect (Shift = 10 px).
+    fn region_key(
+        &mut self,
+        event: keyboard::Event,
+        data: &mut Data,
+        monitors: &[MonitorInfo],
+    ) -> Task<app::Message> {
+        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+            return Task::none();
+        };
+        let step = if modifiers.shift() { 10 } else { 1 };
+        match key {
+            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                self.cancel_region_picker();
+                Task::none()
+            }
+            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                match self.apply_region_picker(data, monitors) {
+                    Ok(()) => {
+                        self.region_error = None;
+                    }
+                    Err(message) => {
+                        self.region_error = Some(message.to_string());
+                    }
+                }
+                Task::none()
+            }
+            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
+                self.nudge_region(data, monitors, -step, 0);
+                Task::none()
+            }
+            keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
+                self.nudge_region(data, monitors, step, 0);
+                Task::none()
+            }
+            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                self.nudge_region(data, monitors, 0, -step);
+                Task::none()
+            }
+            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                self.nudge_region(data, monitors, 0, step);
+                Task::none()
+            }
+            _ => Task::none(),
+        }
     }
 
     fn toggle_unsaved(&self, data: &Data) -> bool {
@@ -1713,6 +2085,95 @@ impl Tab {
                 Task::none()
             }
             Message::EditorApplySize => self.apply_editor_size(data, monitors, shared),
+            Message::RegionOpen => {
+                self.open_region_picker(data, monitors, shared);
+                Task::none()
+            }
+            Message::RegionCancel => {
+                self.cancel_region_picker();
+                Task::none()
+            }
+            Message::RegionApply => match self.apply_region_picker(data, monitors) {
+                Ok(()) => {
+                    self.region_error = None;
+                    Task::none()
+                }
+                Err(message) => {
+                    self.region_error = Some(message.to_string());
+                    Task::none()
+                }
+            },
+            Message::RegionWidgetSelected(name) => {
+                self.region_error = None;
+                self.load_region_form(data, monitors, &name);
+                Task::none()
+            }
+            Message::RegionNew => {
+                self.region_error = None;
+                self.load_new_region(data, monitors);
+                Task::none()
+            }
+            Message::RegionDelete(name) => {
+                self.region_error = None;
+                self.delete_custom_widget(&name);
+                if self.region_widget == name {
+                    self.region_widget.clear();
+                }
+                if let Some(first) = self
+                    .active_draft()
+                    .and_then(|draft| draft.widgets.first())
+                    .map(|widget| widget.name.clone())
+                {
+                    self.load_region_form(data, monitors, &first);
+                } else {
+                    self.region_form = RegionForm::default();
+                }
+                Task::none()
+            }
+            Message::RegionDuplicate(name) => {
+                self.region_error = None;
+                self.duplicate_custom_widget(&name);
+                if let Some(copy) = self.preview_selected.clone() {
+                    self.load_region_form(data, monitors, &copy);
+                }
+                Task::none()
+            }
+            Message::RegionName(value) => {
+                self.region_error = None;
+                self.region_form.name = value;
+                Task::none()
+            }
+            Message::RegionSrc(value) => {
+                self.region_error = None;
+                self.region_form.src = value;
+                Task::none()
+            }
+            Message::RegionAnchor(value) => {
+                self.region_error = None;
+                self.region_form.anchor = value;
+                Task::none()
+            }
+            Message::RegionOffset(value) => {
+                self.region_error = None;
+                self.region_form.offset = value;
+                Task::none()
+            }
+            Message::RegionZoom(value) => {
+                self.region_error = None;
+                self.region_form.zoom = value;
+                Task::none()
+            }
+            Message::RegionSize(value) => {
+                self.region_error = None;
+                self.region_form.size = value;
+                Task::none()
+            }
+            Message::RegionDrag { src } => {
+                self.region_error = None;
+                self.region_form.src = rect_text(Some(src));
+                Task::none()
+            }
+            Message::RegionKey(event) => self.region_key(event, data, monitors),
             Message::CustomDuplicate(name) => {
                 self.duplicate_custom_widget(&name);
                 self.refresh_editor_size_fields(data, monitors);
@@ -1860,6 +2321,317 @@ impl Tab {
         }
     }
 
+    /// The region picker is its own top-level window: a session reference
+    /// canvas, the source/placement fields and the mode's custom widgets.
+    pub fn region_window<'a>(
+        &'a self,
+        data: &'a Data,
+        monitors: &'a [MonitorInfo],
+        window: Size,
+    ) -> Element<'a, Message> {
+        let Some(draft) = self.active_draft() else {
+            return container(t_muted("No mode selected."))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .into();
+        };
+        if !self.region_open {
+            return container(t_muted("The region picker is closed."))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .into();
+        }
+        let (session_w, session_h) = self.preview_window(data, monitors);
+        let session = (session_w as f64, session_h as f64);
+        let src = self.region_src_value().unwrap_or([
+            0,
+            0,
+            session_w.max(1) as i32,
+            session_h.max(1) as i32,
+        ]);
+        let src_f = [
+            src[0] as f64,
+            src[1] as f64,
+            src[2].max(1) as f64,
+            src[3].max(1) as f64,
+        ];
+        let editor = RegionEditor {
+            session,
+            src: src_f,
+            label: format!("{}×{}", src[2], src[3]),
+        };
+        let reference = RegionPreview {
+            session,
+            src: src_f,
+        };
+
+        let panel_width = 340.0;
+        let padding = 18.0;
+        let gap = 16.0;
+        let available_width = (window.width - panel_width - gap - padding * 4.0).max(280.0);
+        let viewport = (available_width, (window.height - 190.0).max(220.0));
+        let fitted = projector_editor::canvas_size(session, viewport, 1.0);
+        let reference_canvas = container(
+            canvas(editor)
+                .width(Length::Fixed(fitted.width))
+                .height(Length::Fixed(fitted.height)),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+        let preview = container(
+            canvas(reference)
+                .width(Length::Fixed(220.0))
+                .height(Length::Fixed(140.0)),
+        )
+        .padding(6)
+        .style(style::inset);
+
+        let names = draft.widget_names();
+        let current = if names.iter().any(|name| name == &self.region_widget) {
+            Some(self.region_widget.clone())
+        } else {
+            None
+        };
+        let is_custom = draft
+            .custom
+            .iter()
+            .any(|custom| custom.name == self.region_widget);
+        let target = self
+            .region_target_size(data, monitors, src)
+            .map(|size| format!("{}×{} px", size[0], size[1]))
+            .unwrap_or_else(|| "—".to_string());
+
+        let mut custom_list = column![].spacing(6);
+        if draft.custom.is_empty() {
+            custom_list = custom_list.push(t_muted("No custom widgets in this mode yet.").size(11));
+        }
+        for custom in &draft.custom {
+            custom_list = custom_list.push(
+                row![
+                    text(custom.name.clone()).width(Length::Fill),
+                    tip(
+                        button(text("Edit"))
+                            .on_press(Message::RegionWidgetSelected(custom.name.clone()))
+                            .style(style::secondary_button),
+                        "Load this custom widget into the region picker.",
+                    ),
+                    tip(
+                        button(text("Duplicate"))
+                            .on_press(Message::RegionDuplicate(custom.name.clone()))
+                            .style(style::secondary_button),
+                        "Add a uniquely named copy of this custom widget.",
+                    ),
+                    delete_button(
+                        "Remove this custom widget from the mode.",
+                        Message::RegionDelete(custom.name.clone()),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        let name_field: Element<'_, Message> = if self.region_form.new {
+            column![
+                t_muted("Widget name"),
+                text_input("Unique name (not a built-in)", &self.region_form.name)
+                    .on_input(Message::RegionName),
+            ]
+            .spacing(4)
+            .into()
+        } else {
+            column![
+                t_muted("Widget"),
+                text(if self.region_widget.is_empty() {
+                    "—".to_string()
+                } else {
+                    self.region_widget.clone()
+                })
+                .size(14),
+            ]
+            .spacing(4)
+            .into()
+        };
+
+        let left = column![
+            row![
+                text("Session reference").size(15),
+                space::horizontal(),
+                t_muted(format!("{session_w}×{session_h} px")).size(11),
+            ]
+            .align_y(Alignment::Center),
+            t_muted(
+                "Drag on the reference to draw a new source rectangle, drag inside to move \
+                 it, drag a corner to resize. Arrow keys nudge (Shift = 10 px). Esc cancels, \
+                 Enter applies.",
+            )
+            .size(11),
+            reference_canvas,
+            t_muted(format!(
+                "Source {}×{} px at ({}, {}). The crop is stored as the widget's src.",
+                src[2], src[3], src[0], src[1]
+            ))
+            .size(11),
+        ]
+        .spacing(10)
+        .width(Length::Fill);
+
+        let mut right = column![
+            row![
+                column![
+                    t_muted("Edit widget"),
+                    pick_list(
+                        names.clone(),
+                        current.clone(),
+                        Message::RegionWidgetSelected
+                    )
+                    .width(Length::Fill)
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    t_muted(" "),
+                    button(text("New custom"))
+                        .on_press(Message::RegionNew)
+                        .style(style::primary_button),
+                ]
+                .spacing(4),
+            ]
+            .spacing(8),
+            name_field,
+            column![
+                t_muted("Source rect (x,y,w,h)"),
+                text_input("0, 0, 50, 20", &self.region_form.src).on_input(Message::RegionSrc),
+            ]
+            .spacing(4),
+            row![
+                column![
+                    t_muted("Anchor"),
+                    pick_list(
+                        AnchorChoice::ALL,
+                        Some(self.region_form.anchor),
+                        Message::RegionAnchor,
+                    )
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                ]
+                .spacing(4),
+                column![
+                    t_muted("Offset (x,y)"),
+                    text_input("10, 10", &self.region_form.offset).on_input(Message::RegionOffset),
+                ]
+                .spacing(4),
+            ]
+            .spacing(8),
+            row![
+                column![
+                    t_muted("Zoom (x,y)"),
+                    text_input("4, 4", &self.region_form.zoom).on_input(Message::RegionZoom),
+                ]
+                .spacing(4),
+                column![
+                    t_muted("Output size (w,h, optional)"),
+                    text_input("200, 80", &self.region_form.size).on_input(Message::RegionSize),
+                ]
+                .spacing(4),
+            ]
+            .spacing(8),
+            t_muted(format!(
+                "Placed output: {target}. Size wins over zoom; leave it empty to use the zoom."
+            ))
+            .size(11),
+            text("Raw output preview").size(13),
+            preview,
+            text("Custom widgets").size(15),
+            custom_list,
+            if is_custom {
+                t_muted(
+                    "Edit the name and crop above, then Apply. Delete or Duplicate from the list.",
+                )
+                .size(11)
+            } else {
+                t_muted("Custom widgets are fully editable here: source rect and placement.")
+                    .size(11)
+            },
+        ]
+        .spacing(8)
+        .width(Length::Fixed(panel_width));
+        if let Some(error) = &self.region_error {
+            right = right.push(t_warn(error.clone()).size(11));
+        }
+
+        let footer = row![
+            button(text("Apply"))
+                .on_press(Message::RegionApply)
+                .style(style::primary_button),
+            button(text("Cancel"))
+                .on_press(Message::RegionCancel)
+                .style(style::danger_button),
+            space::horizontal(),
+            t_muted(
+                "Apply writes to the mode draft; Save in the editor or tab writes the profile."
+            )
+            .size(11),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        container(
+            column![
+                text("Region picker").size(20),
+                t_muted(format!("Mode: {}", self.mode)).size(11),
+                row![left, right].spacing(gap),
+                space::vertical(),
+                footer,
+            ]
+            .spacing(12),
+        )
+        .padding(padding as u16)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::window)
+        .into()
+    }
+
+    /// The output size the current form would place, used for the live readout.
+    fn region_target_size(
+        &self,
+        data: &Data,
+        monitors: &[MonitorInfo],
+        src: [i32; 4],
+    ) -> Option<[u32; 2]> {
+        if self.region_form.new {
+            if let Ok(Some([w, h])) = parse_u32_pair(&self.region_form.size) {
+                return Some([w, h]);
+            }
+            if let Ok(Some([zx, zy])) = parse_u32_pair(&self.region_form.zoom) {
+                let axis = |size: i32, zoom: u32| {
+                    (size.max(1) as i64)
+                        .saturating_mul(zoom as i64)
+                        .clamp(1, u32::MAX as i64) as u32
+                };
+                return Some([axis(src[2], zx), axis(src[3], zy)]);
+            }
+            return Some([src[2].max(1) as u32, src[3].max(1) as u32]);
+        }
+        self.preview_editor(data, monitors)
+            .widgets
+            .iter()
+            .find(|widget| widget.name == self.region_widget)
+            .map(|widget| {
+                [
+                    widget.size[0].round().max(1.0) as u32,
+                    widget.size[1].round().max(1.0) as u32,
+                ]
+            })
+    }
+
     fn editor_body<'a>(
         &'a self,
         data: &'a Data,
@@ -1965,6 +2737,12 @@ impl Tab {
             .width(Length::Fill)
             .style(style::dropdown)
             .menu_style(style::dropdown_menu),
+            button(text("Region picker (source crop)"))
+                .on_press(Message::RegionOpen)
+                .style(style::secondary_button)
+                .width(Length::Fill),
+            t_muted("Pick a widget's source region and placement, including custom widgets.")
+                .size(11),
             checkbox(self.effective_virtual(draft))
                 .label("Run on a virtual output")
                 .on_toggle(Message::ModeVirtualOutput),
@@ -2159,7 +2937,13 @@ impl Tab {
         .align_y(Alignment::Center);
 
         if !self.enabled {
-            return column![master_card, save_row].spacing(14).into();
+            return column![
+                scrollable(column![master_card]).height(Length::Fill),
+                save_row
+            ]
+            .spacing(14)
+            .height(Length::Fill)
+            .into();
         }
 
         let output_card = self.output_card(monitors);
@@ -2187,10 +2971,12 @@ impl Tab {
             .spacing(8),
         );
 
+        // The two editor entry points sit above the mode section, and the save
+        // action is a sticky footer that stays visible while the page scrolls.
         let mut page = column![
             master_card,
-            mode_card,
             editor_card,
+            mode_card,
             output_card,
             advanced_toggle
         ]
@@ -2198,7 +2984,11 @@ impl Tab {
         if self.advanced_open {
             page = page.push(self.detail_card());
         }
-        page.push(save_row).into()
+        let content = scrollable(page).height(Length::Fill).width(Length::Fill);
+        column![content, save_row]
+            .spacing(14)
+            .height(Length::Fill)
+            .into()
     }
 
     fn output_card(&self, monitors: &[MonitorInfo]) -> Element<'_, Message> {
@@ -2577,28 +3367,41 @@ impl Tab {
         self.load_detail_form();
     }
 
-    /// The inline preview is gone; the tab keeps one entry point into the
-    /// popup editor, which owns the canvas, drag/resize and snap toggle.
+    /// The tab's entry points into the two separate editor windows: the
+    /// projector editor (preview, place, resize) and the region picker (source
+    /// crop and placement, the custom-widget editor).
     fn editor_card(&self) -> Element<'_, Message> {
-        card(
-            row![
-                column![
-                    text("Projector editor").size(17),
-                    t_muted(
-                        "Open the popup editor to preview, place and resize this mode's widgets \
-                         on the projector."
-                    )
-                    .size(12),
-                ]
-                .spacing(4),
-                space::horizontal(),
-                button(text("Open editor"))
-                    .on_press(Message::EditorOpen)
-                    .style(style::primary_button),
+        let projector_editor = row![
+            column![
+                text("Projector editor").size(16),
+                t_muted("Preview, place and resize this mode's widgets on the projector.").size(11),
             ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        )
+            .spacing(2),
+            space::horizontal(),
+            button(text("Open editor"))
+                .on_press(Message::EditorOpen)
+                .style(style::primary_button),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        let region_picker = row![
+            column![
+                text("Region picker").size(16),
+                t_muted(
+                    "Pick a widget's source crop on a session reference and edit its placement, \
+                     including custom widgets."
+                )
+                .size(11),
+            ]
+            .spacing(2),
+            space::horizontal(),
+            button(text("Open region picker"))
+                .on_press(Message::RegionOpen)
+                .style(style::secondary_button),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        card(column![text("Editors").size(17), projector_editor, region_picker,].spacing(10))
     }
 
     /// The per-mode widget checkboxes, shared by the tab and the popup editor.
@@ -2751,23 +3554,10 @@ impl Tab {
         );
         fields = fields.push(t_muted(inheritance).size(11));
         fields = fields.push(t_muted(virtual_note).size(11));
-        fields = fields.push(t_muted("Projector layout"));
-        fields = fields.push(
-            pick_list(
-                ProjectorLayout::ALL,
-                Some(draft.layout),
-                Message::ModeLayout,
-            )
-            .width(Length::Fill)
-            .style(style::dropdown)
-            .menu_style(style::dropdown_menu),
-        );
         fields = fields.push(
             t_muted(
-                "Where the widgets go. Auto: left and right when the middle is narrower than \
-                 the monitor, above and below otherwise. The middle is the game window when it \
-                 is on the projector monitor, otherwise the game band (virtual output); without \
-                 one the whole monitor is free.",
+                "Projector layout, the background and the custom widgets are edited in the \
+                 editor and region picker above.",
             )
             .size(11),
         );
@@ -2775,11 +3565,9 @@ impl Tab {
         card(
             column![
                 text("Mode").size(17),
-                t_muted("Widgets, background, layout and virtual output for the selected mode.")
+                t_muted("Widget selection, presets and virtual output for the selected mode.")
                     .size(12),
                 fields,
-                self.background_field(draft),
-                self.custom_card(draft),
             ]
             .spacing(10),
         )
@@ -4405,5 +5193,137 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    fn region_mode() -> ModeConfig {
+        ModeConfig {
+            size: Some("1920x1080".into()),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "clock".into(),
+                    src: Some([0, 0, 50, 20]),
+                    anchor: Some(ProjectorAnchor::TopLeft),
+                    offset: Some([10, 10]),
+                    zoom: Some([4, 4]),
+                    ..ProjectorWidget::default()
+                }],
+                custom: vec![custom_widget("clock")],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_region_picker_applies_source_and_placement() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+
+        for message in [
+            Message::RegionSrc("10, 20, 100, 50".into()),
+            Message::RegionAnchor(AnchorChoice::TopRight),
+            Message::RegionOffset("5, 6".into()),
+            Message::RegionZoom("2, 2".into()),
+        ] {
+            let _ = update(&mut tab, message, &mut data, &mut shared);
+        }
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let draft = &tab.mode_drafts["boat"];
+        let widget = draft.widgets.iter().find(|w| w.name == "clock").unwrap();
+        assert_eq!(widget.src, Some([10, 20, 100, 50]));
+        assert_eq!(widget.anchor, Some(ProjectorAnchor::TopRight));
+        assert_eq!(widget.offset, Some([5, 6]));
+        assert_eq!(widget.zoom, Some([2, 2]));
+        let custom = draft.custom.iter().find(|c| c.name == "clock").unwrap();
+        assert_eq!(custom.src, [10, 20, 100, 50]);
+        assert_eq!(custom.anchor, ProjectorAnchor::TopRight);
+        assert_eq!(custom.offset, Some([5, 6]));
+        assert_eq!(custom.zoom, Some([2, 2]));
+    }
+
+    #[test]
+    fn cancelling_the_region_picker_restores_the_draft() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("200, 200, 100, 100".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionCancel, &mut data, &mut shared);
+
+        assert!(!tab.is_region_picker_open());
+        let widget = tab.mode_drafts["boat"]
+            .widgets
+            .iter()
+            .find(|w| w.name == "clock")
+            .unwrap();
+        assert_eq!(widget.src, Some([0, 0, 50, 20]));
+    }
+
+    #[test]
+    fn a_new_custom_widget_is_created_from_the_region_picker() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::RegionNew, &mut data, &mut shared);
+        for message in [
+            Message::RegionName("tower".into()),
+            Message::RegionSrc("100, 100, 40, 40".into()),
+            Message::RegionAnchor(AnchorChoice::TopLeft),
+            Message::RegionOffset("0, 0".into()),
+            Message::RegionZoom("3, 3".into()),
+        ] {
+            let _ = update(&mut tab, message, &mut data, &mut shared);
+        }
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let draft = &tab.mode_drafts["boat"];
+        let custom = draft.custom.iter().find(|c| c.name == "tower").unwrap();
+        assert_eq!(custom.src, [100, 100, 40, 40]);
+        assert_eq!(custom.anchor, ProjectorAnchor::TopLeft);
+        assert_eq!(custom.zoom, Some([3, 3]));
+        assert_eq!(
+            draft
+                .widgets
+                .iter()
+                .find(|w| w.name == "tower")
+                .unwrap()
+                .src,
+            Some([100, 100, 40, 40])
+        );
+    }
+
+    #[test]
+    fn a_region_without_a_name_does_not_close_the_picker() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::RegionNew, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+
+        assert!(tab.is_region_picker_open());
+        assert!(tab.region_error.is_some());
     }
 }

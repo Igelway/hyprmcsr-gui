@@ -499,8 +499,33 @@ impl Settings {
         self.projector_tab.is_editor_open()
     }
 
+    /// The region picker is its own top-level window; this renders its content.
+    pub fn projector_region_view(&self, window: Size) -> Element<'_, Message> {
+        let monitors = self
+            .monitors_tab
+            .data
+            .as_ref()
+            .map(|data| data.monitors.as_slice())
+            .unwrap_or(&[]);
+        self.projector_tab
+            .region_window(&self.data, monitors, window)
+            .map(Message::ProjectorTab)
+    }
+
+    /// Done semantics for a window-manager close or a closed Settings window.
+    pub fn close_region_picker(&mut self) {
+        self.projector_tab.close_region_picker();
+    }
+
+    pub fn region_picker_open(&self) -> bool {
+        self.projector_tab.is_region_picker_open()
+    }
+
     fn editor_expanded(&self) -> bool {
         match self.tab {
+            // The Projector tab manages its own scroll area so it can pin the
+            // save action as a footer below it.
+            SettingsTab::Projector => true,
             SettingsTab::Advanced => self.advanced_tab.expanded,
             SettingsTab::Monitors => {
                 self.monitors_tab.editor.advanced && self.monitors_tab.editor.expanded

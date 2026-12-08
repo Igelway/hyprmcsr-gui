@@ -183,6 +183,8 @@ pub enum Message {
     CloseSettings,
     OpenProjectorEditor,
     CloseProjectorEditor,
+    OpenRegionPicker,
+    CloseRegionPicker,
     Tick,
     Refresh,
     SwitchProfile(String),
@@ -192,7 +194,13 @@ pub enum Message {
     JarsLoaded(Result<JarsInfo, CallError>),
     SetFloatWindow(bool),
     SetStopDaemonOnExit(bool),
-    KeyEvent(iced::keyboard::Event),
+    /// A keyboard event tagged with the window it came from. `listened` is true
+    /// when no widget consumed it (so shortcuts may act on it).
+    KeyRouting {
+        window: window::Id,
+        event: iced::keyboard::Event,
+        listened: bool,
+    },
     CopyToClipboard(String),
 
     Main(main_screen::Message),
@@ -208,6 +216,9 @@ pub struct App {
     /// Last known size of the editor window; the preview computes its canvas
     /// from this so the aspect stays fixed while the window is resized.
     pub projector_editor_size: Size,
+    /// The region picker is its own top-level window as well.
+    pub region_picker_id: Option<window::Id>,
+    pub region_picker_size: Size,
     pub shared: Shared,
     pub main: main_screen::Main,
     pub settings: settings::Settings,
@@ -261,6 +272,7 @@ impl App {
         usize::from(self.main_id.is_some())
             + usize::from(self.settings_id.is_some())
             + usize::from(self.projector_editor_id.is_some())
+            + usize::from(self.region_picker_id.is_some())
     }
 
     /// Opens the projector editor window, or focuses it when it is already
@@ -285,11 +297,48 @@ impl App {
         }
     }
 
-    /// The Settings window is going away: close the editor too and clear its
-    /// transient state. Done semantics apply, so pending edits stay in the tab.
+    /// Opens the region picker window, or focuses it when it is already open.
+    fn open_region_picker(&mut self) -> Task<Message> {
+        if let Some(id) = self.region_picker_id {
+            return window::gain_focus(id);
+        }
+        let settings = region_picker_window_settings();
+        self.region_picker_size = settings.size;
+        let (id, open) = window::open(settings);
+        self.region_picker_id = Some(id);
+        open.map(Message::WindowOpened)
+    }
+
+    /// Closes the region picker window if it is open.
+    fn close_region_picker_window(&mut self) -> Task<Message> {
+        match self.region_picker_id.take() {
+            Some(id) => window::close(id),
+            None => Task::none(),
+        }
+    }
+
+    /// Makes the region picker window follow the tab's open state, so a
+    /// successful Apply/Esc/Enter closes it and a failed Apply keeps it open.
+    fn sync_region_window(&self) -> Task<Message> {
+        match (
+            self.settings.region_picker_open(),
+            self.region_picker_id.is_some(),
+        ) {
+            (true, false) => Task::done(Message::OpenRegionPicker),
+            (false, true) => Task::done(Message::CloseRegionPicker),
+            _ => Task::none(),
+        }
+    }
+
+    /// The Settings window is going away: close the editor and the region
+    /// picker too and clear their transient state. Done semantics apply, so
+    /// pending edits stay in the tab.
     fn close_settings_and_editor(&mut self) -> Task<Message> {
         self.settings.close_projector_editor();
-        self.close_projector_editor_window()
+        Task::batch([
+            self.close_projector_editor_window(),
+            self.close_region_picker_window(),
+        ])
     }
 
     pub fn new() -> (Self, Task<Message>) {
@@ -322,6 +371,8 @@ impl App {
     pub fn title(&self, window: window::Id) -> String {
         if Some(window) == self.projector_editor_id {
             "hyprmcsr — Projector editor".to_string()
+        } else if Some(window) == self.region_picker_id {
+            "hyprmcsr — Region picker".to_string()
         } else if Some(window) == self.settings_id {
             "hyprmcsr — Settings".to_string()
         } else {
@@ -338,6 +389,10 @@ impl App {
             self.settings
                 .projector_editor_view(self.projector_editor_size)
                 .map(Message::Settings)
+        } else if Some(window) == self.region_picker_id {
+            self.settings
+                .projector_region_view(self.region_picker_size)
+                .map(Message::Settings)
         } else if Some(window) == self.settings_id {
             self.settings.view(&self.shared).map(Message::Settings)
         } else {
@@ -350,22 +405,15 @@ impl App {
             window::close_events().map(Message::WindowClosed),
             window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
             iced::time::every(Duration::from_secs(2)).map(|_| Message::Tick),
-            iced::event::listen_with(|event, status, _window| {
+            iced::event::listen_with(|event, status, window| {
                 let iced::Event::Keyboard(keyboard_event) = event else {
                     return None;
                 };
-                let escape = matches!(
-                    &keyboard_event,
-                    iced::keyboard::Event::KeyPressed {
-                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
-                        ..
-                    }
-                );
-                if escape || status == iced::event::Status::Ignored {
-                    Some(Message::KeyEvent(keyboard_event))
-                } else {
-                    None
-                }
+                Some(Message::KeyRouting {
+                    window,
+                    event: keyboard_event,
+                    listened: status == iced::event::Status::Ignored,
+                })
             }),
         ])
     }
@@ -391,7 +439,8 @@ impl App {
             Message::WindowOpened(id) => {
                 let ours = Some(id) == self.main_id
                     || Some(id) == self.settings_id
-                    || Some(id) == self.projector_editor_id;
+                    || Some(id) == self.projector_editor_id
+                    || Some(id) == self.region_picker_id;
                 if ours && self.shared.gui.float_window {
                     let expected = self.open_window_count();
                     std::thread::spawn(move || client::float_current(true, expected));
@@ -419,6 +468,12 @@ impl App {
                     // and drop the snapshot. Cancel is the explicit restore.
                     self.settings.close_projector_editor();
                 }
+                if Some(id) == self.region_picker_id {
+                    self.region_picker_id = None;
+                    // A window-manager close behaves like Apply/Done: keep the
+                    // applied draft edits and drop the snapshot.
+                    self.settings.close_region_picker();
+                }
                 Task::none()
             }
             Message::WindowResized(id, size) => {
@@ -427,6 +482,9 @@ impl App {
                 }
                 if Some(id) == self.projector_editor_id {
                     self.projector_editor_size = size;
+                }
+                if Some(id) == self.region_picker_id {
+                    self.region_picker_size = size;
                 }
                 Task::none()
             }
@@ -451,6 +509,8 @@ impl App {
             },
             Message::OpenProjectorEditor => self.open_projector_editor(),
             Message::CloseProjectorEditor => self.close_projector_editor_window(),
+            Message::OpenRegionPicker => self.open_region_picker(),
+            Message::CloseRegionPicker => self.close_region_picker_window(),
             Message::Tick => {
                 let now = Instant::now();
                 self.shared.notices.expire(now);
@@ -572,7 +632,47 @@ impl App {
                 );
                 Task::none()
             }
-            Message::KeyEvent(event) => {
+            Message::KeyRouting {
+                window,
+                event,
+                listened,
+            } => {
+                // The region picker owns Esc/Enter and the arrow keys; only
+                // act on the arrow keys when no field consumed them.
+                if Some(window) == self.region_picker_id {
+                    let always = matches!(
+                        &event,
+                        iced::keyboard::Event::KeyPressed {
+                            key: iced::keyboard::Key::Named(
+                                iced::keyboard::key::Named::Escape
+                                    | iced::keyboard::key::Named::Enter
+                            ),
+                            ..
+                        }
+                    );
+                    if always || listened {
+                        let task = self.settings.update(
+                            settings::Message::ProjectorTab(projector_tab::Message::RegionKey(
+                                event,
+                            )),
+                            &mut self.shared,
+                        );
+                        // Esc/Enter change the tab's open state, so close the
+                        // window (or keep it open on a failed Apply) here too.
+                        return Task::batch([task, self.sync_region_window()]);
+                    }
+                    return Task::none();
+                }
+                let escape = matches!(
+                    &event,
+                    iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        ..
+                    }
+                );
+                if !escape && !listened {
+                    return Task::none();
+                }
                 if self.settings_id.is_none() || self.settings.tab != SettingsTab::Input {
                     return Task::none();
                 }
@@ -598,13 +698,18 @@ impl App {
                     )
                 );
                 let task = self.settings.update(message, &mut self.shared);
+                let mut tasks = vec![task];
                 if open {
-                    return Task::batch([task, Task::done(Message::OpenProjectorEditor)]);
+                    tasks.push(Task::done(Message::OpenProjectorEditor));
                 }
                 if close {
-                    return Task::batch([task, Task::done(Message::CloseProjectorEditor)]);
+                    tasks.push(Task::done(Message::CloseProjectorEditor));
                 }
-                task
+                // The region picker window follows the tab state declaratively,
+                // so a failed Apply keeps it open while a successful one closes
+                // it exactly like Cancel.
+                tasks.push(self.sync_region_window());
+                Task::batch(tasks)
             }
         }
     }
@@ -645,6 +750,21 @@ fn projector_editor_window_settings() -> window::Settings {
         resizable: true,
         decorations: true,
         // A normal window: it is not always-on-top by default.
+        level: window::Level::Normal,
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: APP_ID.to_string(),
+            override_redirect: false,
+        },
+        ..window::Settings::default()
+    }
+}
+
+fn region_picker_window_settings() -> window::Settings {
+    window::Settings {
+        size: iced::Size::new(1040.0, 720.0),
+        min_size: Some(iced::Size::new(760.0, 560.0)),
+        resizable: true,
+        decorations: true,
         level: window::Level::Normal,
         platform_specific: window::settings::PlatformSpecific {
             application_id: APP_ID.to_string(),
@@ -718,5 +838,40 @@ mod tests {
             assert!(app.projector_editor_id.is_none());
             assert!(!app.settings.projector_editor_open());
         }
+    }
+
+    #[test]
+    fn opening_the_region_picker_reuses_an_open_window() {
+        let mut app = App::default();
+        let _ = app.update(Message::OpenRegionPicker);
+        let first = app
+            .region_picker_id
+            .expect("the region picker window was tracked");
+
+        let _ = app.update(Message::OpenRegionPicker);
+        assert_eq!(app.region_picker_id, Some(first));
+    }
+
+    #[test]
+    fn closing_the_region_picker_clears_its_window_id() {
+        let mut app = App::default();
+        let _ = app.update(Message::OpenRegionPicker);
+        assert!(app.region_picker_id.is_some());
+
+        let id = app.region_picker_id.unwrap();
+        let _ = app.update(Message::WindowClosed(id));
+        assert!(app.region_picker_id.is_none());
+        assert!(!app.settings.region_picker_open());
+    }
+
+    #[test]
+    fn the_region_picker_window_is_a_normal_resizable_window() {
+        let settings = region_picker_window_settings();
+        let min = settings.min_size.expect("region picker has a minimum size");
+        assert!(settings.resizable);
+        assert!(settings.decorations);
+        assert_eq!(settings.level, window::Level::Normal);
+        assert!(settings.size.width >= min.width);
+        assert!(settings.size.height >= min.height);
     }
 }

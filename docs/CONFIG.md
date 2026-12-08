@@ -406,9 +406,17 @@ A mode with no `projector` object, or with an empty `widgets` list, shows
 nothing. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
-widgets, positions, background, custom widgets, virtual output and layout. The
-tab itself shows no inline preview; the **Open editor** button opens a real,
-separate top-level window for that mode (not a modal overlay over Settings). It
+widget preset, widget selection and virtual output. The **Open editor** and
+**Open region picker** buttons live above the mode section and open two real,
+separate top-level windows (not a modal overlay over Settings): the projector
+editor for placement/output size and the region picker for the source crop,
+placement and custom widgets. The tab itself shows no inline preview, no layout
+selector, no background field and no custom-widget form; those moved into the
+two windows to keep the tab short. `projectorLayout` still exists in the schema
+and is still edited in the projector editor. The **Save projector settings**
+action is a sticky footer so it stays visible while the page scrolls.
+
+The **projector editor** opens on the **Open editor** button. It
 has its own title bar so it can be moved and resized on its own, and it is a
 normal window, not always-on-top. Opening it again focuses the existing window
 instead of opening a second one. Drag widgets to move them, drag a corner
@@ -452,6 +460,20 @@ mode. The background
 `zenity`/`qarma`/`matedialog` when present) and falls back to the in-app
 picker, which stays inside the editor window.
 
+The **region picker** is a second top-level window, opened from the **Open
+region picker** button (also reachable inside the projector editor). It shows a
+session-resolution reference grid, not a capture: drag to draw a source
+rectangle, drag inside to move it, drag a corner to resize, or nudge it with the
+arrow keys (Shift = 10 px). It has numeric fields for `src` (x,y,w,h) and for
+the placement (`anchor`, `offset`, `zoom` and `size`), a live W×H readout and a
+small "raw output" preview of the chosen crop. It edits any widget of the mode,
+including custom widgets (name, source rect and placement); the mode's custom
+widgets can also be created, duplicated and deleted there. Apply writes into the
+mode draft (creating a named custom widget when needed), Cancel restores the
+state from when the window opened, Enter applies and Esc cancels. The real
+geometry stays in `crates/core/src/projector.rs`; the window is pure
+configuration and only saves through the normal profile save.
+
 Done or closing the editor window keeps the edits in the tab, Cancel restores
 the state from when the editor was opened, and Save writes the profile. Closing
 the Settings window also closes the editor window (with Done semantics, so
@@ -465,8 +487,7 @@ tab edits only size, sensitivity and hotkey and leaves the whole projector
 state untouched, also when a mode is renamed.
 
 `projectorLayout` sets where the widgets go relative to the middle (GUI:
-Projector tab, "Projector layout"):
-to the middle (GUI: Projector tab, "Projector layout"):
+projector editor, "Projector layout"):
 
 | Value | Result |
 |---|---|

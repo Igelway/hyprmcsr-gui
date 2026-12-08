@@ -367,6 +367,13 @@ impl WidgetSpec {
     pub fn source_size(&self) -> [i64; 2] {
         [self.src.w, self.src.h]
     }
+
+    /// The full source rect `[x, y, w, h]` in game-window pixels, including the
+    /// computed origin when the widget has no explicit `src` override. The
+    /// region picker seeds its rectangle from this so it shows the real crop.
+    pub fn source_rect(&self) -> [i64; 4] {
+        [self.src.x, self.src.y, self.src.w, self.src.h]
+    }
 }
 
 /// Builds the widget list for a mode from its complete per-mode setup. Each
