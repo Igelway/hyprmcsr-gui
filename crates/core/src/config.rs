@@ -609,6 +609,11 @@ pub struct ProjectorWidget {
     /// Integer magnification; independent of the monitor height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<[u32; 2]>,
+    /// Explicit output size in projector pixels. Takes precedence over `zoom`
+    /// and allows fractional magnification, so the editor can resize in fine
+    /// steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
     /// Labelled EyeZoom columns per side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay_width: Option<u32>,
@@ -1403,6 +1408,15 @@ fn validate_zoom(zoom: &Option<[u32; 2]>, path: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_output_size(size: &Option<[u32; 2]>, path: &str) -> Result<()> {
+    if let Some([w, h]) = size {
+        if *w == 0 || *h == 0 {
+            return Err(Error::Config(format!("{path} must be two sizes >= 1")));
+        }
+    }
+    Ok(())
+}
+
 fn validate_projector_mode(profile: &Profile, path: &str, config: &ModeConfig) -> Result<()> {
     // The effective size: the mode's own, otherwise `modeSwitch.default.size`.
     let size = config
@@ -1487,6 +1501,7 @@ fn validate_mode_projector(path: &str, setup: &ModeProjector) -> Result<()> {
             }
         }
         validate_zoom(&widget.zoom, &format!("{widget_path}.zoom"))?;
+        validate_output_size(&widget.size, &format!("{widget_path}.size"))?;
         if widget.overlay_width == Some(0) {
             return Err(Error::Config(format!(
                 "{widget_path}.overlayWidth must be at least 1"
