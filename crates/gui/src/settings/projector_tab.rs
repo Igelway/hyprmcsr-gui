@@ -3998,6 +3998,50 @@ mod tests {
     }
 
     #[test]
+    fn an_anchored_eye_zoom_still_previews_the_computed_panel() {
+        // A stale anchor/offset from an old drag must not shrink EyeZoom to its
+        // raw 30x1300 source strip in the editor.
+        let data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                size: Some("384x16384".into()),
+                virtual_output: Some(true),
+                projector_layout: Some(ProjectorLayout::LeftRight),
+                projector: Some(ModeProjector {
+                    widgets: vec![
+                        ProjectorWidget {
+                            name: "game".into(),
+                            ..ProjectorWidget::default()
+                        },
+                        ProjectorWidget {
+                            name: "eyeZoom".into(),
+                            anchor: Some(ProjectorAnchor::BottomLeft),
+                            offset: Some([0, 182]),
+                            ..ProjectorWidget::default()
+                        },
+                    ],
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let editor = tab.preview_editor(&data, &[]);
+        let eye = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "eyeZoom")
+            .unwrap();
+        assert_eq!(eye.source_size, [30.0, 1300.0]);
+        assert_eq!(eye.size, [616.0, 810.0]);
+        // It has no exact integer zoom, so it is fixed in the preview.
+        assert_eq!(eye.zoom, None);
+        assert!(!eye.movable);
+        assert!(!eye.resizable);
+    }
+
+    #[test]
     fn numeric_size_edits_zoom_and_keeps_the_widget_aspect() {
         let mut data = data_with(profile_with_modes(&[("boat", setup_mode())]));
         let mut tab = Tab::default();

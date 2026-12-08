@@ -422,6 +422,15 @@ pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) 
         if let Some(value) = widget.zoom {
             zoom = Some(value);
         }
+        // EyeZoom's size is the computed magnifier panel, not its 30x1300
+        // source strip. An anchor/offset without an explicit zoom would place
+        // the raw strip (for example after an old editor drag), so ignore it
+        // and let the automatic layout compute the panel. An explicit zoom is
+        // an intentional override and keeps the anchored placement.
+        if builtin == Some(Builtin::EyeZoom) && zoom.is_none() {
+            anchor = None;
+            offset = [0, 0];
+        }
         specs.push(WidgetSpec {
             name: name.clone(),
             builtin,
@@ -1800,6 +1809,55 @@ mod tests {
         assert_eq!(eye.scale, None);
         assert_eq!(eye.overlay.as_deref(), Some("eyezoom"));
         assert_eq!(eye.overlay_box_height, Some(50));
+    }
+
+    #[test]
+    fn an_anchored_eye_zoom_without_a_zoom_keeps_the_computed_panel() {
+        // A stale anchor/offset (for example from an old editor drag) must not
+        // shrink EyeZoom to its raw 30x1300 source strip.
+        let settings = settings(
+            r#"{"widgets": [{"name": "eyeZoom", "anchor": "bottomLeft", "offset": [0, 182]}]}"#,
+        );
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
+        assert!(
+            specs[0].anchor.is_none(),
+            "the stray EyeZoom anchor is ignored without an explicit zoom"
+        );
+        let game = game_rect(&geometry, true, false);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let eye = by_name(&placed, "eyeZoom");
+        assert_eq!(eye.dst, [76, 135]);
+        assert_eq!(eye.size, Some([616, 810]));
+        assert_eq!(eye.scale, None);
+    }
+
+    #[test]
+    fn an_explicit_eye_zoom_override_keeps_its_anchored_placement() {
+        let settings = settings(
+            r#"{"widgets": [{"name": "eyeZoom", "anchor": "bottomLeft", "offset": [0, 182], "zoom": [2, 2]}]}"#,
+        );
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
+        assert_eq!(specs[0].anchor, Some(ProjectorAnchor::BottomLeft));
+        let game = game_rect(&geometry, true, false);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let eye = by_name(&placed, "eyeZoom");
+        // src 30x1300 at 2x2, anchored bottom-left with offset [0, 182].
+        assert_eq!(eye.target_size(), [60, 2600]);
+        assert_eq!(eye.scale, Some([2, 2]));
     }
 
     #[test]
