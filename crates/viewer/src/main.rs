@@ -88,7 +88,6 @@ impl App {
             Ok(control) => {
                 let plan = control.plan();
                 let visible = control.visible && !control.panes.is_empty();
-                let changed = self.visible != visible;
                 self.visible = visible;
                 self.control_error = None;
                 match &mut self.projector {
@@ -107,11 +106,12 @@ impl App {
                     }
                 }
                 self.ensure_captures();
-                if changed {
-                    self.needs_draw = visible;
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
+                // Every control-file change redraws once. A pane or background
+                // can change while the projector stays visible, and then no
+                // capture-set change would otherwise request a frame.
+                self.needs_draw = visible;
+                if let Some(window) = &self.window {
+                    window.request_redraw();
                 }
             }
             Err(err) => {
