@@ -1,37 +1,66 @@
 //! The source-region picker canvas.
 //!
-//! It draws a reference frame at the session (game-window) resolution and lets
-//! the user drag a new rectangle, move it, or pull its corners to set the
-//! widget's `src` crop. It only edits configuration: the real geometry stays in
-//! `crates/core/src/projector.rs`, and the profile is written by the existing
-//! save path. No capture, OCR or reset logic lives here.
+//! It draws a reference frame (a user-supplied screenshot or the synthetic
+//! session frame) and lets the user drag a rectangle, move it, or pull its
+//! corners. Selections are made in reference pixels; the caller converts them
+//! to the mode's `src` through the core helpers (`reference_to_mode`). The real
+//! geometry stays in `crates/core/src/projector.rs`, and the profile is written
+//! by the existing save path. No capture, OCR or reset logic lives here.
 
 use iced::alignment;
 use iced::mouse;
-use iced::widget::canvas::{self, Event, Frame, Geometry, Stroke, Text};
+use iced::widget::canvas::{self, Event, Frame, Geometry, Image, Stroke, Text};
+use iced::widget::image::Handle;
 use iced::{Color, Pixels, Point, Rectangle, Size};
 
 use crate::projector_editor::{canvas_size, centered_mapping};
 use crate::settings::projector_tab::Message;
 use crate::style;
 
-/// Resize-handle hit radius in screen pixels, converted to session pixels with
-/// the canvas scale so the corners stay grabbable at every preview size.
+/// Resize-handle hit radius in screen pixels, converted to reference pixels
+/// with the canvas scale so the corners stay grabbable at every preview size.
 const HANDLE_PX: f64 = 10.0;
-/// Smallest source rectangle in game-window pixels.
+/// Smallest source rectangle in reference pixels.
 const MIN_SIZE: f64 = 1.0;
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 40.0;
 
-/// The interactive reference canvas. `session` is the game-window/source
-/// resolution; `src` is the current `[x, y, w, h]` in those pixels.
-pub struct RegionEditor {
-    pub session: (f64, f64),
-    pub src: [f64; 4],
-    pub label: String,
+/// A computed guide drawn on the reference frame: a built-in widget's source
+/// rect (already mapped back into reference pixels) with its name.
+#[derive(Debug, Clone)]
+pub struct Guide {
+    pub name: String,
+    pub rect: [f64; 4],
+    pub highlight: bool,
 }
 
-#[derive(Debug, Default)]
+/// The interactive reference canvas. `reference` is the reference frame
+/// resolution `(W1, H1)`; `src` is the current `[x, y, w, h]` in those pixels.
+pub struct RegionEditor {
+    pub reference: (f64, f64),
+    pub src: [f64; 4],
+    pub label: String,
+    /// Optional user screenshot drawn behind the guides. Decoration only: the
+    /// computed guides stay authoritative.
+    pub image: Option<Handle>,
+    pub guides: Vec<Guide>,
+}
+
+#[derive(Debug)]
 pub struct EditorState {
     drag: Option<DragState>,
+    zoom: f32,
+    pan: Point,
+}
+
+impl Default for EditorState {
+    fn default() -> Self {
+        Self {
+            drag: None,
+            zoom: 1.0,
+            pan: Point::ORIGIN,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,14 +76,18 @@ enum DragKind {
     Move,
     Resize(Corner),
     Create,
+    Pan {
+        screen_start: Point,
+        pan_start: Point,
+    },
 }
 
 #[derive(Debug)]
 struct DragState {
     kind: DragKind,
-    /// Pointer position when the drag started, in session pixels.
+    /// Pointer position when the drag started, in reference pixels.
     start: (f64, f64),
-    /// Fixed anchor for a new rectangle, in session pixels.
+    /// Fixed anchor for a new rectangle, in reference pixels.
     anchor: (f64, f64),
     /// Source rect when the drag started.
     orig: [f64; 4],
@@ -88,9 +121,27 @@ impl Mapping {
 }
 
 impl RegionEditor {
-    fn mapping(&self, size: Size) -> Mapping {
-        let (scale, origin) = centered_mapping(self.session, size);
-        Mapping { scale, origin }
+    fn mapping(&self, size: Size, state: &EditorState) -> Mapping {
+        let (base_scale, base_origin) = centered_mapping(self.reference, size);
+        let scale = (base_scale * state.zoom).max(0.0001);
+        let grow = scale - base_scale;
+        Mapping {
+            scale,
+            origin: Point::new(
+                base_origin.x - self.reference.0 as f32 * grow / 2.0 + state.pan.x,
+                base_origin.y - self.reference.1 as f32 * grow / 2.0 + state.pan.y,
+            ),
+        }
+    }
+
+    /// Zooms by `factor` while keeping the reference point under `local`
+    /// (canvas-local pixels) fixed.
+    fn zoom_at(&self, state: &mut EditorState, size: Size, local: Point, factor: f32) {
+        let before = self.mapping(size, state).unproject(local);
+        state.zoom = (state.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let projected = self.mapping(size, state).project(before.0, before.1);
+        state.pan.x += local.x - projected.x;
+        state.pan.y += local.y - projected.y;
     }
 
     fn handle_at(&self, x: f64, y: f64, threshold: f64) -> Option<Corner> {
@@ -139,7 +190,7 @@ impl canvas::Program<Message> for RegionEditor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
-        let mapping = self.mapping(bounds.size());
+        let mapping = self.mapping(bounds.size(), state);
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let local = cursor.position_in(bounds)?;
@@ -153,32 +204,77 @@ impl canvas::Program<Message> for RegionEditor {
                 state.drag = Some(DragState {
                     kind,
                     start: (x, y),
-                    anchor: (x.clamp(0.0, self.session.0), y.clamp(0.0, self.session.1)),
+                    anchor: (
+                        x.clamp(0.0, self.reference.0),
+                        y.clamp(0.0, self.reference.1),
+                    ),
                     orig: self.src,
                     mapping,
                 });
                 Some(canvas::Action::capture())
             }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+                let local = cursor.position_in(bounds)?;
+                state.drag = Some(DragState {
+                    kind: DragKind::Pan {
+                        screen_start: local,
+                        pan_start: state.pan,
+                    },
+                    start: (0.0, 0.0),
+                    anchor: (0.0, 0.0),
+                    orig: self.src,
+                    mapping,
+                });
+                Some(canvas::Action::capture())
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let dy = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => *y,
+                    mouse::ScrollDelta::Pixels { y, .. } => *y / 40.0,
+                };
+                if dy == 0.0 {
+                    return None;
+                }
+                let local = cursor
+                    .position_in(bounds)
+                    .unwrap_or_else(|| Point::new(bounds.width / 2.0, bounds.height / 2.0));
+                self.zoom_at(state, bounds.size(), local, 1.1_f32.powf(dy));
+                Some(canvas::Action::request_redraw().and_capture())
+            }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(drag) = &state.drag else {
                     return None;
                 };
+                if let DragKind::Pan {
+                    screen_start,
+                    pan_start,
+                } = drag.kind
+                {
+                    let local = cursor.position_in(bounds)?;
+                    state.pan = Point::new(
+                        pan_start.x + (local.x - screen_start.x),
+                        pan_start.y + (local.y - screen_start.y),
+                    );
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
                 let Some(local) = cursor.position_in(bounds) else {
                     return Some(canvas::Action::capture());
                 };
                 let (x, y) = drag.mapping.unproject(local);
                 let src = match drag.kind {
-                    DragKind::Move => move_to(self.session, drag.orig, (x, y), drag.start),
+                    DragKind::Move => move_to(self.reference, drag.orig, (x, y), drag.start),
                     DragKind::Resize(corner) => {
-                        resize_corner(self.session, drag.orig, corner, x, y)
+                        resize_corner(self.reference, drag.orig, corner, x, y)
                     }
-                    DragKind::Create => create_rect(self.session, drag.anchor, (x, y)),
+                    DragKind::Create => create_rect(self.reference, drag.anchor, (x, y)),
+                    DragKind::Pan { .. } => unreachable!(),
                 };
                 Some(canvas::Action::publish(Message::RegionDrag { src }).and_capture())
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle)) => {
                 if state.drag.take().is_some() {
-                    Some(canvas::Action::capture())
+                    Some(canvas::Action::request_redraw().and_capture())
                 } else {
                     None
                 }
@@ -196,21 +292,49 @@ impl canvas::Program<Message> for RegionEditor {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let mapping = state
-            .drag
-            .as_ref()
-            .map(|drag| drag.mapping)
-            .unwrap_or_else(|| self.mapping(bounds.size()));
+        let mapping = self.mapping(bounds.size(), state);
 
         let origin = mapping.project(0.0, 0.0);
-        let size = mapping.size(self.session.0, self.session.1);
+        let size = mapping.size(self.reference.0, self.reference.1);
         frame.fill_rectangle(origin, size, style::bg());
-        draw_grid(&mut frame, &mapping, self.session);
+        draw_grid(&mut frame, &mapping, self.reference);
+        if let Some(handle) = &self.image {
+            frame.draw_image(Rectangle::new(origin, size), Image::new(handle.clone()));
+        }
         frame.stroke_rectangle(
             origin,
             size,
             Stroke::default().with_color(style::border_strong()),
         );
+
+        for guide in &self.guides {
+            let top_left = mapping.project(guide.rect[0], guide.rect[1]);
+            let guide_size = mapping.size(guide.rect[2], guide.rect[3]);
+            let color = if guide.highlight {
+                style::accent_strong()
+            } else {
+                Color {
+                    a: 0.55,
+                    ..style::text_color()
+                }
+            };
+            frame.stroke_rectangle(
+                top_left,
+                guide_size,
+                Stroke::default()
+                    .with_color(color)
+                    .with_width(if guide.highlight { 2.0 } else { 1.0 }),
+            );
+            if guide_size.width >= 42.0 {
+                frame.fill_text(Text {
+                    content: guide.name.clone(),
+                    position: Point::new(top_left.x + 2.0, top_left.y - 2.0),
+                    color,
+                    size: Pixels(10.0),
+                    ..Text::default()
+                });
+            }
+        }
 
         let [x, y, w, h] = self.src;
         let top_left = mapping.project(x, y);
@@ -273,9 +397,10 @@ impl canvas::Program<Message> for RegionEditor {
                 DragKind::Move => mouse::Interaction::Grabbing,
                 DragKind::Resize(corner) => resize_interaction(corner),
                 DragKind::Create => mouse::Interaction::Crosshair,
+                DragKind::Pan { .. } => mouse::Interaction::Grabbing,
             };
         }
-        let mapping = self.mapping(bounds.size());
+        let mapping = self.mapping(bounds.size(), state);
         if let Some(point) = cursor.position_in(bounds) {
             let (x, y) = mapping.unproject(point);
             let threshold = (HANDLE_PX / mapping.scale.max(0.001) as f64).max(1.0);
@@ -292,10 +417,11 @@ impl canvas::Program<Message> for RegionEditor {
 }
 
 /// A small non-interactive preview of the chosen source region, the
-/// "raw output" check: it crops the same reference grid to `src`.
+/// "raw output" check: it crops the reference image/grid to `src`.
 pub struct RegionPreview {
-    pub session: (f64, f64),
+    pub reference: (f64, f64),
     pub src: [f64; 4],
+    pub image: Option<Handle>,
 }
 
 impl canvas::Program<Message> for RegionPreview {
@@ -322,10 +448,26 @@ impl canvas::Program<Message> for RegionPreview {
             (bounds.width - fitted.width) / 2.0,
             (bounds.height - fitted.height) / 2.0,
         );
-        let mapping = Mapping { scale, origin };
         frame.fill_rectangle(origin, fitted, style::bg());
-        // Draw the crop's slice of the session grid, shifted to the crop origin.
-        draw_grid_offset(&mut frame, &mapping, self.session, [x, y, w, h], fitted);
+        if let Some(handle) = &self.image {
+            // Draw the full reference at this scale, shifted so the crop's
+            // top-left lands on the preview's top-left, clipped to the crop.
+            let full = Size::new(
+                self.reference.0 as f32 * scale,
+                self.reference.1 as f32 * scale,
+            );
+            let full_origin = Point::new(origin.x - x as f32 * scale, origin.y - y as f32 * scale);
+            frame.with_clip(Rectangle::new(origin, fitted), |frame| {
+                frame.draw_image(
+                    Rectangle::new(full_origin, full),
+                    Image::new(handle.clone()),
+                );
+            });
+        } else {
+            // Draw the crop's slice of the reference grid.
+            let mapping = Mapping { scale, origin };
+            draw_grid_offset(&mut frame, &mapping, self.reference, self.src, fitted);
+        }
         frame.stroke_rectangle(
             origin,
             fitted,
@@ -336,9 +478,9 @@ impl canvas::Program<Message> for RegionPreview {
 }
 
 /// A "nice" grid step: about ten divisions along the longer axis, rounded to a
-/// power of ten times 1/2/5, and never smaller than 8 session pixels.
-fn grid_step(session: (f64, f64)) -> f64 {
-    let longest = session.0.max(session.1).max(1.0);
+/// power of ten times 1/2/5, and never smaller than 8 reference pixels.
+fn grid_step(reference: (f64, f64)) -> f64 {
+    let longest = reference.0.max(reference.1).max(1.0);
     let raw = longest / 10.0;
     let magnitude = 10f64.powf(raw.log10().floor());
     let normalized = raw / magnitude;
@@ -354,38 +496,38 @@ fn grid_step(session: (f64, f64)) -> f64 {
     (nice * magnitude).max(8.0)
 }
 
-fn draw_grid(frame: &mut Frame, mapping: &Mapping, session: (f64, f64)) {
-    let step = grid_step(session);
+fn draw_grid(frame: &mut Frame, mapping: &Mapping, reference: (f64, f64)) {
+    let step = grid_step(reference);
     let color = Color {
         a: 0.14,
         ..style::text_color()
     };
-    let height = mapping.size(0.0, session.1).height;
-    let width = mapping.size(session.0, 0.0).width;
+    let height = mapping.size(0.0, reference.1).height;
+    let width = mapping.size(reference.0, 0.0).width;
     let mut x = 0.0;
-    while x <= session.0 {
+    while x <= reference.0 {
         let top = mapping.project(x, 0.0);
         frame.fill_rectangle(top, Size::new(1.0, height), color);
         x += step;
     }
     let mut y = 0.0;
-    while y <= session.1 {
+    while y <= reference.1 {
         let left = mapping.project(0.0, y);
         frame.fill_rectangle(left, Size::new(width, 1.0), color);
         y += step;
     }
 }
 
-/// The grid inside a source crop: lines are drawn at their absolute session
+/// The grid inside a source crop: lines are drawn at their absolute reference
 /// positions but projected relative to the crop's top-left corner.
 fn draw_grid_offset(
     frame: &mut Frame,
     mapping: &Mapping,
-    session: (f64, f64),
+    reference: (f64, f64),
     src: [f64; 4],
     fitted: Size,
 ) {
-    let step = grid_step(session);
+    let step = grid_step(reference);
     let color = Color {
         a: 0.14,
         ..style::text_color()
@@ -419,39 +561,38 @@ fn draw_grid_offset(
     }
 }
 
-/// Clamps a source rect into the session frame, keeping a positive size.
-pub fn clamp_src(session: (f64, f64), src: [f64; 4]) -> [f64; 4] {
-    let w = src[2].max(MIN_SIZE).min(session.0.max(MIN_SIZE));
-    let h = src[3].max(MIN_SIZE).min(session.1.max(MIN_SIZE));
-    let x = src[0].clamp(0.0, (session.0 - w).max(0.0));
-    let y = src[1].clamp(0.0, (session.1 - h).max(0.0));
+/// Clamps a source rect into the reference frame, keeping a positive size.
+pub fn clamp_src(reference: (f64, f64), src: [f64; 4]) -> [f64; 4] {
+    let w = src[2].max(MIN_SIZE).min(reference.0.max(MIN_SIZE));
+    let h = src[3].max(MIN_SIZE).min(reference.1.max(MIN_SIZE));
+    let x = src[0].clamp(0.0, (reference.0 - w).max(0.0));
+    let y = src[1].clamp(0.0, (reference.1 - h).max(0.0));
     [x, y, w, h]
 }
 
 /// Moves the whole rectangle so its top-left lands at `orig` plus the pointer
-/// delta, clamped inside the session.
+/// delta, clamped inside the reference frame.
 fn move_to(
-    session: (f64, f64),
+    reference: (f64, f64),
     orig: [f64; 4],
     pointer: (f64, f64),
     start: (f64, f64),
 ) -> [i32; 4] {
     let [x, y, w, h] = orig;
     let next = [x + (pointer.0 - start.0), y + (pointer.1 - start.1), w, h];
-    round_src(clamp_src(session, next))
+    round_src(clamp_src(reference, next))
 }
 
 /// Drags one corner to `(px, py)`, keeping the opposite corner fixed.
 fn resize_corner(
-    session: (f64, f64),
+    reference: (f64, f64),
     orig: [f64; 4],
     corner: Corner,
     px: f64,
     py: f64,
 ) -> [i32; 4] {
     let [x, y, w, h] = orig;
-    let (left, top, right, bottom) = (x, y, x + w, y + h);
-    let (mut left, mut top, mut right, mut bottom) = (left, top, right, bottom);
+    let (mut left, mut top, mut right, mut bottom) = (x, y, x + w, y + h);
     match corner {
         Corner::TopLeft => {
             left = px;
@@ -470,24 +611,24 @@ fn resize_corner(
             bottom = py;
         }
     }
-    let x0 = left.min(right).clamp(0.0, session.0);
-    let y0 = top.min(bottom).clamp(0.0, session.1);
-    let x1 = left.max(right).clamp(0.0, session.0);
-    let y1 = top.max(bottom).clamp(0.0, session.1);
+    let x0 = left.min(right).clamp(0.0, reference.0);
+    let y0 = top.min(bottom).clamp(0.0, reference.1);
+    let x1 = left.max(right).clamp(0.0, reference.0);
+    let y1 = top.max(bottom).clamp(0.0, reference.1);
     round_src(clamp_src(
-        session,
+        reference,
         [x0, y0, (x1 - x0).max(MIN_SIZE), (y1 - y0).max(MIN_SIZE)],
     ))
 }
 
 /// A rectangle between two corners of a fresh drag.
-fn create_rect(session: (f64, f64), a: (f64, f64), b: (f64, f64)) -> [i32; 4] {
-    let x0 = a.0.min(b.0).clamp(0.0, session.0);
-    let y0 = a.1.min(b.1).clamp(0.0, session.1);
-    let x1 = a.0.max(b.0).clamp(0.0, session.0);
-    let y1 = a.1.max(b.1).clamp(0.0, session.1);
+fn create_rect(reference: (f64, f64), a: (f64, f64), b: (f64, f64)) -> [i32; 4] {
+    let x0 = a.0.min(b.0).clamp(0.0, reference.0);
+    let y0 = a.1.min(b.1).clamp(0.0, reference.1);
+    let x1 = a.0.max(b.0).clamp(0.0, reference.0);
+    let y1 = a.1.max(b.1).clamp(0.0, reference.1);
     round_src(clamp_src(
-        session,
+        reference,
         [x0, y0, (x1 - x0).max(MIN_SIZE), (y1 - y0).max(MIN_SIZE)],
     ))
 }
@@ -502,12 +643,12 @@ fn round_src(src: [f64; 4]) -> [i32; 4] {
 }
 
 /// Moves a source rect by a whole-pixel delta (arrow keys), clamped inside the
-/// session; the size is unchanged.
-pub fn nudge_src(session: (i32, i32), src: [i32; 4], dx: i32, dy: i32) -> [i32; 4] {
-    let w = src[2].max(1).min(session.0.max(1));
-    let h = src[3].max(1).min(session.1.max(1));
-    let x = (src[0] + dx).clamp(0, (session.0 - w).max(0));
-    let y = (src[1] + dy).clamp(0, (session.1 - h).max(0));
+/// reference frame; the size is unchanged.
+pub fn nudge_src(reference: (i32, i32), src: [i32; 4], dx: i32, dy: i32) -> [i32; 4] {
+    let w = src[2].max(1).min(reference.0.max(1));
+    let h = src[3].max(1).min(reference.1.max(1));
+    let x = (src[0] + dx).clamp(0, (reference.0 - w).max(0));
+    let y = (src[1] + dy).clamp(0, (reference.1 - h).max(0));
     [x, y, w, h]
 }
 
@@ -515,21 +656,21 @@ pub fn nudge_src(session: (i32, i32), src: [i32; 4], dx: i32, dy: i32) -> [i32; 
 mod tests {
     use super::*;
 
-    fn session() -> (f64, f64) {
+    fn reference() -> (f64, f64) {
         (1920.0, 1080.0)
     }
 
     #[test]
     fn a_move_keeps_the_size_and_stays_inside() {
         let moved = move_to(
-            session(),
+            reference(),
             [100.0, 100.0, 200.0, 100.0],
             (150.0, 140.0),
             (100.0, 100.0),
         );
         assert_eq!(moved, [150, 140, 200, 100]);
         let pinned = move_to(
-            session(),
+            reference(),
             [100.0, 100.0, 200.0, 100.0],
             (-5000.0, 5000.0),
             (100.0, 100.0),
@@ -540,7 +681,7 @@ mod tests {
     #[test]
     fn resizing_the_bottom_right_keeps_the_top_left() {
         let resized = resize_corner(
-            session(),
+            reference(),
             [100.0, 100.0, 200.0, 100.0],
             Corner::BottomRight,
             500.0,
@@ -552,7 +693,7 @@ mod tests {
     #[test]
     fn resizing_the_top_left_keeps_the_bottom_right() {
         let resized = resize_corner(
-            session(),
+            reference(),
             [100.0, 100.0, 200.0, 100.0],
             Corner::TopLeft,
             50.0,
@@ -564,7 +705,7 @@ mod tests {
     #[test]
     fn resizing_never_goes_below_one_pixel_or_outside() {
         let resized = resize_corner(
-            session(),
+            reference(),
             [100.0, 100.0, 200.0, 100.0],
             Corner::BottomRight,
             5000.0,
@@ -578,18 +719,18 @@ mod tests {
 
     #[test]
     fn a_new_drag_normalizes_its_corners() {
-        let created = create_rect(session(), (400.0, 300.0), (100.0, 100.0));
+        let created = create_rect(reference(), (400.0, 300.0), (100.0, 100.0));
         assert_eq!(created, [100, 100, 300, 200]);
     }
 
     #[test]
-    fn a_new_drag_clamps_to_the_session() {
-        let created = create_rect(session(), (-100.0, -100.0), (3000.0, 2000.0));
+    fn a_new_drag_clamps_to_the_reference() {
+        let created = create_rect(reference(), (-100.0, -100.0), (3000.0, 2000.0));
         assert_eq!(created, [0, 0, 1920, 1080]);
     }
 
     #[test]
-    fn the_arrow_nudge_stays_inside_the_session() {
+    fn the_arrow_nudge_stays_inside_the_reference() {
         assert_eq!(
             nudge_src((1920, 1080), [100, 100, 200, 100], 10, -10),
             [110, 90, 200, 100]
@@ -615,7 +756,7 @@ mod tests {
 
     #[test]
     fn clamp_keeps_a_positive_size() {
-        let clamped = clamp_src(session(), [10.0, 10.0, 0.0, -5.0]);
+        let clamped = clamp_src(reference(), [10.0, 10.0, 0.0, -5.0]);
         assert_eq!(clamped, [10.0, 10.0, 1.0, 1.0]);
     }
 }

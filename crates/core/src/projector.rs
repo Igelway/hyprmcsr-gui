@@ -192,15 +192,23 @@ pub struct ClientOptions {
     pub force_unicode_font: bool,
 }
 
+/// The largest GUI scale the window offers: `max(1, min(⌊W/320⌋, ⌊H/240⌋))`.
+/// This is `calculateScaleFactor(0, …)` in 1.16.1, the cap the GUI-scale button
+/// cycles up to.
+pub fn max_gui_scale(window_w: u32, window_h: u32) -> u32 {
+    (window_w / 320).min(window_h / 240).max(1)
+}
+
 /// The effective GUI scale: the configured ceiling, lowered while the
 /// framebuffer is too small (1.16.1 counts down while `W/s >= 320` and
-/// `H/s >= 240`). `0` (auto) starts at the vanilla maximum 4.
+/// `H/s >= 240`). `0` (auto) starts at the window's maximum ([`max_gui_scale`]),
+/// not at a fixed 4: Auto is the largest scale the window allows.
 ///
 /// Like `calculateScaleFactor` in 1.16.1, `forceUnicodeFont` then raises an
 /// odd scale to the next even one, because the Unicode glyphs are 2 px wide.
 pub fn effective_gui_scale(window_w: u32, window_h: u32, options: ClientOptions) -> u32 {
     let mut scale = if options.gui_scale == 0 {
-        4
+        max_gui_scale(window_w, window_h)
     } else {
         options.gui_scale.max(1)
     };
@@ -282,6 +290,134 @@ pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
         // window.
         coords: Rect::new(s, 90 * s, 212 * s, 19 * s),
     }
+}
+
+/// A user-supplied reference frame for the region picker, e.g. a 1920×1080
+/// screenshot captured at GUI scale 3. Selections are drawn in these pixels and
+/// then converted to the current mode's `src`; the screenshot pixels are never
+/// stored as coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceFrame {
+    pub width: u32,
+    pub height: u32,
+    pub gui_scale: u32,
+}
+
+/// How a selection made on the reference frame maps into a mode window.
+///
+/// This is the *source* anchor of the crop, not the placement anchor on the
+/// projector monitor ([`crate::config::ProjectorAnchor`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceAnchor {
+    /// The same pixel rect in every mode (top-left fixed).
+    Fixed,
+    /// GUI-scaled: the top-left text and counters, `rect2 = rect · s2/s1`.
+    Scale,
+    /// Framebuffer-anchored to the right/bottom edge: the margins to those
+    /// edges are kept, the size never changes (the profiler pie).
+    RightBottom,
+    /// Recomputed from the mode size, ignoring the selection (the centred
+    /// `eyeZoom` strip). `game` uses its own band rule.
+    Centered,
+}
+
+impl SourceAnchor {
+    /// The anchor a built-in widget's crop follows, or `Fixed` for a custom
+    /// widget the user drew freely.
+    pub fn for_widget(name: &str) -> Self {
+        match name {
+            "eCounter" | "cCounter" | "coords" => Self::Scale,
+            "pie" | "piePercent" => Self::RightBottom,
+            "eyeZoom" | "game" => Self::Centered,
+            _ => Self::Fixed,
+        }
+    }
+}
+
+fn scale_rect(rect: [i64; 4], factor: f64) -> [i64; 4] {
+    let axis = |value: i64| (value as f64 * factor).round() as i64;
+    [
+        axis(rect[0]),
+        axis(rect[1]),
+        axis(rect[2]).max(1),
+        axis(rect[3]).max(1),
+    ]
+}
+
+/// Maps a selection in reference pixels to the current mode's `src` in
+/// game-window pixels. The mode's effective GUI scale `mode_scale` is passed in
+/// so this stays the only formula; callers get it from
+/// [`effective_gui_scale`].
+///
+/// The result may lie partly outside the mode window for a framebuffer-anchored
+/// selection in a narrow mode (e.g. a pie in a < 330 px window); the caller
+/// warns and clips it with [`clip_to_mode`] instead of storing an invalid rect.
+pub fn reference_to_mode(
+    selection: [i64; 4],
+    anchor: SourceAnchor,
+    reference: ReferenceFrame,
+    mode: (u32, u32),
+    mode_scale: u32,
+) -> [i64; 4] {
+    let [x, y, w, h] = selection;
+    let (w1, h1) = (reference.width as i64, reference.height as i64);
+    let (w2, h2) = (mode.0 as i64, mode.1 as i64);
+    match anchor {
+        SourceAnchor::Fixed => [x, y, w.max(1), h.max(1)],
+        SourceAnchor::Scale => scale_rect(
+            selection,
+            mode_scale.max(1) as f64 / reference.gui_scale.max(1) as f64,
+        ),
+        SourceAnchor::RightBottom => [
+            w2 - (w1 - (x + w)) - w,
+            h2 - (h1 - (y + h)) - h,
+            w.max(1),
+            h.max(1),
+        ],
+        SourceAnchor::Centered => {
+            let eye_h = h2.min(1300);
+            [(w2 - 30) / 2, (h2 - eye_h) / 2, 30, eye_h]
+        }
+    }
+}
+
+/// The inverse of [`reference_to_mode`], used only to show the computed mode
+/// rects on the reference image. Centred crops are re-centred in the reference
+/// space.
+pub fn mode_to_reference(
+    rect: [i64; 4],
+    anchor: SourceAnchor,
+    reference: ReferenceFrame,
+    mode: (u32, u32),
+    mode_scale: u32,
+) -> [i64; 4] {
+    let [x, y, w, h] = rect;
+    let (w1, h1) = (reference.width as i64, reference.height as i64);
+    let (w2, h2) = (mode.0 as i64, mode.1 as i64);
+    match anchor {
+        SourceAnchor::Fixed => [x, y, w.max(1), h.max(1)],
+        SourceAnchor::Scale => scale_rect(
+            rect,
+            reference.gui_scale.max(1) as f64 / mode_scale.max(1) as f64,
+        ),
+        SourceAnchor::RightBottom => [x + (w1 - w2), y + (h1 - h2), w, h],
+        SourceAnchor::Centered => {
+            let eye_h = h1.min(1300);
+            [(w1 - 30) / 2, (h1 - eye_h) / 2, 30, eye_h]
+        }
+    }
+}
+
+/// Clamps a mapped `src` rect to the mode window, keeping a positive size. The
+/// caller compares the result with the input to warn when a framebuffer-anchored
+/// selection had to be clipped.
+pub fn clip_to_mode(mode: (u32, u32), rect: [i64; 4]) -> [i64; 4] {
+    let (mode_w, mode_h) = (mode.0 as i64, mode.1 as i64);
+    let x = rect[0].clamp(0, mode_w.max(0));
+    let y = rect[1].clamp(0, mode_h.max(0));
+    let w = rect[2].max(1).min((mode_w - x).max(1));
+    let h = rect[3].max(1).min((mode_h - y).max(1));
+    [x, y, w, h]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1428,6 +1564,161 @@ mod tests {
         // A scale the window clamps down to 1 is still odd, so it also doubles:
         // that is what 1.16.1 does with the Unicode font.
         assert_eq!(effective_gui_scale(350, 750, unicode(3)), 2);
+    }
+
+    #[test]
+    fn the_auto_scale_is_the_window_maximum() {
+        // Auto is `max(1, min(W/320, H/240))`, not a fixed 4.
+        assert_eq!(scale(2560, 1440, 0), 6);
+        assert_eq!(scale(3840, 2160, 0), 9);
+        assert_eq!(scale(1920, 1080, 0), 4);
+        assert_eq!(scale(350, 750, 0), 1);
+        assert_eq!(scale(384, 16384, 0), 1);
+        // A selected value still clamps down to what the window allows.
+        assert_eq!(scale(1920, 1080, 6), 4);
+        assert_eq!(scale(2560, 1440, 3), 3);
+        // The Unicode bump happens after the clamp.
+        let unicode = |gui_scale| ClientOptions {
+            gui_scale,
+            force_unicode_font: true,
+        };
+        assert_eq!(effective_gui_scale(3840, 2160, unicode(0)), 10);
+    }
+
+    fn reference() -> ReferenceFrame {
+        ReferenceFrame {
+            width: 1920,
+            height: 1080,
+            gui_scale: 3,
+        }
+    }
+
+    #[test]
+    fn a_gui_selection_scales_with_the_gui_scale() {
+        // E counter on the 1080p/s3 reference → GUI (14,38,23,7); independent
+        // of the mode window size.
+        let selection = [42, 114, 69, 21];
+        for mode in [(384, 16384), (350, 750), (1920, 420)] {
+            assert_eq!(
+                reference_to_mode(selection, SourceAnchor::Scale, reference(), mode, 1),
+                [14, 38, 23, 7],
+                "mode {mode:?}"
+            );
+        }
+        assert_eq!(
+            reference_to_mode(selection, SourceAnchor::Scale, reference(), (1920, 1080), 2),
+            [28, 76, 46, 14]
+        );
+    }
+
+    #[test]
+    fn a_right_bottom_selection_keeps_its_margins_and_size() {
+        // Pie on the reference: margins 11 to the right, 231 to the bottom.
+        let selection = [1590, 680, 319, 169];
+        assert_eq!(
+            reference_to_mode(
+                selection,
+                SourceAnchor::RightBottom,
+                reference(),
+                (384, 16384),
+                1
+            ),
+            [54, 15984, 319, 169]
+        );
+        assert_eq!(
+            reference_to_mode(
+                selection,
+                SourceAnchor::RightBottom,
+                reference(),
+                (350, 750),
+                1
+            ),
+            [20, 350, 319, 169]
+        );
+        assert_eq!(
+            reference_to_mode(
+                selection,
+                SourceAnchor::RightBottom,
+                reference(),
+                (1920, 420),
+                1
+            ),
+            [1590, 20, 319, 169]
+        );
+    }
+
+    #[test]
+    fn a_centred_selection_is_recomputed_from_the_mode() {
+        let eye = |mode, scale| {
+            reference_to_mode(
+                [0, 0, 1, 1],
+                SourceAnchor::Centered,
+                reference(),
+                mode,
+                scale,
+            )
+        };
+        assert_eq!(eye((384, 16384), 1), [177, 7542, 30, 1300]);
+        assert_eq!(eye((350, 750), 1), [160, 0, 30, 750]);
+        assert_eq!(eye((1920, 420), 1), [945, 0, 30, 420]);
+    }
+
+    #[test]
+    fn a_fixed_selection_keeps_its_pixels() {
+        assert_eq!(
+            reference_to_mode(
+                [42, 114, 69, 21],
+                SourceAnchor::Fixed,
+                reference(),
+                (384, 16384),
+                2
+            ),
+            [42, 114, 69, 21]
+        );
+    }
+
+    #[test]
+    fn a_narrow_mode_can_push_a_right_bottom_selection_negative() {
+        let rect = reference_to_mode(
+            [1590, 680, 319, 169],
+            SourceAnchor::RightBottom,
+            reference(),
+            (300, 750),
+            1,
+        );
+        assert!(rect[0] < 0, "{rect:?}");
+        let clipped = clip_to_mode((300, 750), rect);
+        assert!(
+            clipped[0] >= 0 && clipped[0] + clipped[2] <= 300,
+            "{clipped:?}"
+        );
+    }
+
+    #[test]
+    fn the_display_mapping_round_trips_the_modes() {
+        // The inverse is only for drawing the computed rects on the reference.
+        let selection = [42, 114, 69, 21];
+        for mode in [(384, 16384), (350, 750), (1920, 420)] {
+            let mode_rect = reference_to_mode(selection, SourceAnchor::Scale, reference(), mode, 1);
+            assert_eq!(
+                mode_to_reference(mode_rect, SourceAnchor::Scale, reference(), mode, 1),
+                selection,
+                "mode {mode:?}"
+            );
+        }
+        let pie = [1590, 680, 319, 169];
+        let mode_rect =
+            reference_to_mode(pie, SourceAnchor::RightBottom, reference(), (350, 750), 1);
+        assert_eq!(
+            mode_to_reference(
+                mode_rect,
+                SourceAnchor::RightBottom,
+                reference(),
+                (350, 750),
+                1
+            ),
+            pie
+        );
     }
 
     #[test]

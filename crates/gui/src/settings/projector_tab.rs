@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use iced::keyboard;
+use iced::widget::image::Handle;
 use iced::widget::{
     Stack, button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, space,
     text, text_input, toggler,
@@ -11,7 +12,7 @@ use serde_json::Value;
 
 use crate::app::{self, Shared};
 use crate::projector_editor::{self, ProjectorEditor, WidgetBox, resize_scale, scale_size};
-use crate::region_picker::{RegionEditor, RegionPreview};
+use crate::region_picker::{Guide, RegionEditor, RegionPreview};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
@@ -19,7 +20,7 @@ use hyprmcsr_core::config::{
     CustomWidget, ModeConfig, ModeProjector, Monitors, Profile, ProjectorAnchor, ProjectorConfig,
     ProjectorLayout, ProjectorWidget,
 };
-use hyprmcsr_core::projector::{self, ClientOptions, Geometry};
+use hyprmcsr_core::projector::{self, ClientOptions, Geometry, SourceAnchor};
 use hyprmcsr_core::protocol::MonitorInfo;
 
 fn widget(name: &str) -> ProjectorWidget {
@@ -566,6 +567,65 @@ impl std::fmt::Display for CursorChoice {
     }
 }
 
+/// How a crop selected on the reference frame maps into the current mode's
+/// `src`. This is separate from [`AnchorChoice`], which places the widget on the
+/// projector monitor. The reference selection itself is never persisted as
+/// screenshot pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SourceAnchorChoice {
+    /// The same pixel rect in every mode (a hand-picked crop).
+    #[default]
+    Fixed,
+    /// GUI-scaled: the top-left text and counters.
+    Scale,
+    /// Framebuffer-anchored to the right/bottom edge (the profiler pie).
+    RightBottom,
+    /// Recomputed from the mode size (the centred EyeZoom strip).
+    Centered,
+}
+
+impl SourceAnchorChoice {
+    const ALL: [SourceAnchorChoice; 4] = [
+        SourceAnchorChoice::Fixed,
+        SourceAnchorChoice::Scale,
+        SourceAnchorChoice::RightBottom,
+        SourceAnchorChoice::Centered,
+    ];
+
+    fn for_widget(name: &str) -> Self {
+        match SourceAnchor::for_widget(name) {
+            SourceAnchor::Fixed => SourceAnchorChoice::Fixed,
+            SourceAnchor::Scale => SourceAnchorChoice::Scale,
+            SourceAnchor::RightBottom => SourceAnchorChoice::RightBottom,
+            SourceAnchor::Centered => SourceAnchorChoice::Centered,
+        }
+    }
+
+    fn anchor(self) -> SourceAnchor {
+        match self {
+            SourceAnchorChoice::Fixed => SourceAnchor::Fixed,
+            SourceAnchorChoice::Scale => SourceAnchor::Scale,
+            SourceAnchorChoice::RightBottom => SourceAnchor::RightBottom,
+            SourceAnchorChoice::Centered => SourceAnchor::Centered,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SourceAnchorChoice::Fixed => "Fixed pixels",
+            SourceAnchorChoice::Scale => "GUI scale (top-left text)",
+            SourceAnchorChoice::RightBottom => "Right/bottom margin (pie)",
+            SourceAnchorChoice::Centered => "Centred (EyeZoom)",
+        }
+    }
+}
+
+impl std::fmt::Display for SourceAnchorChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CustomWidgetForm {
     pub original: Option<String>,
@@ -611,6 +671,8 @@ pub struct RegionForm {
     pub new: bool,
     pub name: String,
     pub src: String,
+    /// How the reference-frame selection maps into the mode's `src`.
+    pub source_anchor: SourceAnchorChoice,
     pub anchor: AnchorChoice,
     pub offset: String,
     pub zoom: String,
@@ -623,6 +685,7 @@ impl Default for RegionForm {
             new: false,
             name: String::new(),
             src: String::new(),
+            source_anchor: SourceAnchorChoice::Fixed,
             anchor: AnchorChoice::Center,
             offset: String::new(),
             zoom: String::new(),
@@ -737,6 +800,14 @@ pub struct Tab {
     session_height: String,
     editor_width: String,
     editor_height: String,
+    /// Optional user screenshot used as the region picker's working surface.
+    /// UI-local only: never written to the profile.
+    reference_path: String,
+    reference_width: String,
+    reference_height: String,
+    reference_scale: String,
+    reference_image: Option<Handle>,
+    reference_error: Option<String>,
 }
 
 impl Default for Tab {
@@ -774,6 +845,12 @@ impl Default for Tab {
             session_height: String::new(),
             editor_width: String::new(),
             editor_height: String::new(),
+            reference_path: String::new(),
+            reference_width: "1920".to_string(),
+            reference_height: "1080".to_string(),
+            reference_scale: "3".to_string(),
+            reference_image: None,
+            reference_error: None,
         }
     }
 }
@@ -861,6 +938,13 @@ pub enum Message {
     RegionOffset(String),
     RegionZoom(String),
     RegionSize(String),
+    RegionSourceAnchor(SourceAnchorChoice),
+    RegionReferencePick,
+    RegionReferencePicked(Result<Option<PathBuf>, String>),
+    RegionReferenceClear,
+    RegionReferenceWidth(String),
+    RegionReferenceHeight(String),
+    RegionReferenceScale(String),
     RegionDrag {
         src: [i32; 4],
     },
@@ -901,6 +985,7 @@ impl Tab {
         self.region_form = RegionForm::default();
         self.region_widget.clear();
         self.region_error = None;
+        self.reference_error = None;
     }
 
     #[cfg(test)]
@@ -1114,6 +1199,129 @@ impl Tab {
     fn preview_gui_scale(&self, data: &Data, monitors: &[MonitorInfo]) -> u32 {
         let (window_w, window_h) = self.preview_window(data, monitors);
         projector::effective_gui_scale(window_w, window_h, self.client_options)
+    }
+
+    /// The reference frame the picker draws. Without a user screenshot this is
+    /// the session frame itself, so the picker keeps the previous behaviour and
+    /// the reference↔mode mapping is the identity.
+    fn reference_frame_result(
+        &self,
+        data: &Data,
+        monitors: &[MonitorInfo],
+    ) -> Result<projector::ReferenceFrame, String> {
+        let (window_w, window_h) = self.preview_window(data, monitors);
+        let window_scale = self.preview_gui_scale(data, monitors);
+        if self.reference_path.trim().is_empty() {
+            return Ok(projector::ReferenceFrame {
+                width: window_w,
+                height: window_h,
+                gui_scale: window_scale,
+            });
+        }
+        let width = self
+            .reference_width
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "Reference width must be a whole number.".to_string())?;
+        let height = self
+            .reference_height
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "Reference height must be a whole number.".to_string())?;
+        if width == 0 || height == 0 {
+            return Err("Reference width and height must be positive.".to_string());
+        }
+        let max = projector::max_gui_scale(width, height);
+        let scale = self
+            .reference_scale
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "Reference GUI scale must be a whole number.".to_string())?;
+        if scale == 0 || scale > max {
+            return Err(format!(
+                "GUI scale {scale} is not available at {width}×{height}; use 1..{max} (Auto is {max})."
+            ));
+        }
+        Ok(projector::ReferenceFrame {
+            width,
+            height,
+            gui_scale: scale,
+        })
+    }
+
+    fn reference_frame(&self, data: &Data, monitors: &[MonitorInfo]) -> projector::ReferenceFrame {
+        match self.reference_frame_result(data, monitors) {
+            Ok(frame) => frame,
+            Err(_) => projector::ReferenceFrame {
+                width: self.preview_window(data, monitors).0,
+                height: self.preview_window(data, monitors).1,
+                gui_scale: self.preview_gui_scale(data, monitors),
+            },
+        }
+    }
+
+    /// Repopulate the picker after a reference-frame change: existing widgets
+    /// are reseeded from their mode `src`, a new crop is clamped to the new
+    /// reference bounds.
+    fn refresh_reference(&mut self, data: &Data, monitors: &[MonitorInfo]) {
+        self.reference_error = self.reference_frame_result(data, monitors).err();
+        if !self.region_open {
+            return;
+        }
+        let name = self.region_widget.clone();
+        if self.region_form.new {
+            if let Ok(src) = self.region_src_value() {
+                let frame = self.reference_frame(data, monitors);
+                let clipped = projector::clip_to_mode(
+                    (frame.width, frame.height),
+                    [src[0] as i64, src[1] as i64, src[2] as i64, src[3] as i64],
+                );
+                self.region_form.src = rect_text(Some([
+                    clipped[0] as i32,
+                    clipped[1] as i32,
+                    clipped[2] as i32,
+                    clipped[3] as i32,
+                ]));
+            }
+        } else if !name.is_empty() {
+            self.load_region_form(data, monitors, &name);
+        }
+    }
+
+    /// The synthetic guides: every built-in (except the game band) mapped back
+    /// into reference pixels, with the selected widget highlighted.
+    fn reference_guides(
+        &self,
+        data: &Data,
+        monitors: &[MonitorInfo],
+        highlight: &str,
+    ) -> Vec<Guide> {
+        let Some(draft) = self.active_draft() else {
+            return Vec::new();
+        };
+        let (geometry, gui_scale) = self.preview_geometry(data, monitors);
+        let reference = self.reference_frame(data, monitors);
+        let mode = geometry.window;
+        projector::widget_specs(&setup_selection(draft), &geometry, gui_scale)
+            .iter()
+            .filter(|spec| spec.name() != "game")
+            .map(|spec| {
+                let [x, y, w, h] = spec.source_rect();
+                let anchor = SourceAnchorChoice::for_widget(spec.name()).anchor();
+                let rect =
+                    projector::mode_to_reference([x, y, w, h], anchor, reference, mode, gui_scale);
+                Guide {
+                    name: spec.name().to_string(),
+                    rect: [
+                        rect[0] as f64,
+                        rect[1] as f64,
+                        rect[2] as f64,
+                        rect[3] as f64,
+                    ],
+                    highlight: spec.name() == highlight,
+                }
+            })
+            .collect()
     }
 
     fn projector_on_game_monitor(&self, data: &Data, virtual_mode: bool) -> bool {
@@ -1393,13 +1601,38 @@ impl Tab {
             self.region_form = RegionForm::default();
             return;
         };
-        let src = self
+        let mode_src = self
             .region_source_rect(data, monitors, name)
             .unwrap_or([0, 0, 100, 100]);
+        let source_anchor = SourceAnchorChoice::for_widget(name);
+        let reference = self.reference_frame(data, monitors);
+        let (mode_w, mode_h) = self.preview_window(data, monitors);
+        let mode_scale = self.preview_gui_scale(data, monitors);
+        let reference_rect = projector::mode_to_reference(
+            [
+                mode_src[0] as i64,
+                mode_src[1] as i64,
+                mode_src[2] as i64,
+                mode_src[3] as i64,
+            ],
+            source_anchor.anchor(),
+            reference,
+            (mode_w, mode_h),
+            mode_scale,
+        );
+        let reference_rect =
+            projector::clip_to_mode((reference.width, reference.height), reference_rect);
+        let src = [
+            reference_rect[0] as i32,
+            reference_rect[1] as i32,
+            reference_rect[2] as i32,
+            reference_rect[3] as i32,
+        ];
         self.region_form = RegionForm {
             new: false,
             name: name.to_string(),
             src: rect_text(Some(src)),
+            source_anchor,
             anchor: AnchorChoice::from_anchor(widget.anchor),
             offset: pair_text(widget.offset),
             zoom: zoom_text(widget.zoom),
@@ -1408,19 +1641,16 @@ impl Tab {
         self.region_widget = name.to_string();
     }
 
-    /// A fresh custom widget: a central quarter of the session, anchor centre.
+    /// A fresh custom widget: a central quarter of the reference, anchor centre.
     fn load_new_region(&mut self, data: &Data, monitors: &[MonitorInfo]) {
-        let (w, h) = self.preview_window(data, monitors);
-        let src = [
-            (w as i32) / 4,
-            (h as i32) / 4,
-            (w as i32 / 2).max(1),
-            (h as i32 / 2).max(1),
-        ];
+        let reference = self.reference_frame(data, monitors);
+        let (w, h) = (reference.width as i32, reference.height as i32);
+        let src = [w / 4, h / 4, (w / 2).max(1), (h / 2).max(1)];
         self.region_form = RegionForm {
             new: true,
             name: String::new(),
             src: rect_text(Some(src)),
+            source_anchor: SourceAnchorChoice::Fixed,
             anchor: AnchorChoice::Center,
             offset: String::new(),
             zoom: String::new(),
@@ -1461,6 +1691,7 @@ impl Tab {
         self.load_region_form(data, monitors, &selected);
         self.region_open = true;
         self.region_error = None;
+        self.reference_error = self.reference_frame_result(data, monitors).err();
         let mode = self.mode.clone();
         self.region_snapshot = self.active_draft().cloned().map(|draft| (mode, draft));
     }
@@ -1485,13 +1716,48 @@ impl Tab {
 
     /// Applies the region form to the active mode draft. A new custom widget is
     /// created when `region_form.new` is set. On success the picker closes with
-    /// Done semantics; the profile itself is still written by Save.
+    /// Done semantics; the profile itself is still written by Save. The
+    /// reference-frame selection is converted to the mode's `src` here; a
+    /// framebuffer-anchored selection that does not fit the mode is clipped and
+    /// reported back as a warning.
     fn apply_region_picker(
         &mut self,
         data: &mut Data,
         monitors: &[MonitorInfo],
-    ) -> Result<(), &'static str> {
-        let src = self.region_src_value()?;
+    ) -> Result<Option<String>, &'static str> {
+        if !self.region_form.new && self.region_widget == "game" {
+            return Err("game is centred automatically; edit the mode size on the Modes tab.");
+        }
+        let selection = self.region_src_value()?;
+        let reference = self.reference_frame(data, monitors);
+        let (mode_w, mode_h) = self.preview_window(data, monitors);
+        let mode_scale = self.preview_gui_scale(data, monitors);
+        let mapped = projector::reference_to_mode(
+            [
+                selection[0] as i64,
+                selection[1] as i64,
+                selection[2] as i64,
+                selection[3] as i64,
+            ],
+            self.region_form.source_anchor.anchor(),
+            reference,
+            (mode_w, mode_h),
+            mode_scale,
+        );
+        let clipped = projector::clip_to_mode((mode_w, mode_h), mapped);
+        let warning = (clipped != mapped).then(|| {
+            format!(
+                "The selection does not fit the {mode_w}×{mode_h} mode; it was clipped to \
+                 {}×{} at ({}, {}).",
+                clipped[2], clipped[3], clipped[0], clipped[1]
+            )
+        });
+        let src = [
+            clipped[0] as i32,
+            clipped[1] as i32,
+            clipped[2] as i32,
+            clipped[3] as i32,
+        ];
         let anchor = self.region_form.anchor.anchor();
         let offset = parse_i32_list::<2>(&self.region_form.offset, "Use x,y (two whole numbers).")?;
         let zoom = parse_u32_pair(&self.region_form.zoom)?;
@@ -1585,16 +1851,16 @@ impl Tab {
         self.refresh_editor_size_fields(data, monitors);
         self.region_open = false;
         self.region_form = RegionForm::default();
-        Ok(())
+        Ok(warning)
     }
 
     fn nudge_region(&mut self, data: &Data, monitors: &[MonitorInfo], dx: i32, dy: i32) {
-        let session = self.preview_window(data, monitors);
-        let session = (session.0 as i32, session.1 as i32);
-        let current = self
-            .region_src_value()
-            .unwrap_or([0, 0, session.0.max(1), session.1.max(1)]);
-        let moved = crate::region_picker::nudge_src(session, current, dx, dy);
+        let reference = self.reference_frame(data, monitors);
+        let reference = (reference.width as i32, reference.height as i32);
+        let current =
+            self.region_src_value()
+                .unwrap_or([0, 0, reference.0.max(1), reference.1.max(1)]);
+        let moved = crate::region_picker::nudge_src(reference, current, dx, dy);
         self.region_form.src = rect_text(Some(moved));
     }
 
@@ -1617,7 +1883,7 @@ impl Tab {
             }
             keyboard::Key::Named(keyboard::key::Named::Enter) => {
                 match self.apply_region_picker(data, monitors) {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.region_error = None;
                     }
                     Err(message) => {
@@ -2094,9 +2360,14 @@ impl Tab {
                 Task::none()
             }
             Message::RegionApply => match self.apply_region_picker(data, monitors) {
-                Ok(()) => {
+                Ok(warning) => {
                     self.region_error = None;
-                    Task::none()
+                    match warning {
+                        Some(warning) => {
+                            shared.warn_settings(SettingsTab::Projector, "projector.region", warning)
+                        }
+                        None => Task::none(),
+                    }
                 }
                 Err(message) => {
                     self.region_error = Some(message.to_string());
@@ -2166,6 +2437,67 @@ impl Tab {
             Message::RegionSize(value) => {
                 self.region_error = None;
                 self.region_form.size = value;
+                Task::none()
+            }
+            Message::RegionSourceAnchor(value) => {
+                self.region_error = None;
+                self.region_form.source_anchor = value;
+                Task::none()
+            }
+            Message::RegionReferencePick => match FileDialog::detect() {
+                Some(dialog) => {
+                    let start = dialog_start_dir(&self.reference_path);
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || dialog.run(&start))
+                                .await
+                                .unwrap_or_else(|err| {
+                                    Err(format!("file dialog worker failed: {err}"))
+                                })
+                        },
+                        Message::RegionReferencePicked,
+                    )
+                    .map(app_message)
+                }
+                None => shared.fail_settings(
+                    SettingsTab::Projector,
+                    "projector.region",
+                    "No system file dialog (kdialog/zenity) is available to choose a reference image.",
+                ),
+            },
+            Message::RegionReferencePicked(result) => {
+                match result {
+                    Ok(Some(path)) => {
+                        self.reference_path = path.display().to_string();
+                        self.reference_image = Some(Handle::from_path(path));
+                        self.reference_error = None;
+                        self.refresh_reference(data, monitors);
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.reference_error = Some(error),
+                }
+                Task::none()
+            }
+            Message::RegionReferenceClear => {
+                self.reference_path.clear();
+                self.reference_image = None;
+                self.reference_error = None;
+                self.refresh_reference(data, monitors);
+                Task::none()
+            }
+            Message::RegionReferenceWidth(value) => {
+                self.reference_width = value;
+                self.refresh_reference(data, monitors);
+                Task::none()
+            }
+            Message::RegionReferenceHeight(value) => {
+                self.reference_height = value;
+                self.refresh_reference(data, monitors);
+                Task::none()
+            }
+            Message::RegionReferenceScale(value) => {
+                self.reference_scale = value;
+                self.refresh_reference(data, monitors);
                 Task::none()
             }
             Message::RegionDrag { src } => {
@@ -2346,12 +2678,14 @@ impl Tab {
                 .into();
         }
         let (session_w, session_h) = self.preview_window(data, monitors);
-        let session = (session_w as f64, session_h as f64);
+        let session_scale = self.preview_gui_scale(data, monitors);
+        let frame = self.reference_frame(data, monitors);
+        let reference = (frame.width as f64, frame.height as f64);
         let src = self.region_src_value().unwrap_or([
             0,
             0,
-            session_w.max(1) as i32,
-            session_h.max(1) as i32,
+            frame.width.max(1) as i32,
+            frame.height.max(1) as i32,
         ]);
         let src_f = [
             src[0] as f64,
@@ -2359,22 +2693,26 @@ impl Tab {
             src[2].max(1) as f64,
             src[3].max(1) as f64,
         ];
+        let guides = self.reference_guides(data, monitors, &self.region_widget);
         let editor = RegionEditor {
-            session,
+            reference,
             src: src_f,
             label: format!("{}×{}", src[2], src[3]),
+            image: self.reference_image.clone(),
+            guides,
         };
-        let reference = RegionPreview {
-            session,
+        let preview = RegionPreview {
+            reference,
             src: src_f,
+            image: self.reference_image.clone(),
         };
 
         let panel_width = 340.0;
         let padding = 18.0;
         let gap = 16.0;
         let available_width = (window.width - panel_width - gap - padding * 4.0).max(280.0);
-        let viewport = (available_width, (window.height - 190.0).max(220.0));
-        let fitted = projector_editor::canvas_size(session, viewport, 1.0);
+        let viewport = (available_width, (window.height - 280.0).max(220.0));
+        let fitted = projector_editor::canvas_size(reference, viewport, 1.0);
         let reference_canvas = container(
             canvas(editor)
                 .width(Length::Fixed(fitted.width))
@@ -2383,7 +2721,7 @@ impl Tab {
         .width(Length::Fill)
         .align_x(Alignment::Center);
         let preview = container(
-            canvas(reference)
+            canvas(preview)
                 .width(Length::Fixed(220.0))
                 .height(Length::Fixed(140.0)),
         )
@@ -2457,28 +2795,79 @@ impl Tab {
             .into()
         };
 
-        let left = column![
+        let reference_controls = row![
+            button(text("Choose image…"))
+                .on_press(Message::RegionReferencePick)
+                .style(style::secondary_button),
+            button(text("Clear"))
+                .on_press(Message::RegionReferenceClear)
+                .style(style::secondary_button),
+            column![
+                t_muted("W×H×s").size(10),
+                row![
+                    text_input("1920", &self.reference_width)
+                        .on_input(Message::RegionReferenceWidth)
+                        .width(Length::Fixed(58.0)),
+                    text_input("1080", &self.reference_height)
+                        .on_input(Message::RegionReferenceHeight)
+                        .width(Length::Fixed(58.0)),
+                    text_input("3", &self.reference_scale)
+                        .on_input(Message::RegionReferenceScale)
+                        .width(Length::Fixed(40.0)),
+                ]
+                .spacing(4),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let reference_label = if self.reference_path.trim().is_empty() {
+            "synthetic session frame".to_string()
+        } else {
+            Path::new(self.reference_path.trim())
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.reference_path.clone())
+        };
+
+        let left =
+            column![
             row![
-                text("Session reference").size(15),
+                text("Reference image").size(15),
                 space::horizontal(),
-                t_muted(format!("{session_w}×{session_h} px")).size(11),
+                t_muted(format!("{}×{} px · s{}", frame.width, frame.height, frame.gui_scale))
+                    .size(11),
             ]
             .align_y(Alignment::Center),
-            t_muted(
-                "Drag on the reference to draw a new source rectangle, drag inside to move \
-                 it, drag a corner to resize. Arrow keys nudge (Shift = 10 px). Esc cancels, \
-                 Enter applies.",
-            )
+            t_muted(format!(
+                "Session {session_w}×{session_h} · GUI scale {session_scale} (options.txt). \
+                 Reference: {reference_label}. The computed guides are authoritative; the \
+                 image is only a visual aid."
+            ))
             .size(11),
+            reference_controls,
+            if let Some(error) = &self.reference_error {
+                t_warn(error.clone()).size(11)
+            } else {
+                t_muted(
+                    "Scroll to zoom, drag with the middle mouse button to pan. Drag on the \
+                     canvas to draw, inside to move, a corner to resize; arrow keys nudge \
+                     (Shift = 10 px). Esc cancels, Enter applies.",
+                )
+                .size(11)
+            },
             reference_canvas,
             t_muted(format!(
-                "Source {}×{} px at ({}, {}). The crop is stored as the widget's src.",
+                "Selection {}×{} at ({}, {}) in reference pixels. It is converted to the mode's \
+                 src on Apply; screenshot pixels are never stored.",
                 src[2], src[3], src[0], src[1]
             ))
             .size(11),
         ]
-        .spacing(10)
-        .width(Length::Fill);
+            .spacing(10)
+            .width(Length::Fill);
 
         let mut right = column![
             row![
@@ -2506,8 +2895,20 @@ impl Tab {
             .spacing(8),
             name_field,
             column![
-                t_muted("Source rect (x,y,w,h)"),
+                t_muted("Source rect (x,y,w,h) in reference pixels"),
                 text_input("0, 0, 50, 20", &self.region_form.src).on_input(Message::RegionSrc),
+            ]
+            .spacing(4),
+            column![
+                t_muted("Source mapping (reference → mode src)"),
+                pick_list(
+                    SourceAnchorChoice::ALL,
+                    Some(self.region_form.source_anchor),
+                    Message::RegionSourceAnchor,
+                )
+                .width(Length::Fill)
+                .style(style::dropdown)
+                .menu_style(style::dropdown_menu),
             ]
             .spacing(4),
             row![
@@ -5325,5 +5726,106 @@ mod tests {
 
         assert!(tab.is_region_picker_open());
         assert!(tab.region_error.is_some());
+    }
+
+    fn sized_mode(size: &str, widget_name: &str) -> ModeConfig {
+        ModeConfig {
+            size: Some(size.into()),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: widget_name.into(),
+                    ..ProjectorWidget::default()
+                }],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        }
+    }
+
+    fn reference_tab() -> Tab {
+        Tab {
+            reference_path: "/tmp/reference.png".into(),
+            reference_width: "1920".into(),
+            reference_height: "1080".into(),
+            reference_scale: "3".into(),
+            ..Tab::default()
+        }
+    }
+
+    #[test]
+    fn a_reference_selection_maps_back_to_the_mode_src() {
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            sized_mode("384x16384", "eCounter"),
+        )]));
+        let mut tab = reference_tab();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+        // The computed boat-eye E counter (14,38,23,7) shows on the s=3
+        // reference as (42,114,69,21).
+        assert_eq!(tab.region_form.src, "42, 114, 69, 21");
+
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("42, 114, 69, 21".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionSourceAnchor(SourceAnchorChoice::Scale),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let widget = tab.mode_drafts["boat"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "eCounter")
+            .unwrap();
+        assert_eq!(widget.src, Some([14, 38, 23, 7]));
+    }
+
+    #[test]
+    fn a_narrow_mode_clips_a_right_bottom_selection_with_a_warning() {
+        let mut data = data_with(profile_with_modes(&[(
+            "narrow",
+            sized_mode("300x750", "pie"),
+        )]));
+        let mut tab = reference_tab();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+        let _ = update(
+            &mut tab,
+            Message::RegionSourceAnchor(SourceAnchorChoice::RightBottom),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert!(
+            shared.notice_text().contains("clipped"),
+            "{}",
+            shared.notice_text()
+        );
+
+        let widget = tab.mode_drafts["narrow"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "pie")
+            .unwrap();
+        let src = widget.src.unwrap();
+        assert_eq!(src[0], 0, "{src:?}");
+        assert!(src[0] + src[2] <= 300, "{src:?}");
     }
 }
