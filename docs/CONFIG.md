@@ -407,24 +407,55 @@ nothing. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
 widgets, positions, background, custom widgets, virtual output and layout. The
-tab itself shows no inline preview; the **Open editor** button opens a larger
-popup for that mode: drag widgets to move them, drag a corner handle or type a
-width/height to change the integer `zoom`. Resizing never edits `src` (the
-crop); it only changes the output size, so the result snaps to whole multiples
-of the source rect. `game` is shown as a fixed, centred widget and cannot be
-moved or resized; its size follows the mode geometry. Custom widgets have a
-Duplicate action that creates a uniquely named copy. The editor preview scales
-the whole projector monitor at one fixed aspect ratio and stays centred as its
-size changes; `eyeZoom` keeps its intentional Y compression (`30x1300` ->
-`616x810` at 1080p). The preview window defaults to the session/game monitor's
-resolution (a pixel mode size overrides it), while the projector output stays
-the separate Output choice. The preview size is preview-only; the runtime reads
-`guiScale` from `options.txt`, the editor exposes no GUI-scale control, and no
-editor setting is written into the mode. The background `Choose...` button uses
-the desktop's file dialog (`kdialog` on KDE, otherwise `zenity`/`qarma`/
-`matedialog` when present) and falls back to the in-app picker.
-Done keeps edits in the tab, Cancel restores the state from when the popup was
-opened, and Save writes the profile. The
+tab itself shows no inline preview; the **Open editor** button opens a real,
+separate top-level window for that mode (not a modal overlay over Settings). It
+has its own title bar so it can be moved and resized on its own, and it is a
+normal window, not always-on-top. Opening it again focuses the existing window
+instead of opening a second one. Drag widgets to move them, drag a corner
+handle or type a width/height to change the output size. Resizing keeps the
+widget's current width:height ratio: one axis drives the other, so a box is
+never stretched. It never edits `src` (the crop); it only changes the output
+size, which is stored as an explicit `size` in 1-pixel steps (the viewer can
+draw fractional magnification). `game` is shown as a fixed, centred widget and
+cannot be moved or resized; its size follows the mode geometry. `eyeZoom` keeps
+its computed compressed panel and is not resized from the preview (the Advanced
+zoom fields can still override it); an explicit `anchor`/`offset` moves that
+panel without changing its computed size, so it never falls back to the raw
+30×1300 strip. The pie keeps its current 1:2 ratio. Custom
+widgets have a Duplicate action that creates a uniquely named copy. Anchored
+and custom widgets are drawn at the exact `widget_specs` + `place` result from
+the core (same `dst`, target size and source size); the editor does not use a
+separate preview cascade for them. The editor preview scales the whole
+projector monitor at one uniform scale on both axes and centres the letterbox,
+so resizing the window or moving the preview-size slider never stretches or
+drifts the picture. The only intentional exceptions are `eyeZoom`'s Y
+compression (`30x1300` -> `616x810` at 1080p) and the pie's fractional size.
+
+The editor keeps two resolutions apart. **Session** is the game window/source
+geometry; **Output** is the projector monitor from the Output section, where the
+panes land. It shows both, for example `Session 1920×1080 · Output 2560×1440`.
+The session resolution defaults from, in order: an explicit pixel
+`modeSwitch.*.size`, the running game window's geometry, the game monitor's
+**Session layout** mode under Monitors, the game monitor's current mode, and
+only then the output. The session size therefore never silently becomes the
+projector output. The output resolution likewise prefers that output's Session
+layout mode over its current/restore desktop mode, so a 1080p session on a
+1440p-capable monitor previews 1080p instead of the 1440p desktop mode. Because
+the game monitor can still run a 1440p desktop mode while the session is 1080p,
+the editor also has an explicit session width×height control; its **Apply**
+button sets a UI-local preview override and **Auto** clears it. That override
+is preview-only: it is never written into the mode or profile, and `Save` does
+not persist it. The runtime still reads `guiScale` from `options.txt`, the
+editor exposes no GUI-scale control, and no editor setting is written into the
+mode. The background
+`Choose...` button uses the desktop's file dialog (`kdialog` on KDE, otherwise
+`zenity`/`qarma`/`matedialog` when present) and falls back to the in-app
+picker, which stays inside the editor window.
+
+Done or closing the editor window keeps the edits in the tab, Cancel restores
+the state from when the editor was opened, and Save writes the profile. Closing
+the Settings window also closes the editor window (with Done semantics, so
+pending edits stay in the tab). The
 Output section holds Monitor, FPS and the global on/off switch. Turning the
 switch off hides the per-mode editor and writes only `enabled: false`; it never
 clears or rewrites a mode setup. The built-in presets are a read-only GUI
@@ -552,13 +583,15 @@ to the mode that owns the entry:
 | `anchor` | `center`, `topLeft`, `topRight`, `bottomLeft` or `bottomRight` of the monitor; takes the widget out of the automatic layout |
 | `offset` | `[x, y]` in 1080p pixels, scaled by `monitorH / 1080` and rounded; only with `anchor` |
 | `zoom` | integer `[x, y]`; without `anchor` the automatic place stays and only the size changes |
+| `size` | explicit output `[w, h]` in projector pixels; takes precedence over `zoom` and allows fractional magnification, so the editor can resize in 1-px steps |
 | `overlayWidth` | labelled EyeZoom columns per side, default `12` |
 | `cursor` | include the compositor's pointer in this widget's capture |
 
 A `custom` widget has a `name`, an explicit `src`, an `anchor`, an optional
-`offset`, `zoom`, `overlayWidth` and `cursor`. Unknown widget names, `zoom`
-values below 1 and empty `src` rects are configuration errors, reported like
-profile errors.
+`offset`, `zoom`, `overlayWidth` and `cursor`. Unknown widget names, `zoom` or
+`size` values below 1 and empty `src` rects are configuration errors, reported
+like profile errors. `size` wins over `zoom` when both are present; the editor
+writes `size` for a fine resize and clears the entry's `zoom`.
 
 The `eyeZoom` ruler is generated for the pane's target size: one box per
 magnified source column, alternating pink/light blue, labels 1..12 per side and

@@ -335,11 +335,26 @@ pub struct WidgetSpec {
     anchor: Option<ProjectorAnchor>,
     offset: [i64; 2],
     zoom: Option<[u32; 2]>,
+    size: Option<[u32; 2]>,
 }
 
 impl WidgetSpec {
     fn target(&self, zoom: [u32; 2]) -> (i64, i64) {
+        if let Some([width, height]) = self.size {
+            return (width.max(1) as i64, height.max(1) as i64);
+        }
         (self.src.w * zoom[0] as i64, self.src.h * zoom[1] as i64)
+    }
+
+    /// The pane's `scale` and `size` fields: an explicit size replaces the
+    /// integer zoom entirely.
+    fn scale_or_size(&self, zoom: [u32; 2]) -> (Option<[u32; 2]>, Option<[i64; 2]>) {
+        if self.size.is_some() {
+            let (width, height) = self.target(zoom);
+            (None, Some([width, height]))
+        } else {
+            (Some(zoom), None)
+        }
     }
 
     /// The widget name, for read-only previews built from [`widget_specs`].
@@ -364,45 +379,78 @@ pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) 
         let name = &widget.name;
         let builtin = Builtin::from_name(name);
         let custom = setup.custom.iter().find(|custom| &custom.name == name);
-        let (mut src, mut cursor, overlay, mut overlay_width, mut anchor, mut offset, mut zoom) =
-            match (builtin, custom) {
-                (Some(Builtin::Game), _) => (band(geometry), true, None, None, None, [0, 0], None),
-                (Some(Builtin::EyeZoom), _) => (
-                    computed.eye_zoom,
-                    false,
-                    Some("eyezoom".to_string()),
-                    None,
-                    None,
-                    [0, 0],
-                    None,
-                ),
-                (Some(Builtin::Pie), _) => (computed.pie, false, None, None, None, [0, 0], None),
-                (Some(Builtin::PiePercent), _) => {
-                    (computed.pie_percent, false, None, None, None, [0, 0], None)
-                }
-                (Some(Builtin::ECounter), _) => {
-                    (computed.e_counter, false, None, None, None, [0, 0], None)
-                }
-                (Some(Builtin::CCounter), _) => {
-                    (computed.c_counter, false, None, None, None, [0, 0], None)
-                }
-                (Some(Builtin::Coords), _) => {
-                    (computed.coords, false, None, None, None, [0, 0], None)
-                }
-                (None, Some(custom)) => (
-                    Rect::from_array(custom.src),
-                    custom.cursor.unwrap_or(false),
-                    None,
-                    custom.overlay_width,
-                    Some(custom.anchor),
-                    custom
-                        .offset
-                        .map(|o| [o[0] as i64, o[1] as i64])
-                        .unwrap_or([0, 0]),
-                    custom.zoom,
-                ),
-                (None, None) => continue,
-            };
+        let (
+            mut src,
+            mut cursor,
+            overlay,
+            mut overlay_width,
+            mut anchor,
+            mut offset,
+            mut zoom,
+            mut size,
+        ) = match (builtin, custom) {
+            (Some(Builtin::Game), _) => {
+                (band(geometry), true, None, None, None, [0, 0], None, None)
+            }
+            (Some(Builtin::EyeZoom), _) => (
+                computed.eye_zoom,
+                false,
+                Some("eyezoom".to_string()),
+                None,
+                None,
+                [0, 0],
+                None,
+                None,
+            ),
+            (Some(Builtin::Pie), _) => (computed.pie, false, None, None, None, [0, 0], None, None),
+            (Some(Builtin::PiePercent), _) => (
+                computed.pie_percent,
+                false,
+                None,
+                None,
+                None,
+                [0, 0],
+                None,
+                None,
+            ),
+            (Some(Builtin::ECounter), _) => (
+                computed.e_counter,
+                false,
+                None,
+                None,
+                None,
+                [0, 0],
+                None,
+                None,
+            ),
+            (Some(Builtin::CCounter), _) => (
+                computed.c_counter,
+                false,
+                None,
+                None,
+                None,
+                [0, 0],
+                None,
+                None,
+            ),
+            (Some(Builtin::Coords), _) => {
+                (computed.coords, false, None, None, None, [0, 0], None, None)
+            }
+            (None, Some(custom)) => (
+                Rect::from_array(custom.src),
+                custom.cursor.unwrap_or(false),
+                None,
+                custom.overlay_width,
+                Some(custom.anchor),
+                custom
+                    .offset
+                    .map(|o| [o[0] as i64, o[1] as i64])
+                    .unwrap_or([0, 0]),
+                custom.zoom,
+                None,
+            ),
+            (None, None) => continue,
+        };
 
         if let Some(value) = widget.src {
             src = Rect::from_array(value);
@@ -422,6 +470,9 @@ pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) 
         if let Some(value) = widget.zoom {
             zoom = Some(value);
         }
+        if let Some(value) = widget.size {
+            size = Some(value);
+        }
         specs.push(WidgetSpec {
             name: name.clone(),
             builtin,
@@ -432,6 +483,7 @@ pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) 
             anchor,
             offset,
             zoom,
+            size,
         });
     }
     specs
@@ -681,19 +733,23 @@ fn place_pie_group(
     gap: i64,
 ) -> Option<Vec<(usize, PlacedPane)>> {
     let spec = &widgets[pie];
-    let (source_w, source_h) = (spec.src.w.max(1) as f64, (spec.src.h * 2).max(1) as f64);
-    let factor = (region.w as f64 * 0.8 / source_w)
-        .min(region.h as f64 * 0.8 / source_h)
-        .min(2.0);
-    // Below half size the chart is unreadable; the caller drops it with a
-    // warning instead.
-    if factor < 0.5 {
-        return None;
-    }
-    let size = [
-        (source_w * factor).round().max(1.0) as i64,
-        (source_h * factor).round().max(1.0) as i64,
-    ];
+    let size = if let Some([width, height]) = spec.size {
+        [width.max(1) as i64, height.max(1) as i64]
+    } else {
+        let (source_w, source_h) = (spec.src.w.max(1) as f64, (spec.src.h * 2).max(1) as f64);
+        let factor = (region.w as f64 * 0.8 / source_w)
+            .min(region.h as f64 * 0.8 / source_h)
+            .min(2.0);
+        // Below half size the chart is unreadable; the caller drops it with a
+        // warning instead.
+        if factor < 0.5 {
+            return None;
+        }
+        [
+            (source_w * factor).round().max(1.0) as i64,
+            (source_h * factor).round().max(1.0) as i64,
+        ]
+    };
     let legend = percent.and_then(|index| {
         stack_layout(widgets, &[index], region, gap)
             .map(|(k, (w, h))| (index, stack_zoom(&widgets[index], k), w, h))
@@ -810,12 +866,13 @@ fn place_spread(
 }
 
 fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane {
+    let (scale, size) = spec.scale_or_size(zoom);
     PlacedPane {
         name: spec.name.clone(),
         src: spec.src,
         dst,
-        scale: Some(zoom),
-        size: None,
+        scale,
+        size,
         cursor: spec.cursor,
         overlay: spec.overlay.clone(),
         overlay_width: spec.overlay_width,
@@ -841,19 +898,25 @@ pub fn place(
     let mut warnings = Vec::new();
     let mut placed: Vec<Option<PlacedPane>> = vec![None; widgets.len()];
 
-    // Explicit anchors (overrides and custom widgets) first.
+    // Explicit anchors (overrides and custom widgets) first. EyeZoom with an
+    // anchor but no explicit zoom is deferred: it keeps its computed panel
+    // size and is placed below once the free regions are known.
     for (index, spec) in widgets.iter().enumerate() {
+        if spec.builtin == Some(Builtin::EyeZoom) && spec.zoom.is_none() && spec.size.is_none() {
+            continue;
+        }
         let Some(anchor) = spec.anchor else {
             continue;
         };
         let zoom = spec.zoom.unwrap_or([1, 1]);
         let target = spec.target(zoom);
+        let (scale, size) = spec.scale_or_size(zoom);
         placed[index] = Some(PlacedPane {
             name: spec.name.clone(),
             src: spec.src,
             dst: anchored_dst(monitor, target, anchor, spec.offset),
-            scale: Some(zoom),
-            size: None,
+            scale,
+            size,
             cursor: spec.cursor,
             overlay: spec.overlay.clone(),
             overlay_width: spec.overlay_width,
@@ -872,7 +935,12 @@ pub fn place(
             .position(|spec| spec.builtin == Some(builtin) && spec.anchor.is_none())
     };
     let game_index = auto(Builtin::Game);
-    let eye_index = auto(Builtin::EyeZoom);
+    // EyeZoom keeps its computed panel size in both the automatic and the
+    // manually anchored case; only an explicit zoom takes it out of this block.
+    let eye_index = widgets.iter().position(|spec| {
+        spec.builtin == Some(Builtin::EyeZoom)
+            && (spec.anchor.is_none() || (spec.zoom.is_none() && spec.size.is_none()))
+    });
     let coords_index = auto(Builtin::Coords);
     let stacked: Vec<usize> = [
         Builtin::Pie,
@@ -891,6 +959,7 @@ pub fn place(
         let spec = &widgets[index];
         let zoom = spec.zoom.unwrap_or([1, 1]);
         let target = spec.target(zoom);
+        let (scale, size) = spec.scale_or_size(zoom);
         let dst = [
             (monitor.0 as i64 - target.0) / 2,
             (monitor.1 as i64 - target.1) / 2,
@@ -899,8 +968,8 @@ pub fn place(
             name: spec.name.clone(),
             src: spec.src,
             dst,
-            scale: Some(zoom),
-            size: None,
+            scale,
+            size,
             cursor: spec.cursor,
             overlay: spec.overlay.clone(),
             overlay_width: spec.overlay_width,
@@ -925,18 +994,30 @@ pub fn place(
         let spec = &widgets[index];
         if let Some(region) = regions.first().copied() {
             let panel = eyezoom_panel(region);
-            let (dst, scale, size) = if let Some(zoom) = spec.zoom {
+            let (dst, scale, size) = if spec.size.is_some() {
+                let (scale, size) = spec.scale_or_size(spec.zoom.unwrap_or([1, 1]));
+                ([panel.x, panel.y], scale, size)
+            } else if let Some(zoom) = spec.zoom {
                 ([panel.x, panel.y], Some(zoom), None)
+            } else if let Some(anchor) = spec.anchor {
+                (
+                    anchored_dst(monitor, (panel.w, panel.h), anchor, spec.offset),
+                    None,
+                    Some([panel.w, panel.h]),
+                )
             } else {
                 ([panel.x, panel.y], None, Some([panel.w, panel.h]))
             };
-            // The margin strip under the panel takes the coordinates.
-            below_eye = Some(Rect::new(
-                region.x,
-                panel.bottom(),
-                region.w,
-                region.bottom() - panel.bottom(),
-            ));
+            // The margin strip under the automatic panel takes the
+            // coordinates; a manually positioned panel does not reserve it.
+            below_eye = spec.anchor.is_none().then(|| {
+                Rect::new(
+                    region.x,
+                    panel.bottom(),
+                    region.w,
+                    region.bottom() - panel.bottom(),
+                )
+            });
             placed[index] = Some(PlacedPane {
                 name: spec.name.clone(),
                 src: spec.src,
@@ -1778,6 +1859,27 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_size_overrides_the_integer_zoom() {
+        let settings =
+            settings(r#"{"widgets": [{"name": "pie", "zoom": [1, 2], "size": [400, 300]}]}"#);
+        let geometry = boat_eye_geometry((1920, 1080));
+        let game = game_rect(&geometry, true, false);
+        let (panes, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &["eyeZoom", "pie"], &geometry, 1),
+            ProjectorLayout::Auto,
+        );
+        let pie = by_name(&panes, "pie");
+        // The explicit size wins over the integer zoom and is emitted as a
+        // fractional `size` pane, not a `scale`.
+        assert_eq!(pie.target_size(), [400, 300]);
+        assert_eq!(pie.size, Some([400, 300]));
+        assert_eq!(pie.scale, None);
+    }
+
+    #[test]
     fn a_centred_source_and_eyezoom_destination_are_kept() {
         let settings = ModeProjector::default();
         let geometry = boat_eye_geometry((1920, 1080));
@@ -1800,6 +1902,54 @@ mod tests {
         assert_eq!(eye.scale, None);
         assert_eq!(eye.overlay.as_deref(), Some("eyezoom"));
         assert_eq!(eye.overlay_box_height, Some(50));
+    }
+
+    #[test]
+    fn an_anchored_eye_zoom_moves_the_computed_panel() {
+        // An explicit anchor/offset moves the computed 616x810 panel instead
+        // of shrinking EyeZoom to its raw 30x1300 source strip.
+        let settings = settings(
+            r#"{"widgets": [{"name": "eyeZoom", "anchor": "bottomLeft", "offset": [0, 182]}]}"#,
+        );
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
+        assert_eq!(specs[0].anchor, Some(ProjectorAnchor::BottomLeft));
+        let game = game_rect(&geometry, true, false);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let eye = by_name(&placed, "eyeZoom");
+        // 616x810, pinned to the bottom-left corner with an offset of 182.
+        assert_eq!(eye.dst, [0, 88]);
+        assert_eq!(eye.size, Some([616, 810]));
+        assert_eq!(eye.target_size(), [616, 810]);
+        assert_eq!(eye.scale, None);
+    }
+
+    #[test]
+    fn an_explicit_eye_zoom_override_keeps_its_anchored_placement() {
+        let settings = settings(
+            r#"{"widgets": [{"name": "eyeZoom", "anchor": "bottomLeft", "offset": [0, 182], "zoom": [2, 2]}]}"#,
+        );
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
+        assert_eq!(specs[0].anchor, Some(ProjectorAnchor::BottomLeft));
+        let game = game_rect(&geometry, true, false);
+        let (placed, _) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let eye = by_name(&placed, "eyeZoom");
+        // src 30x1300 at 2x2, anchored bottom-left with offset [0, 182].
+        assert_eq!(eye.target_size(), [60, 2600]);
+        assert_eq!(eye.scale, Some([2, 2]));
     }
 
     #[test]

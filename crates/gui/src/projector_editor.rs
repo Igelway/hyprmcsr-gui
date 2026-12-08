@@ -40,7 +40,8 @@ pub struct WidgetBox {
     pub source_size: [f64; 2],
     /// The widget's configured anchor, when it already has one.
     pub anchor: Option<ProjectorAnchor>,
-    /// `game` is centred automatically and cannot be moved or resized.
+    /// `game` is centred automatically and cannot be moved or resized; the
+    /// computed EyeZoom panel is fixed in the same way.
     pub movable: bool,
     pub resizable: bool,
 }
@@ -286,11 +287,14 @@ impl canvas::Program<Message> for ProjectorEditor {
                             drag.size,
                             [world_x, world_y],
                         );
-                        let zoom = zoom_for_target(drag.source_size, target);
+                        // One uniform factor on both axes keeps the current
+                        // width:height ratio. The target is stored as pixel
+                        // dimensions, so the size can be changed in 1-px steps.
+                        let size = scale_size(drag.size, resize_scale(drag.size, target));
                         Some(
                             Action::publish(Message::PreviewResize {
                                 name: drag.name.clone(),
-                                zoom,
+                                size,
                             })
                             .and_capture(),
                         )
@@ -451,9 +455,33 @@ impl canvas::Program<Message> for ProjectorEditor {
     }
 }
 
+/// The uniform scale for a resize: the axis with the larger relative change
+/// drives both axes, so the widget keeps its current width:height ratio.
+pub fn resize_scale(current: [f64; 2], raw: [f64; 2]) -> f64 {
+    let ratio = |current: f64, raw: f64| {
+        if current > 0.0 { raw / current } else { 1.0 }
+    };
+    let sx = ratio(current[0], raw[0]);
+    let sy = ratio(current[1], raw[1]);
+    if (sx - 1.0).abs() >= (sy - 1.0).abs() {
+        sx
+    } else {
+        sy
+    }
+}
+
+/// Scales the current pixel size by one factor and rounds to whole pixels.
+/// Both axes use the same factor, so the widget keeps its width:height ratio
+/// (within one pixel) while the size can be adjusted in fine steps.
+pub fn scale_size(current: [f64; 2], scale: f64) -> [u32; 2] {
+    let axis = |value: f64| (value.max(1.0) * scale.max(0.0)).round().clamp(1.0, 4096.0) as u32;
+    [axis(current[0]), axis(current[1])]
+}
+
 /// Rounds a dragged target size to an integer zoom. `zoom` is the only size
 /// knob in the per-mode schema; `src` stays the source crop, so a resize must
 /// never rewrite it.
+#[cfg(test)]
 pub fn zoom_for_target(source: [f64; 2], target: [f64; 2]) -> [u32; 2] {
     let axis = |source: f64, target: f64| {
         if source <= 0.0 {
@@ -776,6 +804,41 @@ mod tests {
     }
 
     #[test]
+    fn scale_size_keeps_the_current_widget_aspect_in_fine_steps() {
+        // Square widgets stay square.
+        for factor in [0.5_f64, 1.0, 1.25, 2.0, 3.5] {
+            let size = scale_size([800.0, 800.0], factor);
+            assert_eq!(size[0], size[1], "square size became {size:?}");
+        }
+        // The pie's current 319x338 box scales proportionally in 1-px steps.
+        assert_eq!(scale_size([319.0, 338.0], 1.25), [399, 423]);
+        assert_eq!(scale_size([319.0, 338.0], 2.0), [638, 676]);
+        // A 1:2 box stays 1:2.
+        assert_eq!(scale_size([800.0, 1600.0], 1.25), [1000, 2000]);
+        // Shrinking never goes below one pixel.
+        assert_eq!(scale_size([400.0, 400.0], 0.0), [1, 1]);
+    }
+
+    #[test]
+    fn resize_scale_is_driven_by_the_axis_that_changed_most() {
+        // Only the width changes: it drives the scale.
+        assert!(close(
+            resize_scale([200.0, 80.0], [400.0, 80.0]) as f32,
+            2.0
+        ));
+        // Only the height changes: it drives the scale.
+        assert!(close(
+            resize_scale([200.0, 80.0], [200.0, 160.0]) as f32,
+            2.0
+        ));
+        // Both change: the larger relative change wins.
+        assert!(close(
+            resize_scale([200.0, 80.0], [300.0, 240.0]) as f32,
+            3.0
+        ));
+    }
+
+    #[test]
     fn freeze_zoom_only_freezes_whole_multiples() {
         assert_eq!(freeze_zoom([23.0, 7.0], [184.0, 56.0]), Some([8, 8]));
         assert_eq!(freeze_zoom([319.0, 169.0], [319.0, 338.0]), Some([1, 2]));
@@ -811,6 +874,40 @@ mod tests {
                 base.width / base.height
             ));
         }
+    }
+
+    #[test]
+    fn resizing_the_canvas_keeps_the_monitor_aspect() {
+        let monitor = (1920.0, 1080.0);
+        for available in [
+            (800.0, 600.0),
+            (400.0, 600.0),
+            (1200.0, 300.0),
+            (320.0, 240.0),
+        ] {
+            let fitted = fit_size(monitor, available);
+            assert!(close(fitted.width / fitted.height, 1920.0 / 1080.0));
+            assert!(fitted.width <= available.0 + 0.01);
+            assert!(fitted.height <= available.1 + 0.01);
+            for zoom in [0.5_f32, 1.0, 1.5, 2.0] {
+                let canvas = canvas_size(monitor, available, zoom);
+                assert!(close(canvas.width / canvas.height, 1920.0 / 1080.0));
+            }
+        }
+    }
+
+    #[test]
+    fn centered_mapping_letterboxes_both_axes_evenly() {
+        // Wider canvas than the monitor: the bars are on the left and right.
+        let (scale, origin) = centered_mapping((1920.0, 1080.0), Size::new(1000.0, 400.0));
+        assert!(close(scale, 400.0 / 1080.0));
+        assert!(close(origin.x, (1000.0 - 1920.0 * scale) / 2.0));
+        assert!(close(origin.y, 0.0));
+        // Taller canvas than the monitor: the bars are on the top and bottom.
+        let (scale, origin) = centered_mapping((1920.0, 1080.0), Size::new(800.0, 600.0));
+        assert!(close(scale, 800.0 / 1920.0));
+        assert!(close(origin.x, 0.0));
+        assert!(close(origin.y, (600.0 - 1080.0 * scale) / 2.0));
     }
 
     #[test]

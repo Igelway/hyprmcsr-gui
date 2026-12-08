@@ -7,7 +7,7 @@ use crate::client::{self, CallError, GuiSettings};
 use crate::data::{self, JarsInfo, ProfileEntry, Status};
 use crate::main_screen;
 use crate::notice::{Level, Notices, Origin, Place};
-use crate::settings::{self, SettingsTab};
+use crate::settings::{self, SettingsTab, projector_tab};
 use hyprmcsr_core::binary_watch::{self, BinaryWatch};
 use hyprmcsr_core::protocol::Request;
 
@@ -181,6 +181,8 @@ pub enum Message {
     WindowResized(window::Id, Size),
     OpenSettings,
     CloseSettings,
+    OpenProjectorEditor,
+    CloseProjectorEditor,
     Tick,
     Refresh,
     SwitchProfile(String),
@@ -201,6 +203,11 @@ pub enum Message {
 pub struct App {
     pub main_id: Option<window::Id>,
     pub settings_id: Option<window::Id>,
+    /// The projector editor is a real top-level window, not a modal overlay.
+    pub projector_editor_id: Option<window::Id>,
+    /// Last known size of the editor window; the preview computes its canvas
+    /// from this so the aspect stays fixed while the window is resized.
+    pub projector_editor_size: Size,
     pub shared: Shared,
     pub main: main_screen::Main,
     pub settings: settings::Settings,
@@ -251,7 +258,38 @@ pub(crate) fn core_tasks(profile: &str) -> Task<Message> {
 
 impl App {
     fn open_window_count(&self) -> usize {
-        usize::from(self.main_id.is_some()) + usize::from(self.settings_id.is_some())
+        usize::from(self.main_id.is_some())
+            + usize::from(self.settings_id.is_some())
+            + usize::from(self.projector_editor_id.is_some())
+    }
+
+    /// Opens the projector editor window, or focuses it when it is already
+    /// open. The editor never opens twice.
+    fn open_projector_editor(&mut self) -> Task<Message> {
+        if let Some(id) = self.projector_editor_id {
+            return window::gain_focus(id);
+        }
+        let settings = projector_editor_window_settings();
+        self.projector_editor_size = settings.size;
+        let (id, open) = window::open(settings);
+        self.projector_editor_id = Some(id);
+        open.map(Message::WindowOpened)
+    }
+
+    /// Closes the editor window if it is open. The tab keeps whatever edits it
+    /// already holds; callers decide whether a snapshot has to be restored.
+    fn close_projector_editor_window(&mut self) -> Task<Message> {
+        match self.projector_editor_id.take() {
+            Some(id) => window::close(id),
+            None => Task::none(),
+        }
+    }
+
+    /// The Settings window is going away: close the editor too and clear its
+    /// transient state. Done semantics apply, so pending edits stay in the tab.
+    fn close_settings_and_editor(&mut self) -> Task<Message> {
+        self.settings.close_projector_editor();
+        self.close_projector_editor_window()
     }
 
     pub fn new() -> (Self, Task<Message>) {
@@ -282,7 +320,9 @@ impl App {
     }
 
     pub fn title(&self, window: window::Id) -> String {
-        if Some(window) == self.settings_id {
+        if Some(window) == self.projector_editor_id {
+            "hyprmcsr — Projector editor".to_string()
+        } else if Some(window) == self.settings_id {
             "hyprmcsr — Settings".to_string()
         } else {
             "hyprmcsr".to_string()
@@ -294,7 +334,11 @@ impl App {
     }
 
     pub fn view(&self, window: window::Id) -> iced::Element<'_, Message> {
-        if Some(window) == self.settings_id {
+        if Some(window) == self.projector_editor_id {
+            self.settings
+                .projector_editor_view(self.projector_editor_size)
+                .map(Message::Settings)
+        } else if Some(window) == self.settings_id {
             self.settings.view(&self.shared).map(Message::Settings)
         } else {
             main_screen::view(&self.shared).map(Message::Main)
@@ -330,20 +374,24 @@ impl App {
         self.shared.profile = name;
         self.shared.persist_gui();
         self.settings.reset_for_profile();
+        let close_editor = self.close_projector_editor_window();
         if self.settings_id.is_some() {
             Task::batch([
+                close_editor,
                 core_tasks(&self.shared.profile),
                 settings::tasks(&self.shared.profile),
             ])
         } else {
-            core_tasks(&self.shared.profile)
+            Task::batch([close_editor, core_tasks(&self.shared.profile)])
         }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::WindowOpened(id) => {
-                let ours = Some(id) == self.main_id || Some(id) == self.settings_id;
+                let ours = Some(id) == self.main_id
+                    || Some(id) == self.settings_id
+                    || Some(id) == self.projector_editor_id;
                 if ours && self.shared.gui.float_window {
                     let expected = self.open_window_count();
                     std::thread::spawn(move || client::float_current(true, expected));
@@ -361,12 +409,24 @@ impl App {
                 }
                 if Some(id) == self.settings_id {
                     self.settings_id = None;
+                    // The editor belongs to Settings; closing Settings closes
+                    // it too and keeps the pending edits in the tab.
+                    return self.close_settings_and_editor();
+                }
+                if Some(id) == self.projector_editor_id {
+                    self.projector_editor_id = None;
+                    // A window-manager close behaves like Done: keep the edits
+                    // and drop the snapshot. Cancel is the explicit restore.
+                    self.settings.close_projector_editor();
                 }
                 Task::none()
             }
             Message::WindowResized(id, size) => {
                 if Some(id) == self.settings_id {
                     self.shared.settings_width = size.width;
+                }
+                if Some(id) == self.projector_editor_id {
+                    self.projector_editor_size = size;
                 }
                 Task::none()
             }
@@ -389,6 +449,8 @@ impl App {
                 Some(id) => window::close(id),
                 None => Task::none(),
             },
+            Message::OpenProjectorEditor => self.open_projector_editor(),
+            Message::CloseProjectorEditor => self.close_projector_editor_window(),
             Message::Tick => {
                 let now = Instant::now();
                 self.shared.notices.expire(now);
@@ -521,7 +583,29 @@ impl App {
             }
             Message::CopyToClipboard(text) => iced::clipboard::write(text),
             Message::Main(message) => self.main.update(message, &mut self.shared),
-            Message::Settings(message) => self.settings.update(message, &mut self.shared),
+            Message::Settings(message) => {
+                // The editor window follows the tab's open/close state. Done
+                // and Cancel both close the window; only Cancel restores the
+                // EditorOpen snapshot inside the tab.
+                let open = matches!(
+                    &message,
+                    settings::Message::ProjectorTab(projector_tab::Message::EditorOpen)
+                );
+                let close = matches!(
+                    &message,
+                    settings::Message::ProjectorTab(
+                        projector_tab::Message::EditorClose | projector_tab::Message::EditorCancel
+                    )
+                );
+                let task = self.settings.update(message, &mut self.shared);
+                if open {
+                    return Task::batch([task, Task::done(Message::OpenProjectorEditor)]);
+                }
+                if close {
+                    return Task::batch([task, Task::done(Message::CloseProjectorEditor)]);
+                }
+                task
+            }
         }
     }
 }
@@ -554,9 +638,25 @@ fn settings_window_settings() -> window::Settings {
     }
 }
 
+fn projector_editor_window_settings() -> window::Settings {
+    window::Settings {
+        size: iced::Size::new(1160.0, 800.0),
+        min_size: Some(iced::Size::new(820.0, 600.0)),
+        resizable: true,
+        decorations: true,
+        // A normal window: it is not always-on-top by default.
+        level: window::Level::Normal,
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: APP_ID.to_string(),
+            override_redirect: false,
+        },
+        ..window::Settings::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::main_window_settings;
+    use super::*;
 
     #[test]
     fn main_window_minimum_keeps_the_primary_actions_comfortable() {
@@ -565,5 +665,58 @@ mod tests {
         assert!(min.width >= 540.0, "minimum width is too narrow: {min:?}");
         assert!(settings.size.width >= min.width);
         assert!(settings.size.height >= min.height);
+    }
+
+    #[test]
+    fn the_projector_editor_window_is_a_normal_resizable_window() {
+        let settings = projector_editor_window_settings();
+        let min = settings.min_size.expect("editor window has a minimum size");
+        assert!(settings.resizable);
+        assert!(settings.decorations);
+        assert_eq!(settings.level, window::Level::Normal);
+        assert!(settings.size.width >= min.width);
+        assert!(settings.size.height >= min.height);
+    }
+
+    #[test]
+    fn opening_the_projector_editor_reuses_an_open_window() {
+        let mut app = App::default();
+        let _ = app.update(Message::OpenProjectorEditor);
+        let first = app
+            .projector_editor_id
+            .expect("the editor window was tracked");
+
+        let _ = app.update(Message::OpenProjectorEditor);
+        assert_eq!(app.projector_editor_id, Some(first));
+    }
+
+    #[test]
+    fn closing_the_projector_editor_clears_its_window_id() {
+        let mut app = App::default();
+        let _ = app.update(Message::OpenProjectorEditor);
+        assert!(app.projector_editor_id.is_some());
+
+        let id = app.projector_editor_id.unwrap();
+        let _ = app.update(Message::WindowClosed(id));
+        assert!(app.projector_editor_id.is_none());
+        assert!(!app.settings.projector_editor_open());
+    }
+
+    #[test]
+    fn done_and_cancel_route_to_a_window_close() {
+        for message in [
+            projector_tab::Message::EditorClose,
+            projector_tab::Message::EditorCancel,
+        ] {
+            let mut app = App::default();
+            let _ = app.update(Message::OpenProjectorEditor);
+            assert!(app.projector_editor_id.is_some());
+
+            // The tab handles Done/Cancel; the app queues the window close.
+            let _ = app.update(Message::Settings(settings::Message::ProjectorTab(message)));
+            let _ = app.update(Message::CloseProjectorEditor);
+            assert!(app.projector_editor_id.is_none());
+            assert!(!app.settings.projector_editor_open());
+        }
     }
 }
