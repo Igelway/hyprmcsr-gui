@@ -2330,13 +2330,12 @@ impl Tab {
         let setup = setup_selection(draft);
         let virtual_mode = self.effective_virtual(draft);
         let shows_game = names.iter().any(|name| name == "game");
-        let game = if virtual_mode && shows_game {
-            projector::game_rect(&geometry, true, false)
-        } else if !virtual_mode && self.projector_on_game_monitor(data, virtual_mode) {
-            projector::game_rect(&geometry, false, true)
-        } else {
-            None
-        };
+        let game = projector::reserved_game_rect(
+            &geometry,
+            virtual_mode,
+            shows_game,
+            self.projector_on_game_monitor(data, virtual_mode),
+        );
 
         let specs = projector::widget_specs(&setup, &geometry, gui_scale);
         let mut source_sizes: BTreeMap<String, [i64; 2]> = BTreeMap::new();
