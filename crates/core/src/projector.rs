@@ -473,16 +473,6 @@ pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) 
         if let Some(value) = widget.size {
             size = Some(value);
         }
-        // EyeZoom's size is the computed magnifier panel, not its 30x1300
-        // source strip. An anchor/offset without an explicit zoom/size would
-        // place the raw strip (for example after an old editor drag), so ignore
-        // it and let the automatic layout compute the panel. An explicit
-        // zoom/size is an intentional override and keeps the anchored
-        // placement.
-        if builtin == Some(Builtin::EyeZoom) && zoom.is_none() && size.is_none() {
-            anchor = None;
-            offset = [0, 0];
-        }
         specs.push(WidgetSpec {
             name: name.clone(),
             builtin,
@@ -908,8 +898,13 @@ pub fn place(
     let mut warnings = Vec::new();
     let mut placed: Vec<Option<PlacedPane>> = vec![None; widgets.len()];
 
-    // Explicit anchors (overrides and custom widgets) first.
+    // Explicit anchors (overrides and custom widgets) first. EyeZoom with an
+    // anchor but no explicit zoom is deferred: it keeps its computed panel
+    // size and is placed below once the free regions are known.
     for (index, spec) in widgets.iter().enumerate() {
+        if spec.builtin == Some(Builtin::EyeZoom) && spec.zoom.is_none() && spec.size.is_none() {
+            continue;
+        }
         let Some(anchor) = spec.anchor else {
             continue;
         };
@@ -940,7 +935,12 @@ pub fn place(
             .position(|spec| spec.builtin == Some(builtin) && spec.anchor.is_none())
     };
     let game_index = auto(Builtin::Game);
-    let eye_index = auto(Builtin::EyeZoom);
+    // EyeZoom keeps its computed panel size in both the automatic and the
+    // manually anchored case; only an explicit zoom takes it out of this block.
+    let eye_index = widgets.iter().position(|spec| {
+        spec.builtin == Some(Builtin::EyeZoom)
+            && (spec.anchor.is_none() || (spec.zoom.is_none() && spec.size.is_none()))
+    });
     let coords_index = auto(Builtin::Coords);
     let stacked: Vec<usize> = [
         Builtin::Pie,
@@ -999,16 +999,25 @@ pub fn place(
                 ([panel.x, panel.y], scale, size)
             } else if let Some(zoom) = spec.zoom {
                 ([panel.x, panel.y], Some(zoom), None)
+            } else if let Some(anchor) = spec.anchor {
+                (
+                    anchored_dst(monitor, (panel.w, panel.h), anchor, spec.offset),
+                    None,
+                    Some([panel.w, panel.h]),
+                )
             } else {
                 ([panel.x, panel.y], None, Some([panel.w, panel.h]))
             };
-            // The margin strip under the panel takes the coordinates.
-            below_eye = Some(Rect::new(
-                region.x,
-                panel.bottom(),
-                region.w,
-                region.bottom() - panel.bottom(),
-            ));
+            // The margin strip under the automatic panel takes the
+            // coordinates; a manually positioned panel does not reserve it.
+            below_eye = spec.anchor.is_none().then(|| {
+                Rect::new(
+                    region.x,
+                    panel.bottom(),
+                    region.w,
+                    region.bottom() - panel.bottom(),
+                )
+            });
             placed[index] = Some(PlacedPane {
                 name: spec.name.clone(),
                 src: spec.src,
@@ -1896,18 +1905,15 @@ mod tests {
     }
 
     #[test]
-    fn an_anchored_eye_zoom_without_a_zoom_keeps_the_computed_panel() {
-        // A stale anchor/offset (for example from an old editor drag) must not
-        // shrink EyeZoom to its raw 30x1300 source strip.
+    fn an_anchored_eye_zoom_moves_the_computed_panel() {
+        // An explicit anchor/offset moves the computed 616x810 panel instead
+        // of shrinking EyeZoom to its raw 30x1300 source strip.
         let settings = settings(
             r#"{"widgets": [{"name": "eyeZoom", "anchor": "bottomLeft", "offset": [0, 182]}]}"#,
         );
         let geometry = boat_eye_geometry((1920, 1080));
         let specs = build_specs(&settings, &["eyeZoom"], &geometry, 1);
-        assert!(
-            specs[0].anchor.is_none(),
-            "the stray EyeZoom anchor is ignored without an explicit zoom"
-        );
+        assert_eq!(specs[0].anchor, Some(ProjectorAnchor::BottomLeft));
         let game = game_rect(&geometry, true, false);
         let (placed, _) = place(
             "boat-eye",
@@ -1917,8 +1923,10 @@ mod tests {
             ProjectorLayout::Auto,
         );
         let eye = by_name(&placed, "eyeZoom");
-        assert_eq!(eye.dst, [76, 135]);
+        // 616x810, pinned to the bottom-left corner with an offset of 182.
+        assert_eq!(eye.dst, [0, 88]);
         assert_eq!(eye.size, Some([616, 810]));
+        assert_eq!(eye.target_size(), [616, 810]);
         assert_eq!(eye.scale, None);
     }
 

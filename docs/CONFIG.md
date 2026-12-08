@@ -419,9 +419,9 @@ size, which is stored as an explicit `size` in 1-pixel steps (the viewer can
 draw fractional magnification). `game` is shown as a fixed, centred widget and
 cannot be moved or resized; its size follows the mode geometry. `eyeZoom` keeps
 its computed compressed panel and is not resized from the preview (the Advanced
-zoom fields can still override it); a stored `anchor`/`offset` on `eyeZoom` is
-ignored unless it also has an explicit `zoom`/`size`, so a stale anchor cannot
-shrink it to its raw 30×1300 strip. The pie keeps its current 1:2 ratio. Custom
+zoom fields can still override it); an explicit `anchor`/`offset` moves that
+panel without changing its computed size, so it never falls back to the raw
+30×1300 strip. The pie keeps its current 1:2 ratio. Custom
 widgets have a Duplicate action that creates a uniquely named copy. Anchored
 and custom widgets are drawn at the exact `widget_specs` + `place` result from
 the core (same `dst`, target size and source size); the editor does not use a

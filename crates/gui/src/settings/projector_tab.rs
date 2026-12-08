@@ -2402,22 +2402,21 @@ impl Tab {
                     (dst, [widget_size.0, widget_size.1], source)
                 }
             };
-            // `game` is centred from the mode geometry, and EyeZoom keeps its
-            // computed compressed panel unless it has an explicit size/zoom
-            // override. Everything else can be resized in fine pixel steps.
+            // `game` is centred from the mode geometry and cannot be moved or
+            // resized. EyeZoom can be moved but keeps its computed compressed
+            // panel unless it has an explicit size/zoom override.
             let is_game = name == "game";
-            let eye_zoom_fixed = name == "eyeZoom"
+            let eye_zoom_computed = name == "eyeZoom"
                 && entry.and_then(|entry| entry.size).is_none()
                 && entry.and_then(|entry| entry.zoom).is_none();
-            let fixed = is_game || eye_zoom_fixed;
             boxes.push(WidgetBox {
                 name,
                 dst,
                 size: target_size,
                 source_size,
                 anchor,
-                movable: !fixed,
-                resizable: !fixed,
+                movable: !is_game,
+                resizable: !is_game && !eye_zoom_computed,
             });
         }
         ProjectorEditor {
@@ -4017,9 +4016,9 @@ mod tests {
     }
 
     #[test]
-    fn an_anchored_eye_zoom_still_previews_the_computed_panel() {
-        // A stale anchor/offset from an old drag must not shrink EyeZoom to its
-        // raw 30x1300 source strip in the editor.
+    fn an_anchored_eye_zoom_can_be_moved_with_the_computed_panel() {
+        // An anchor/offset must move EyeZoom without shrinking it to its raw
+        // 30x1300 source strip in the editor.
         let data = data_with(profile_with_modes(&[(
             "boat",
             ModeConfig {
@@ -4054,9 +4053,8 @@ mod tests {
             .unwrap();
         assert_eq!(eye.source_size, [30.0, 1300.0]);
         assert_eq!(eye.size, [616.0, 810.0]);
-        // The computed panel has no explicit size/zoom override, so it is
-        // fixed in the preview.
-        assert!(!eye.movable);
+        // The computed panel can be moved but keeps its computed size.
+        assert!(eye.movable);
         assert!(!eye.resizable);
     }
 
