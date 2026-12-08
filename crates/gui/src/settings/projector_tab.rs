@@ -15,7 +15,7 @@ use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     CustomWidget, ModeConfig, ModeProjector, Monitors, Profile, ProjectorAnchor, ProjectorConfig,
-    ProjectorLayout, ProjectorWidget,
+    ProjectorLayout, ProjectorWidget, effective_virtual_output,
 };
 use hyprmcsr_core::projector::{self, ClientOptions, Geometry};
 use hyprmcsr_core::protocol::MonitorInfo;
@@ -877,7 +877,7 @@ impl Tab {
     }
 
     fn effective_virtual(&self, draft: &ModeDraft) -> bool {
-        draft.virtual_output.unwrap_or(self.default_virtual_output)
+        effective_virtual_output(draft.virtual_output, Some(self.default_virtual_output))
     }
 
     /// Read `guiScale`/`forceUnicodeFont` from the profile's Minecraft root so
