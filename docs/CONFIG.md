@@ -427,17 +427,21 @@ compression (`30x1300` -> `616x810` at 1080p) and the pie's fractional size.
 
 The editor keeps two resolutions apart. **Session** is the game window/source
 geometry; **Output** is the projector monitor from the Output section, where the
-panes land. It shows both, for example `Session 1920×1080 · Output 2560×1440`,
-and defaults the session resolution from, in order: an explicit pixel
+panes land. It shows both, for example `Session 1920×1080 · Output 2560×1440`.
+The session resolution defaults from, in order: an explicit pixel
 `modeSwitch.*.size`, the running game window's geometry, the game monitor's
-current mode, and only then the output. The session size therefore never
-silently becomes the projector output. Because the game monitor can run a
-1440p desktop mode while the session is 1080p, the editor also has an explicit
-session width×height control; its **Apply** button sets a UI-local preview
-override and **Auto** clears it. That override is preview-only: it is never
-written into the mode or profile, and `Save` does not persist it. The runtime
-still reads `guiScale` from `options.txt`, the editor exposes no GUI-scale
-control, and no editor setting is written into the mode. The background
+**Session layout** mode under Monitors, the game monitor's current mode, and
+only then the output. The session size therefore never silently becomes the
+projector output. The output resolution likewise prefers that output's Session
+layout mode over its current/restore desktop mode, so a 1080p session on a
+1440p-capable monitor previews 1080p instead of the 1440p desktop mode. Because
+the game monitor can still run a 1440p desktop mode while the session is 1080p,
+the editor also has an explicit session width×height control; its **Apply**
+button sets a UI-local preview override and **Auto** clears it. That override
+is preview-only: it is never written into the mode or profile, and `Save` does
+not persist it. The runtime still reads `guiScale` from `options.txt`, the
+editor exposes no GUI-scale control, and no editor setting is written into the
+mode. The background
 `Choose...` button uses the desktop's file dialog (`kdialog` on KDE, otherwise
 `zenity`/`qarma`/`matedialog` when present) and falls back to the in-app
 picker, which stays inside the editor window.

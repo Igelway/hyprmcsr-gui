@@ -14,7 +14,7 @@ use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
-    CustomWidget, ModeConfig, ModeProjector, Profile, ProjectorAnchor, ProjectorConfig,
+    CustomWidget, ModeConfig, ModeProjector, Monitors, Profile, ProjectorAnchor, ProjectorConfig,
     ProjectorLayout, ProjectorWidget,
 };
 use hyprmcsr_core::projector::{self, ClientOptions, Geometry};
@@ -345,6 +345,21 @@ fn running_game_window_size(shared: &Shared) -> Option<(u32, u32)> {
     let width = (width * scale).round();
     let height = (height * scale).round();
     (width >= 1.0 && height >= 1.0).then_some((width as u32, height as u32))
+}
+
+/// The `WxH` of one output in the Monitors tab's session layout, e.g.
+/// `1920x1080@144` -> `(1920, 1080)`. This is the resolution the output runs at
+/// during a session, before the restore/desktop mode is applied.
+fn session_layout_size(monitors: &Monitors, output: &str) -> Option<(u32, u32)> {
+    let mode = monitors
+        .start_layout
+        .as_ref()?
+        .outputs
+        .get(output)?
+        .mode
+        .as_deref()?;
+    let size = mode.split('@').next()?.trim();
+    hyprmcsr_core::modes::parse_dimensions(size).ok()
 }
 
 fn sort_widgets(order: &[String], names: &mut [ProjectorWidget]) {
@@ -921,6 +936,29 @@ impl Tab {
             })
     }
 
+    /// The game monitor's mode in the Monitors tab's **Session layout** (for
+    /// example `1920x1080@144`). This is the resolution the session actually
+    /// runs at; the monitor's current/restore mode can be a larger desktop
+    /// mode such as 1440p.
+    fn session_start_size(&self, data: &Data) -> Option<(u32, u32)> {
+        let monitors = data.config.as_ref()?.monitors.as_ref()?;
+        session_layout_size(monitors, monitors.game_monitor()?)
+    }
+
+    /// The selected output monitor's mode in the Monitors tab's Session
+    /// layout. On the projector's monitor this is the canvas resolution during
+    /// a session, not the larger restore/desktop mode.
+    fn output_start_size(&self, data: &Data) -> Option<(u32, u32)> {
+        let monitors = data.config.as_ref()?.monitors.as_ref()?;
+        let selector = self.monitor.trim();
+        let name = if selector.is_empty() || selector.eq_ignore_ascii_case("game") {
+            monitors.game_monitor()?
+        } else {
+            selector
+        };
+        session_layout_size(monitors, name)
+    }
+
     /// The explicit pixel session size from the mode (or the default mode),
     /// when it is a real `WxH` rather than `fullscreen`.
     fn active_pixel_size(&self, data: &Data) -> Option<(u32, u32)> {
@@ -931,14 +969,18 @@ impl Tab {
 
     /// The session/game-window resolution the preview assumes when the user
     /// has not set an override. Priority: explicit pixel mode size, the running
-    /// game window, the game monitor's current mode, and only then the
-    /// projector output. The projector output is never silently used as the
-    /// session size before the last step.
+    /// game window, the game monitor's **Session layout** mode, the game
+    /// monitor's current mode, and only then the projector output. The
+    /// projector output is never silently used as the session size before the
+    /// last step.
     fn default_session_size(&self, data: &Data, monitors: &[MonitorInfo]) -> (u32, u32) {
         if let Some(size) = self.active_pixel_size(data) {
             return size;
         }
         if let Some(size) = self.game_window_size {
+            return size;
+        }
+        if let Some(size) = self.session_start_size(data) {
             return size;
         }
         if let Some(size) = self.game_monitor_size(data, monitors) {
@@ -963,6 +1005,8 @@ impl Tab {
             "mode size"
         } else if self.game_window_size.is_some() {
             "game window"
+        } else if self.session_start_size(data).is_some() {
+            "session layout"
         } else if self.game_monitor_size(data, monitors).is_some() {
             "game monitor"
         } else {
@@ -2189,6 +2233,11 @@ impl Tab {
     }
 
     fn preview_monitor(&self, data: &Data, monitors: &[MonitorInfo]) -> (u32, u32) {
+        // During a session the output runs at its Session layout mode, which
+        // can be smaller than the monitor's current/restore desktop mode.
+        if let Some(size) = self.output_start_size(data) {
+            return size;
+        }
         let selector = self.monitor.trim();
         let wanted = if selector.is_empty() || selector.eq_ignore_ascii_case("game") {
             data.config
@@ -4007,6 +4056,87 @@ mod tests {
         assert_eq!(tab.preview_window(&data, &monitors), (1920, 1080));
         assert_eq!(tab.preview_monitor(&data, &monitors), (2560, 1440));
         assert_eq!(tab.session_source(&data, &monitors), "override");
+    }
+
+    #[test]
+    fn the_monitors_session_layout_sets_the_session_and_output_resolution() {
+        use hyprmcsr_core::config::{MonitorLayout, MonitorOutput, Monitors};
+        use hyprmcsr_core::protocol::MonitorInfo;
+
+        let mut start = MonitorLayout::default();
+        start.outputs.insert(
+            "DP-1".into(),
+            MonitorOutput {
+                mode: Some("1920x1080@144".into()),
+                ..MonitorOutput::default()
+            },
+        );
+        start.outputs.insert(
+            "DP-2".into(),
+            MonitorOutput {
+                mode: Some("2560x1440@144".into()),
+                ..MonitorOutput::default()
+            },
+        );
+        let mut profile = profile_with_modes(&[(
+            "default",
+            ModeConfig {
+                size: Some("fullscreen".into()),
+                ..ModeConfig::default()
+            },
+        )]);
+        profile.monitors = Some(Monitors {
+            game_monitor: Some("DP-1".into()),
+            start_layout: Some(start),
+            ..Monitors::defaults()
+        });
+        let mut data = data_with(profile);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+
+        let monitors = [
+            MonitorInfo {
+                name: "DP-1".into(),
+                width: 2560.0,
+                height: 1440.0,
+                ..MonitorInfo::default()
+            },
+            MonitorInfo {
+                name: "DP-2".into(),
+                width: 2560.0,
+                height: 1440.0,
+                ..MonitorInfo::default()
+            },
+        ];
+
+        // Output "game" -> DP-1 runs at the 1080p Session layout, not the
+        // 1440p desktop/restore mode the monitor currently reports.
+        assert_eq!(tab.preview_window(&data, &monitors), (1920, 1080));
+        assert_eq!(tab.preview_monitor(&data, &monitors), (1920, 1080));
+        assert_eq!(tab.session_source(&data, &monitors), "session layout");
+
+        // A separate output keeps its own Session-layout resolution.
+        tab.monitor = "DP-2".into();
+        assert_eq!(tab.preview_window(&data, &monitors), (1920, 1080));
+        assert_eq!(tab.preview_monitor(&data, &monitors), (2560, 1440));
+
+        // The running game window still wins over the configured layout.
+        tab.game_window_size = Some((1600, 900));
+        assert_eq!(tab.preview_window(&data, &monitors), (1600, 900));
+        assert_eq!(tab.session_source(&data, &monitors), "game window");
+
+        // And an explicit pixel mode size wins over both.
+        tab.game_window_size = None;
+        data.config
+            .as_mut()
+            .unwrap()
+            .mode_switch
+            .modes
+            .get_mut("default")
+            .unwrap()
+            .size = Some("350x750".into());
+        assert_eq!(tab.preview_window(&data, &monitors), (350, 750));
+        assert_eq!(tab.session_source(&data, &monitors), "mode size");
     }
 
     #[test]
