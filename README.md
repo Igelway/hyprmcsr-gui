@@ -1,12 +1,5 @@
-<!--
-  Banner placeholder: the real logo/banner is tracked in issue #111 and is not
-  in this repository yet. Do not replace this with a generated or copied image.
-  When docs/assets/ lands, put the banner here and delete this comment.
--->
-
 <p align="center">
-  <strong>Logo/banner placeholder.</strong><br>
-  The branding asset from #111 is not committed yet.
+  <img src="docs/assets/logo.png" alt="hyprmcsr logo" width="520">
 </p>
 
 # hyprmcsr
