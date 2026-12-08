@@ -38,9 +38,14 @@ pub struct WidgetBox {
     /// target size back to an integer `zoom` through this, never through the
     /// source rect itself.
     pub source_size: [f64; 2],
+    /// The widget's effective integer zoom, when its target is exactly
+    /// `source * zoom`. `None` means it keeps a computed fractional size (for
+    /// example EyeZoom's compressed panel) and cannot be resized here.
+    pub zoom: Option<[u32; 2]>,
     /// The widget's configured anchor, when it already has one.
     pub anchor: Option<ProjectorAnchor>,
-    /// `game` is centred automatically and cannot be moved or resized.
+    /// `game` is centred automatically and cannot be moved or resized; a
+    /// widget without an integer zoom (EyeZoom) is fixed in the same way.
     pub movable: bool,
     pub resizable: bool,
 }
@@ -82,6 +87,9 @@ struct DragState {
     orig_dst: [f64; 2],
     size: [f64; 2],
     source_size: [f64; 2],
+    /// The current integer zoom; a resize scales it uniformly so the widget
+    /// keeps its width:height ratio.
+    zoom: Option<[u32; 2]>,
     anchor: Option<ProjectorAnchor>,
     mapping: Mapping,
 }
@@ -225,6 +233,7 @@ impl canvas::Program<Message> for ProjectorEditor {
                         orig_dst: widget.dst,
                         size: widget.size,
                         source_size: widget.source_size,
+                        zoom: widget.zoom,
                         anchor: widget.anchor,
                         mapping,
                     });
@@ -240,6 +249,7 @@ impl canvas::Program<Message> for ProjectorEditor {
                         orig_dst: hit.dst,
                         size: hit.size,
                         source_size: hit.source_size,
+                        zoom: None,
                         anchor: hit.anchor,
                         mapping,
                     });
@@ -286,7 +296,14 @@ impl canvas::Program<Message> for ProjectorEditor {
                             drag.size,
                             [world_x, world_y],
                         );
-                        let zoom = zoom_for_target(drag.source_size, target);
+                        // One uniform factor on both axes: the widget keeps its
+                        // current width:height ratio. EyeZoom keeps a computed
+                        // fractional size instead, so it has no integer zoom
+                        // and is not resizable.
+                        let Some(current) = drag.zoom else {
+                            return Some(Action::capture());
+                        };
+                        let zoom = scale_zoom(current, resize_scale(drag.size, target));
                         Some(
                             Action::publish(Message::PreviewResize {
                                 name: drag.name.clone(),
@@ -451,9 +468,49 @@ impl canvas::Program<Message> for ProjectorEditor {
     }
 }
 
+/// The uniform scale for a resize: the axis with the larger relative change
+/// drives both axes, so the widget keeps its current width:height ratio.
+pub fn resize_scale(current: [f64; 2], raw: [f64; 2]) -> f64 {
+    let ratio = |current: f64, raw: f64| {
+        if current > 0.0 { raw / current } else { 1.0 }
+    };
+    let sx = ratio(current[0], raw[0]);
+    let sy = ratio(current[1], raw[1]);
+    if (sx - 1.0).abs() >= (sy - 1.0).abs() {
+        sx
+    } else {
+        sy
+    }
+}
+
+/// Scales an integer zoom by `scale` while keeping the current width:height
+/// ratio exact. The pair is reduced to its smallest integers and multiplied by
+/// the nearest whole factor, so `[8, 8]` stays square and the pie's `[1, 2]`
+/// stays 1:2.
+pub fn scale_zoom(current: [u32; 2], scale: f64) -> [u32; 2] {
+    let current = [current[0].max(1), current[1].max(1)];
+    let divisor = gcd(current[0], current[1]);
+    let ratio = [current[0] / divisor, current[1] / divisor];
+    let factor = (scale.max(0.0) * divisor as f64).round().clamp(1.0, 4096.0) as u32;
+    [
+        ratio[0].saturating_mul(factor).min(4096),
+        ratio[1].saturating_mul(factor).min(4096),
+    ]
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    a.max(1)
+}
+
 /// Rounds a dragged target size to an integer zoom. `zoom` is the only size
 /// knob in the per-mode schema; `src` stays the source crop, so a resize must
 /// never rewrite it.
+#[cfg(test)]
 pub fn zoom_for_target(source: [f64; 2], target: [f64; 2]) -> [u32; 2] {
     let axis = |source: f64, target: f64| {
         if source <= 0.0 {
@@ -773,6 +830,41 @@ mod tests {
         assert_eq!(zoom_for_target([319.0, 169.0], [319.0, 338.0]), [1, 2]);
         assert_eq!(zoom_for_target([30.0, 1300.0], [10.0, 100.0]), [1, 1]);
         assert_eq!(zoom_for_target([30.0, 1300.0], [616.0, 810.0]), [21, 1]);
+    }
+
+    #[test]
+    fn scale_zoom_keeps_the_current_widget_aspect() {
+        // Square widgets stay square at every factor.
+        for factor in [0.5_f64, 1.0, 1.25, 2.0, 3.5] {
+            let zoom = scale_zoom([8, 8], factor);
+            assert_eq!(zoom[0], zoom[1], "square zoom became {zoom:?}");
+        }
+        // The pie's 1:2 ratio is preserved (2x -> 4x, 3x -> 6x).
+        assert_eq!(scale_zoom([1, 2], 2.0), [2, 4]);
+        assert_eq!(scale_zoom([1, 2], 3.0), [3, 6]);
+        // A reduced non-square ratio scales as a whole.
+        assert_eq!(scale_zoom([8, 16], 1.25), [10, 20]);
+        // Shrinking never goes below the smallest representable ratio.
+        assert_eq!(scale_zoom([4, 4], 0.25), [1, 1]);
+    }
+
+    #[test]
+    fn resize_scale_is_driven_by_the_axis_that_changed_most() {
+        // Only the width changes: it drives the scale.
+        assert!(close(
+            resize_scale([200.0, 80.0], [400.0, 80.0]) as f32,
+            2.0
+        ));
+        // Only the height changes: it drives the scale.
+        assert!(close(
+            resize_scale([200.0, 80.0], [200.0, 160.0]) as f32,
+            2.0
+        ));
+        // Both change: the larger relative change wins.
+        assert!(close(
+            resize_scale([200.0, 80.0], [300.0, 240.0]) as f32,
+            3.0
+        ));
     }
 
     #[test]

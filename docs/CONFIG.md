@@ -412,10 +412,14 @@ separate top-level window for that mode (not a modal overlay over Settings). It
 has its own title bar so it can be moved and resized on its own, and it is a
 normal window, not always-on-top. Opening it again focuses the existing window
 instead of opening a second one. Drag widgets to move them, drag a corner
-handle or type a width/height to change the integer `zoom`. Resizing never
-edits `src` (the crop); it only changes the output size, so the result snaps to
-whole multiples of the source rect. `game` is shown as a fixed, centred widget
-and cannot be moved or resized; its size follows the mode geometry. Custom
+handle or type a width/height to change the integer `zoom`. Resizing keeps the
+widget's current width:height ratio: one axis drives the other, so a box is
+never stretched. It never edits `src` (the crop); it only changes the output
+size, so the result snaps to whole integer zoom steps. `game` is shown as a
+fixed, centred widget and cannot be moved or resized; its size follows the mode
+geometry. `eyeZoom` keeps its computed compressed panel and is not resized from
+the preview (the Advanced zoom fields can still override it); the pie keeps its
+1:2 zoom ratio. Custom
 widgets have a Duplicate action that creates a uniquely named copy. Anchored
 and custom widgets are drawn at the exact `widget_specs` + `place` result from
 the core (same `dst`, target size and source size); the editor does not use a
