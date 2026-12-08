@@ -276,6 +276,19 @@ pub struct Sources {
     pub coords: Rect,
 }
 
+/// The EyeZoom strip: a 30 px wide, centred column, at most 1300 px tall, in
+/// game-window (framebuffer) pixels. The single source of the `30`/`1300`
+/// constants shared by [`sources`] and the region picker's centred mapping.
+pub fn eye_zoom_rect(window_w: u32, window_h: u32) -> [i64; 4] {
+    let eye_h = window_h.min(1300) as i64;
+    [
+        (window_w as i64 - 30) / 2,
+        (window_h as i64 - eye_h) / 2,
+        30,
+        eye_h,
+    ]
+}
+
 /// Computes the widget source rects for a window and effective GUI scale.
 ///
 /// Verified on 1.16.1 screenshots at GUI scales 1-3 (384x16384, 350x750,
@@ -284,14 +297,9 @@ pub struct Sources {
 /// the right and 400 px from the bottom edge, whatever the GUI scale.
 pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
     let s = gui_scale.max(1) as i64;
-    let eye_h = window_h.min(1300) as i64;
+    let [eye_x, eye_y, eye_w, eye_h] = eye_zoom_rect(window_w, window_h);
     Sources {
-        eye_zoom: Rect::new(
-            (window_w as i64 - 30) / 2,
-            (window_h as i64 - eye_h) / 2,
-            30,
-            eye_h,
-        ),
+        eye_zoom: Rect::new(eye_x, eye_y, eye_w, eye_h),
         pie: Rect::new(window_w as i64 - 330, window_h as i64 - 400, 319, 169),
         // The whole-number part of the first percentage column ("% of
         // parent", right-aligned at W - 81) in the first four legend lines,
@@ -394,10 +402,7 @@ pub fn reference_to_mode(
             w.max(1),
             h.max(1),
         ],
-        SourceAnchor::Centered => {
-            let eye_h = h2.min(1300);
-            [(w2 - 30) / 2, (h2 - eye_h) / 2, 30, eye_h]
-        }
+        SourceAnchor::Centered => eye_zoom_rect(mode.0, mode.1),
     }
 }
 
@@ -421,10 +426,7 @@ pub fn mode_to_reference(
             reference.gui_scale.max(1) as f64 / mode_scale.max(1) as f64,
         ),
         SourceAnchor::RightBottom => [x + (w1 - w2), y + (h1 - h2), w, h],
-        SourceAnchor::Centered => {
-            let eye_h = h1.min(1300);
-            [(w1 - 30) / 2, (h1 - eye_h) / 2, 30, eye_h]
-        }
+        SourceAnchor::Centered => eye_zoom_rect(reference.width, reference.height),
     }
 }
 
@@ -1686,6 +1688,26 @@ mod tests {
         assert_eq!(eye((384, 16384), 1), [177, 7542, 30, 1300]);
         assert_eq!(eye((350, 750), 1), [160, 0, 30, 750]);
         assert_eq!(eye((1920, 420), 1), [945, 0, 30, 420]);
+    }
+
+    #[test]
+    fn eye_zoom_rect_is_the_one_source_of_the_centred_strip() {
+        let rect = |[x, y, w, h]: [i64; 4]| Rect::new(x, y, w, h);
+        let reference_rect = eye_zoom_rect(reference().width, reference().height);
+        for (w, h) in [(384, 16384), (350, 750), (1920, 420), (1920, 1080)] {
+            let eye = eye_zoom_rect(w, h);
+            assert_eq!(rect(eye), sources(w, h, 1).eye_zoom, "sources {w}x{h}");
+            assert_eq!(
+                reference_to_mode([0, 0, 1, 1], SourceAnchor::Centered, reference(), (w, h), 1),
+                eye,
+                "reference_to_mode {w}x{h}"
+            );
+            assert_eq!(
+                mode_to_reference(eye, SourceAnchor::Centered, reference(), (w, h), 1),
+                reference_rect,
+                "mode_to_reference {w}x{h}"
+            );
+        }
     }
 
     #[test]
