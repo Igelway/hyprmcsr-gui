@@ -29,6 +29,10 @@ const BINARY: &str = "hyprmcsr-viewer";
 
 /// Symbolic `projector.monitor` value: the monitor Minecraft runs on.
 pub const GAME_MONITOR: &str = "game";
+/// Symbolic `projector.monitor` value: the first enabled, non-headless output
+/// that is not the resolved game monitor. There is no `primary`/`secondary`
+/// role; a second screen is addressed only through this word.
+pub const OTHER_MONITOR: &str = "other";
 
 /// Prefers the binary next to the running executable, then `$PATH`.
 fn binary() -> PathBuf {
@@ -79,36 +83,104 @@ pub fn is_headless(name: &str) -> bool {
     name.trim().to_ascii_uppercase().starts_with("HEADLESS-")
 }
 
-fn game_target(profile: &Profile, hypr: &Hyprland, game_monitor: Option<&str>) -> Option<String> {
-    let monitors: Vec<_> = hypr
-        .monitors()
-        .ok()?
-        .into_iter()
-        .filter(|monitor| !monitor.disabled && !is_headless(&monitor.name))
-        .collect();
-    let configured = profile
-        .monitors
-        .as_ref()
-        .and_then(|monitors| monitors.game_monitor());
-    if let Some(configured) = configured {
-        if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == configured) {
-            return Some(monitor.name.clone());
+/// What the symbolic-target resolver needs to know about one output. Both the
+/// live Hyprland monitor and the daemon's monitor snapshot implement it, so the
+/// daemon and the GUI resolve `game`/`other` through the same code.
+pub trait MonitorTarget {
+    fn target_name(&self) -> &str;
+    fn target_disabled(&self) -> bool;
+    fn target_focused(&self) -> bool;
+}
+
+impl MonitorTarget for crate::hyprland::Monitor {
+    fn target_name(&self) -> &str {
+        &self.name
+    }
+    fn target_disabled(&self) -> bool {
+        self.disabled
+    }
+    fn target_focused(&self) -> bool {
+        self.focused
+    }
+}
+
+impl MonitorTarget for crate::protocol::MonitorInfo {
+    fn target_name(&self) -> &str {
+        &self.name
+    }
+    fn target_disabled(&self) -> bool {
+        self.disabled
+    }
+    fn target_focused(&self) -> bool {
+        self.focused
+    }
+}
+
+fn enabled_targets<T: MonitorTarget>(monitors: &[T]) -> Vec<&T> {
+    monitors
+        .iter()
+        .filter(|monitor| !monitor.target_disabled() && !is_headless(monitor.target_name()))
+        .collect()
+}
+
+fn game_target<T: MonitorTarget>(
+    enabled: &[&T],
+    configured_game_monitor: Option<&str>,
+    game_monitor: Option<&str>,
+) -> Option<String> {
+    if let Some(configured) = configured_game_monitor {
+        if let Some(monitor) = enabled
+            .iter()
+            .find(|monitor| monitor.target_name() == configured)
+        {
+            return Some(monitor.target_name().to_string());
         }
     }
     // The game's physical monitor is the natural fallback.
     if let Some(game_monitor) = game_monitor {
-        if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == game_monitor) {
-            return Some(monitor.name.clone());
+        if let Some(monitor) = enabled
+            .iter()
+            .find(|monitor| monitor.target_name() == game_monitor)
+        {
+            return Some(monitor.target_name().to_string());
         }
     }
     // Before the game window exists, the focused output is the best guess for
     // where it will appear.
     if game_monitor.is_none() {
-        if let Some(monitor) = monitors.iter().find(|monitor| monitor.focused) {
-            return Some(monitor.name.clone());
+        if let Some(monitor) = enabled.iter().find(|monitor| monitor.target_focused()) {
+            return Some(monitor.target_name().to_string());
         }
     }
-    monitors.into_iter().next().map(|monitor| monitor.name)
+    enabled
+        .first()
+        .map(|monitor| monitor.target_name().to_string())
+}
+
+/// Resolves a `projector.monitor` selector against one ordered monitor list:
+/// `game`, `other`, or an explicit output name/index (returned as-is). This is
+/// the one place symbolic targets are resolved, so the daemon and the GUI
+/// agree. A headless output is never returned, and `other` is `None` when no
+/// second enabled output exists.
+pub fn resolve_projector_monitor_name<T: MonitorTarget>(
+    selector: &str,
+    monitors: &[T],
+    configured_game_monitor: Option<&str>,
+    game_monitor: Option<&str>,
+) -> Option<String> {
+    let enabled = enabled_targets(monitors);
+    match selector {
+        GAME_MONITOR => game_target(&enabled, configured_game_monitor, game_monitor),
+        OTHER_MONITOR => {
+            let game = game_target(&enabled, configured_game_monitor, game_monitor)?;
+            enabled
+                .iter()
+                .find(|monitor| monitor.target_name() != game)
+                .map(|monitor| monitor.target_name().to_string())
+        }
+        name if is_headless(name) => None,
+        name => Some(name.to_string()),
+    }
 }
 
 /// The monitor the projector is shown on: the configured game monitor when it
@@ -121,11 +193,17 @@ pub fn resolve_projector_monitor(
     hypr: &Hyprland,
     game_monitor: Option<&str>,
 ) -> Option<String> {
-    match projector.monitor() {
-        GAME_MONITOR => game_target(profile, hypr, game_monitor),
-        name if is_headless(name) => None,
-        name => Some(name.to_string()),
-    }
+    let monitors = hypr.monitors().ok()?;
+    let configured_game_monitor = profile
+        .monitors
+        .as_ref()
+        .and_then(|monitors| monitors.game_monitor());
+    resolve_projector_monitor_name(
+        projector.monitor(),
+        &monitors,
+        configured_game_monitor,
+        game_monitor,
+    )
 }
 
 /// Command-line arguments for the projector. They never depend on the mode, so
@@ -407,6 +485,90 @@ mod tests {
             None
         );
         assert!(is_headless("HEADLESS-2") && !is_headless("DP-2"));
+    }
+
+    #[test]
+    fn explicit_projector_output_names_are_returned_as_is() {
+        let hypr = hypr(MONITORS);
+        let projector = ProjectorConfig {
+            monitor: Some("DP-4".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("DP-2")),
+            Some("DP-4".to_string())
+        );
+    }
+
+    #[test]
+    fn other_picks_the_first_non_game_enabled_non_headless_output() {
+        let hypr = hypr(MONITORS);
+        let projector = ProjectorConfig {
+            monitor: Some(OTHER_MONITOR.into()),
+            ..Default::default()
+        };
+        // The game monitor is DP-2; `other` is the next enabled physical output
+        // in Hyprland order, and never the headless one.
+        assert_eq!(
+            resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("DP-2")),
+            Some("DP-4".to_string())
+        );
+        // With DP-4 configured as the game monitor, `other` is DP-2.
+        let profile = Profile {
+            monitors: Some(crate::config::Monitors {
+                game_monitor: Some("DP-4".into()),
+                ..crate::config::Monitors::defaults()
+            }),
+            ..Profile::default()
+        };
+        assert_eq!(
+            resolve_projector_monitor(&projector, &profile, &hypr, Some("DP-4")),
+            Some("DP-2".to_string())
+        );
+        assert!(!is_headless("DP-4"));
+    }
+
+    #[test]
+    fn other_without_a_second_output_resolves_to_none() {
+        const ONE_OUTPUT: &str = r#"[
+            {"id":"0","name":"DP-2","width":1920,"height":1080,"scale":1,"refreshRate":60,"disabled":false},
+            {"id":"3","name":"HEADLESS-1","width":384,"height":16384,"scale":1,"refreshRate":60,"disabled":false}
+        ]"#;
+        let hypr = hypr(ONE_OUTPUT);
+        let projector = ProjectorConfig {
+            monitor: Some(OTHER_MONITOR.into()),
+            ..Default::default()
+        };
+        // The only physical output is the game monitor; the headless output is
+        // not a second screen, so no projector starts.
+        assert_eq!(
+            resolve_projector_monitor(&projector, &Profile::default(), &hypr, Some("DP-2")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_daemon_monitor_snapshot_resolves_through_the_same_helper() {
+        let monitors = [
+            crate::protocol::MonitorInfo {
+                name: "DP-2".into(),
+                ..Default::default()
+            },
+            crate::protocol::MonitorInfo {
+                name: "DP-4".into(),
+                ..Default::default()
+            },
+            crate::protocol::MonitorInfo {
+                name: "HEADLESS-1".into(),
+                ..Default::default()
+            },
+        ];
+        // The GUI holds `MonitorInfo`, not live `Monitor`s; it gets the same
+        // answer for `other` and never sees the headless output.
+        assert_eq!(
+            resolve_projector_monitor_name(OTHER_MONITOR, &monitors, Some("DP-2"), None),
+            Some("DP-4".to_string())
+        );
     }
 
     #[test]

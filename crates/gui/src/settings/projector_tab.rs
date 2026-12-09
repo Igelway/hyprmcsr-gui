@@ -22,6 +22,7 @@ use hyprmcsr_core::config::{
 };
 use hyprmcsr_core::projector::{self, ClientOptions, Geometry, SourceAnchor};
 use hyprmcsr_core::projector_calc::{self, CalculatorReport};
+use hyprmcsr_core::projector_process::{self, GAME_MONITOR, OTHER_MONITOR};
 use hyprmcsr_core::protocol::MonitorInfo;
 
 /// The one built-in reference capture: a 1920×1080 Minecraft screenshot at GUI
@@ -1218,15 +1219,24 @@ impl Tab {
     /// The selected output monitor's mode in the Monitors tab's Session
     /// layout. On the projector's monitor this is the canvas resolution during
     /// a session, not the larger restore/desktop mode.
-    fn output_start_size(&self, data: &Data) -> Option<(u32, u32)> {
+    fn output_start_size(&self, data: &Data, name: &str) -> Option<(u32, u32)> {
         let monitors = data.config.as_ref()?.monitors.as_ref()?;
-        let selector = self.monitor.trim();
-        let name = if selector.is_empty() || selector.eq_ignore_ascii_case("game") {
-            monitors.game_monitor()?
-        } else {
-            selector
-        };
         session_layout_size(monitors, name)
+    }
+
+    /// Resolve the monitor selector to one output through the core helper, so
+    /// the preview and the daemon agree on `game`, `other` and explicit names.
+    fn resolved_monitor_name(&self, data: &Data, monitors: &[MonitorInfo]) -> Option<String> {
+        let selector = match self.monitor.trim() {
+            "" => GAME_MONITOR,
+            selector => selector,
+        };
+        let configured = data
+            .config
+            .as_ref()
+            .and_then(|profile| profile.monitors.as_ref())
+            .and_then(|monitors| monitors.game_monitor());
+        projector_process::resolve_projector_monitor_name(selector, monitors, configured, None)
     }
 
     /// The explicit pixel session size from the mode (or the default mode),
@@ -3659,8 +3669,9 @@ impl Tab {
                 .spacing(10),
                 t_muted(
                     "\"game\" follows the Monitors tab's game monitor, then the game's \
-                     physical monitor. A monitor name pins one output. Headless outputs are \
-                     never used.",
+                     physical monitor. \"other\" is the first enabled non-headless output \
+                     that is not the game monitor, for a second screen. A monitor name or \
+                     index pins one output. Headless outputs are never used.",
                 )
                 .size(11),
             ]
@@ -3669,11 +3680,12 @@ impl Tab {
     }
 
     fn monitor_options(&self, monitors: &[MonitorInfo]) -> Vec<String> {
-        let mut options = vec!["game".to_string()];
-        for monitor in monitors
-            .iter()
-            .filter(|monitor| !monitor.disabled && !monitor.name.is_empty())
-        {
+        let mut options = vec![GAME_MONITOR.to_string(), OTHER_MONITOR.to_string()];
+        for monitor in monitors.iter().filter(|monitor| {
+            !monitor.disabled
+                && !monitor.name.is_empty()
+                && !projector_process::is_headless(&monitor.name)
+        }) {
             if !options.contains(&monitor.name) {
                 options.push(monitor.name.clone());
             }
@@ -3685,33 +3697,25 @@ impl Tab {
     }
 
     fn preview_monitor(&self, data: &Data, monitors: &[MonitorInfo]) -> (u32, u32) {
+        // Resolve `game`/`other`/explicit in core; the preview owns no second
+        // resolution path.
+        let name = self.resolved_monitor_name(data, monitors);
         // During a session the output runs at its Session layout mode, which
         // can be smaller than the monitor's current/restore desktop mode.
-        if let Some(size) = self.output_start_size(data) {
+        if let Some(size) = name
+            .as_deref()
+            .and_then(|name| self.output_start_size(data, name))
+        {
             return size;
         }
-        let selector = self.monitor.trim();
-        let wanted = if selector.is_empty() || selector.eq_ignore_ascii_case("game") {
-            data.config
-                .as_ref()
-                .and_then(|profile| profile.monitors.as_ref())
-                .and_then(|monitors| monitors.game_monitor())
-                .map(str::to_string)
-        } else {
-            Some(selector.to_string())
-        };
-        let monitor = wanted
-            .as_deref()
-            .and_then(|name| {
-                monitors
-                    .iter()
-                    .find(|monitor| monitor.name == name && !monitor.disabled)
+        let monitor = name.as_deref().and_then(|name| {
+            monitors.iter().find(|monitor| {
+                monitor.name == name
+                    && !monitor.disabled
+                    && monitor.width > 0.0
+                    && monitor.height > 0.0
             })
-            .or_else(|| {
-                monitors.iter().find(|monitor| {
-                    !monitor.disabled && monitor.width > 0.0 && monitor.height > 0.0
-                })
-            });
+        });
         match monitor {
             Some(monitor) => (
                 monitor.width.round().max(1.0) as u32,
@@ -5570,6 +5574,92 @@ mod tests {
         // stays the separate 1920x1080 choice.
         assert_eq!(tab.preview_window(&data, &monitors), (2560, 1440));
         assert_eq!(tab.preview_monitor(&data, &monitors), (1920, 1080));
+    }
+
+    #[test]
+    fn the_other_target_previews_the_second_output_through_core() {
+        use hyprmcsr_core::config::Monitors;
+        use hyprmcsr_core::protocol::MonitorInfo;
+
+        let mut profile = profile_with_modes(&[(
+            "default",
+            ModeConfig {
+                size: Some("fullscreen".into()),
+                ..ModeConfig::default()
+            },
+        )]);
+        profile.monitors = Some(Monitors {
+            game_monitor: Some("DP-1".into()),
+            ..Monitors::defaults()
+        });
+        let data = data_with(profile);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.monitor = OTHER_MONITOR.into();
+
+        let monitors = [
+            MonitorInfo {
+                name: "DP-1".into(),
+                width: 2560.0,
+                height: 1440.0,
+                ..MonitorInfo::default()
+            },
+            MonitorInfo {
+                name: "HEADLESS-1".into(),
+                width: 384.0,
+                height: 16384.0,
+                ..MonitorInfo::default()
+            },
+            MonitorInfo {
+                name: "DP-2".into(),
+                width: 1920.0,
+                height: 1080.0,
+                ..MonitorInfo::default()
+            },
+        ];
+        // The game monitor is DP-1; `other` skips the headless output and picks
+        // DP-2, exactly as the daemon would.
+        assert_eq!(tab.preview_monitor(&data, &monitors), (1920, 1080));
+
+        // With no second physical output, `other` resolves to none: the preview
+        // falls back instead of inventing an output.
+        let only_game = [MonitorInfo {
+            name: "DP-1".into(),
+            width: 2560.0,
+            height: 1440.0,
+            ..MonitorInfo::default()
+        }];
+        assert_eq!(tab.resolved_monitor_name(&data, &only_game), None);
+        assert_eq!(tab.preview_monitor(&data, &only_game), (1920, 1080));
+    }
+
+    #[test]
+    fn the_projector_monitor_picker_offers_game_other_and_physical_outputs() {
+        use hyprmcsr_core::protocol::MonitorInfo;
+
+        let tab = Tab {
+            monitor: GAME_MONITOR.into(),
+            ..Tab::default()
+        };
+        let monitors = [
+            MonitorInfo {
+                name: "DP-1".into(),
+                ..MonitorInfo::default()
+            },
+            MonitorInfo {
+                name: "HEADLESS-1".into(),
+                ..MonitorInfo::default()
+            },
+            MonitorInfo {
+                name: "DP-2".into(),
+                disabled: true,
+                ..MonitorInfo::default()
+            },
+        ];
+        assert_eq!(
+            tab.monitor_options(&monitors),
+            vec!["game", "other", "DP-1"]
+        );
     }
 
     #[test]

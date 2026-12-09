@@ -27,6 +27,7 @@ Same table as `AGENTS.md`, with the details that are easy to get wrong:
 | Region ↔ mode mapping | `projector::reference_to_mode` / `mode_to_reference` | `SourceAnchor` picks fixed / scale / right-bottom / centred; the picker stores `src`, never screenshot pixels. |
 | Offset / anchor placement | `projector::scaled_offset`, `projector::anchored_dst` | Offset is 1080p pixels scaled by `monitorH/1080`. The GUI’s only inverse is `offset_for_anchor` / `to_1080p` in `projector_editor.rs`. |
 | Game-reserve policy | `projector::reserved_game_rect` (via `game_rect`) | Virtual mode reserves the band only when `game` is shown; on the game’s own monitor the window rect; else nothing. |
+| Projector monitor target | `projector_process::resolve_projector_monitor_name` | The one resolver for `game`, `other` and explicit names/indices; the daemon and the GUI preview both call it. Never returns a headless output; `other` is `None` when there is no second enabled output. |
 | virtualOutput inheritance | `config::effective_virtual_output` | Mode value wins, else profile default, else off — shared by runtime, validation and GUI. |
 | GUI scale / client options | `projector::effective_gui_scale`, `max_gui_scale`, `ClientOptions` | `0`/auto starts at the window maximum then clamps down; `forceUnicodeFont` raises an odd scale to even. |
 | Geometry calculator/report | `projector_calc::calculate` | Composes only `effective_gui_scale`, `reserved_game_rect`, `widget_specs`, `place`, `control` and `free_regions`; it reports their result, it is no second formula. |
