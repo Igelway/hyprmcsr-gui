@@ -97,6 +97,19 @@ fn preset_matches(draft: &ModeDraft, virtual_output: bool) -> Option<&'static st
         .map(|preset| preset.name)
 }
 
+/// Human-readable provenance for a mode: the active template, a custom layout
+/// derived from a template, or fully custom. `base_preset` is what the user
+/// chose; it is cleared by "Duplicate as custom", so a detached copy stays
+/// custom even while its fields still equal a template.
+fn template_state(draft: &ModeDraft, virtual_output: bool) -> String {
+    let matches = preset_matches(draft, virtual_output);
+    match &draft.base_preset {
+        Some(base) if matches == Some(base.as_str()) => format!("Template: {base}"),
+        Some(base) => format!("Custom (based on {base})"),
+        None => "Custom".to_string(),
+    }
+}
+
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -789,7 +802,6 @@ pub struct Tab {
     mode_drafts: BTreeMap<String, ModeDraft>,
     default_virtual_output: bool,
     advanced_open: bool,
-    pub mode_open: bool,
     preview_selected: Option<String>,
     preview_snap: bool,
     preview_zoom: f32,
@@ -832,7 +844,6 @@ impl Default for Tab {
             mode_drafts: BTreeMap::new(),
             default_virtual_output: false,
             advanced_open: false,
-            mode_open: false,
             preview_selected: None,
             // Snapping is on by default; the editor can turn it off.
             preview_snap: true,
@@ -869,7 +880,6 @@ pub enum Message {
     PickerCancel,
     BackgroundPicked(Result<Option<PathBuf>, String>),
     ModeSelected(String),
-    ModeToggle,
     ModeWidget {
         name: String,
         selected: bool,
@@ -877,7 +887,7 @@ pub enum Message {
     ModeLayout(ProjectorLayout),
     ModeVirtualOutput(bool),
     PresetSelected(String),
-    SaveAsCustom,
+    DuplicateAsCustom,
     CustomNew,
     CustomEdit(String),
     CustomName(String),
@@ -1854,6 +1864,38 @@ impl Tab {
         self.enabled != persisted
     }
 
+    /// Whether pressing Save would write anything: the global on/off toggle, a
+    /// changed monitor/FPS, or an edited per-mode draft. Drives the disabled
+    /// Save button so an unchanged page cannot be saved by accident.
+    fn has_unsaved_changes(&self, data: &Data) -> bool {
+        if self.toggle_unsaved(data) || self.mode_drafts.values().any(|draft| draft.dirty) {
+            return true;
+        }
+        self.global_output_dirty(data)
+    }
+
+    /// The global monitor/FPS fields compared to the persisted projector block.
+    /// The comparison mirrors what `save` writes: an empty or `game` monitor is
+    /// the default, and an empty FPS is uncapped.
+    fn global_output_dirty(&self, data: &Data) -> bool {
+        let Some(profile) = data.config.as_ref() else {
+            return false;
+        };
+        let persisted = profile.projector_settings();
+        let monitor = self.monitor.trim();
+        let monitor = if monitor.is_empty() || monitor.eq_ignore_ascii_case(GAME_MONITOR) {
+            GAME_MONITOR
+        } else {
+            monitor
+        };
+        let fps = self.fps.trim();
+        let persisted_fps = persisted
+            .fps
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        monitor != persisted.monitor() || fps != persisted_fps
+    }
+
     pub fn update(
         &mut self,
         message: Message,
@@ -1956,13 +1998,8 @@ impl Tab {
             }
             Message::ModeSelected(name) => {
                 self.mode = name;
-                self.mode_open = false;
                 self.preview_selected = None;
                 self.select_first_widget();
-                Task::none()
-            }
-            Message::ModeToggle => {
-                self.mode_open = !self.mode_open;
                 Task::none()
             }
             Message::ModeWidget { name, selected } => {
@@ -2020,9 +2057,9 @@ impl Tab {
                 self.select_first_widget();
                 Task::none()
             }
-            Message::SaveAsCustom => {
+            Message::DuplicateAsCustom => {
                 self.edit_draft(|draft| draft.base_preset = None);
-                self.save(data, shared)
+                Task::none()
             }
             Message::CustomNew => {
                 self.custom_form = CustomWidgetForm::default();
@@ -3011,10 +3048,12 @@ impl Tab {
         ]
         .spacing(14);
 
+        let mut save = button(text("Save projector settings")).style(style::primary_button);
+        if self.has_unsaved_changes(data) {
+            save = save.on_press(Message::Save);
+        }
         let footer = row![
-            button(text("Save projector settings"))
-                .on_press(Message::Save)
-                .style(style::primary_button),
+            save,
             button(text("Done"))
                 .on_press(Message::EditorClose)
                 .style(style::secondary_button),
@@ -3022,7 +3061,7 @@ impl Tab {
                 .on_press(Message::EditorCancel)
                 .style(style::danger_button),
             space::horizontal(),
-            t_muted(format!("Mode: {}", self.mode)).size(11),
+            t_muted(format!("Editing mode: {}", self.mode)).size(11),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -3161,15 +3200,7 @@ impl Tab {
                 master.push(t_warn("Unsaved on/off change - press Save to apply it.").size(11));
         }
         let master_card = card(master);
-
-        let save_row = row![tip(
-            button(text("Save projector settings"))
-                .on_press(Message::Save)
-                .style(style::primary_button),
-            "Write the global monitor/FPS and every changed mode setup to the profile.",
-        )]
-        .spacing(8)
-        .align_y(Alignment::Center);
+        let save_row = self.save_footer(data);
 
         if !self.enabled {
             return column![
@@ -3190,13 +3221,22 @@ impl Tab {
             .into();
         }
 
-        // Mode is the main column; the editors and the global output sit beside
-        // it so the selected mode stays obvious.
-        let left = column![self.mode_card(data)].width(Length::FillPortion(3));
-        let right = column![self.editor_card(), self.output_card(monitors)]
-            .spacing(14)
-            .width(Length::FillPortion(2));
-        let columns = row![left, right].spacing(14);
+        // Stacked single column, matching the other Settings tabs. The global
+        // output is grouped above; everything after the "Selected mode" header
+        // scopes to the mode chosen there.
+        let global = column![
+            text("Global").size(12).style(style::muted_text),
+            self.output_card(monitors),
+        ]
+        .spacing(8);
+        let selected = column![
+            text("Selected mode").size(12).style(style::muted_text),
+            self.mode_picker_card(),
+            self.template_card(),
+            self.mode_controls_card(data),
+            self.editor_card(),
+        ]
+        .spacing(14);
 
         let advanced_toggle = card(
             button(
@@ -3212,7 +3252,7 @@ impl Tab {
             .width(Length::Fill),
         );
 
-        let mut page = column![master_card, columns, advanced_toggle].spacing(14);
+        let mut page = column![master_card, global, selected, advanced_toggle].spacing(14);
         if self.advanced_open {
             page = page.push(self.detail_card());
         }
@@ -3223,11 +3263,144 @@ impl Tab {
             .into()
     }
 
+    /// Pinned footer save action. It is disabled while nothing has changed, so
+    /// the button state itself says whether there is anything to save.
+    fn save_footer(&self, data: &Data) -> Element<'_, Message> {
+        let dirty = self.has_unsaved_changes(data);
+        let mut save = button(text("Save projector settings")).style(style::primary_button);
+        if dirty {
+            save = save.on_press(Message::Save);
+        }
+        row![
+            tip(
+                save,
+                "Write the global monitor/FPS and every changed mode setup to the profile.",
+            ),
+            if dirty {
+                t_warn("Unsaved changes").size(11)
+            } else {
+                t_muted("No unsaved changes").size(11)
+            },
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// The mode picker, promoted to a context header: "Editing mode: <name>".
+    /// Every card below this one edits this mode.
+    fn mode_picker_card(&self) -> Element<'_, Message> {
+        if self.mode_drafts.is_empty() {
+            return card(
+                column![
+                    text("Editing mode").size(15),
+                    t_muted("No modes configured yet. Add one on the Modes tab."),
+                ]
+                .spacing(8),
+            );
+        }
+        let modes: Vec<String> = self.mode_drafts.keys().cloned().collect();
+        let editing = if self.mode.is_empty() {
+            "-".to_string()
+        } else {
+            self.mode.clone()
+        };
+        let mut content = column![
+            row![
+                text("Editing mode").size(15),
+                space::horizontal(),
+                text(editing).size(17).style(style::accent_text),
+            ]
+            .align_y(Alignment::Center),
+            t_muted(
+                "This selection scopes the template, widgets, placement, background, custom \
+                 widgets and virtual output below. Output above is global.",
+            )
+            .size(12),
+            pick_list(modes, Some(self.mode.clone()), Message::ModeSelected)
+                .width(Length::Fill)
+                .style(style::dropdown)
+                .menu_style(style::dropdown_menu),
+        ]
+        .spacing(8);
+        if let Some(draft) = self.active_draft() {
+            if draft.dirty {
+                content = content.push(t_warn("Unsaved changes for this mode.").size(11));
+            }
+        }
+        card(content)
+    }
+
+    /// Built-in templates as "start from a template", separated from the free
+    /// per-mode editing below. The active template is highlighted; "Duplicate as
+    /// custom" detaches the draft so it can be edited as a custom layout.
+    fn template_card(&self) -> Element<'_, Message> {
+        let Some(draft) = self.active_draft() else {
+            return card(text("Start from a template").size(15));
+        };
+        let matches = preset_matches(draft, self.effective_virtual(draft));
+        let mut presets = row![].spacing(8).align_y(Alignment::Center);
+        for preset in &PROJECTOR_PRESETS {
+            let active = matches == Some(preset.name);
+            let style_fn = if active {
+                style::tab_active
+            } else {
+                style::secondary_button
+            };
+            presets = presets.push(tip(
+                button(text(preset.name))
+                    .on_press(Message::PresetSelected(preset.name.to_string()))
+                    .style(style_fn),
+                "Replace this mode's widget selection, layout and virtual output with this \
+                 read-only template. Saved modes change only when you press Save.",
+            ));
+        }
+        let state = template_state(draft, self.effective_virtual(draft));
+        let action: Element<'_, Message> = if draft.base_preset.is_some() {
+            tip(
+                button(text("Duplicate as custom"))
+                    .on_press(Message::DuplicateAsCustom)
+                    .style(style::secondary_button),
+                "Keep the current setup but edit it freely as a custom layout. The built-in \
+                 templates are never modified.",
+            )
+        } else {
+            t_muted("Custom layout - edit the widgets below.").into()
+        };
+        card(
+            column![
+                text("Start from a template").size(15),
+                t_muted(
+                    "Templates are read-only starting points. Choosing one replaces this mode's \
+                     widgets, layout and virtual output in the draft; your saved modes and the \
+                     built-in templates are never changed until you press Save.",
+                )
+                .size(12),
+                presets,
+                row![
+                    t_muted("Current:").size(12),
+                    text(state).size(12),
+                    space::horizontal(),
+                    action,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(8),
+        )
+    }
+
     fn output_card(&self, monitors: &[MonitorInfo]) -> Element<'_, Message> {
         let monitor_options = self.monitor_options(monitors);
         card(
             column![
-                text("Output").size(15),
+                row![
+                    text("Output").size(15),
+                    t_muted("Global for this profile").size(11),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                t_muted("Applies to every mode, not just the selected one.").size(11),
                 row![
                     column![
                         t_muted("Monitor"),
@@ -3554,7 +3727,11 @@ impl Tab {
     fn editor_card(&self) -> Element<'_, Message> {
         card(
             column![
-                text("Editors").size(15),
+                text("Placement editors").size(15),
+                t_muted(
+                    "Open a separate window to place, resize and crop the selected mode's widgets."
+                )
+                .size(11),
                 row![
                     text("Projector editor").size(13),
                     space::horizontal(),
@@ -3604,56 +3781,13 @@ impl Tab {
         list.into()
     }
 
-    fn mode_card(&self, data: &Data) -> Element<'_, Message> {
-        if self.mode_drafts.is_empty() {
-            return card(
-                column![
-                    text("Mode").size(15),
-                    t_muted("No modes configured yet. Add one on the Modes tab."),
-                ]
-                .spacing(8),
-            );
-        }
-        let modes: Vec<String> = self.mode_drafts.keys().cloned().collect();
+    /// Per-mode widget selection, layout and virtual output. Kept separate from
+    /// the mode picker and templates so the flow reads top to bottom: pick a
+    /// mode, optionally start from a template, then tune the widgets here.
+    fn mode_controls_card(&self, data: &Data) -> Element<'_, Message> {
         let Some(draft) = self.active_draft() else {
-            return card(text("Mode").size(15));
+            return card(text("Widgets & placement").size(15));
         };
-        let summary = match preset_matches(draft, self.effective_virtual(draft)) {
-            Some(name) => format!("Template: {name}"),
-            None => match &draft.base_preset {
-                Some(name) => format!("Custom (based on {name})"),
-                None => "Custom".to_string(),
-            },
-        };
-        let toggle = button(
-            row![
-                text(summary.clone()).size(14),
-                space::horizontal(),
-                text(if self.mode_open { "▴" } else { "▾" }).size(14),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::ModeToggle)
-        .style(style::secondary_button)
-        .width(Length::Fill);
-        let list = self.widget_checklist(draft);
-
-        let mut preset_row = row![].spacing(8).align_y(Alignment::Center);
-        for preset in &PROJECTOR_PRESETS {
-            preset_row = preset_row.push(
-                button(text(preset.name))
-                    .on_press(Message::PresetSelected(preset.name.to_string()))
-                    .style(style::secondary_button),
-            );
-        }
-        if preset_matches(draft, self.effective_virtual(draft)).is_none() {
-            preset_row = preset_row.push(
-                button(text("Save as custom layout"))
-                    .on_press(Message::SaveAsCustom)
-                    .style(style::secondary_button),
-            );
-        }
-
         let virtual_output = self.effective_virtual(draft);
         let effective_size = data
             .config
@@ -3690,46 +3824,41 @@ impl Tab {
             Some(_) => "Overrides modeSwitch.default.virtualOutput for this mode.".to_string(),
         };
 
-        let mut fields = column![
-            row![
+        card(
+            column![
+                text("Widgets & placement").size(15),
+                t_muted("These apply to the selected mode only.").size(11),
                 column![
-                    t_muted("Mode"),
-                    tip(
-                        pick_list(modes, Some(self.mode.clone()), Message::ModeSelected)
-                            .style(style::dropdown)
-                            .menu_style(style::dropdown_menu),
-                        "Choose the mode to edit. It is the main object of this tab; presets, \
-                         widgets and virtual output apply to exactly this mode.",
-                    ),
+                    text("Widgets").size(13),
+                    t_muted("Toggle the widgets this mode shows.").size(11),
+                    container(self.widget_checklist(draft))
+                        .padding(8)
+                        .width(Length::Fill)
+                        .style(style::inset),
+                ]
+                .spacing(6),
+                column![
+                    t_muted("Layout"),
+                    pick_list(
+                        ProjectorLayout::ALL,
+                        Some(draft.layout),
+                        Message::ModeLayout,
+                    )
+                    .width(Length::Fill)
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
                 ]
                 .spacing(4),
-                column![t_muted("Widgets"), toggle].spacing(4),
+                tip(
+                    checkbox(virtual_output)
+                        .label("Run on a virtual output")
+                        .on_toggle(Message::ModeVirtualOutput),
+                    virtual_note,
+                ),
+                t_muted(inheritance).size(11),
             ]
             .spacing(10),
-            t_muted(format!("State: {summary}")).size(12),
-            preset_row,
-        ]
-        .spacing(8);
-        if self.mode_open {
-            fields = fields.push(
-                container(list)
-                    .padding(8)
-                    .width(Length::Fill)
-                    .style(style::inset),
-            );
-        }
-        if draft.dirty {
-            fields = fields.push(t_warn("Unsaved changes for this mode.").size(11));
-        }
-        fields = fields.push(tip(
-            checkbox(virtual_output)
-                .label("Run on a virtual output")
-                .on_toggle(Message::ModeVirtualOutput),
-            virtual_note,
-        ));
-        fields = fields.push(t_muted(inheritance));
-
-        card(column![text("Mode").size(15), fields].spacing(8))
+        )
     }
 
     fn background_field(&self, draft: &ModeDraft) -> Element<'_, Message> {
@@ -4099,13 +4228,7 @@ fn picker_card(picker: &BackgroundPicker) -> Element<'_, Message> {
 #[cfg(test)]
 impl Tab {
     fn mode_card_state(&self, draft: &ModeDraft) -> String {
-        match preset_matches(draft, self.effective_virtual(draft)) {
-            Some(name) => format!("Template: {name}"),
-            None => match &draft.base_preset {
-                Some(name) => format!("Custom (based on {name})"),
-                None => "Custom".to_string(),
-            },
-        }
+        template_state(draft, self.effective_virtual(draft))
     }
 }
 
@@ -4234,6 +4357,62 @@ mod tests {
         for legacy in ["widgets", "background", "overrides", "custom"] {
             assert!(!projector.contains_key(legacy), "{projector:?}");
         }
+    }
+
+    #[test]
+    fn the_save_button_is_disabled_until_something_changes() {
+        let mut data = data_with(profile_with_modes(&[("boat", setup_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        assert!(!tab.has_unsaved_changes(&data));
+
+        // A global output change counts, and typing the persisted default back
+        // clears it again.
+        let _ = update(
+            &mut tab,
+            Message::Monitor("DP-3".into()),
+            &mut data,
+            &mut Shared::default(),
+        );
+        assert!(tab.has_unsaved_changes(&data));
+        let _ = update(
+            &mut tab,
+            Message::Monitor("game".into()),
+            &mut data,
+            &mut Shared::default(),
+        );
+        assert!(!tab.has_unsaved_changes(&data));
+
+        let _ = update(
+            &mut tab,
+            Message::Fps("144".into()),
+            &mut data,
+            &mut Shared::default(),
+        );
+        assert!(tab.has_unsaved_changes(&data));
+        let _ = update(
+            &mut tab,
+            Message::Fps(String::new()),
+            &mut data,
+            &mut Shared::default(),
+        );
+        assert!(!tab.has_unsaved_changes(&data));
+
+        // A per-mode edit and the global on/off toggle both count.
+        let _ = update(
+            &mut tab,
+            Message::ModeLayout(ProjectorLayout::AboveBelow),
+            &mut data,
+            &mut Shared::default(),
+        );
+        assert!(tab.has_unsaved_changes(&data));
+        let _ = update(
+            &mut tab,
+            Message::Toggle(false),
+            &mut data,
+            &mut Shared::default(),
+        );
+        assert!(tab.has_unsaved_changes(&data));
     }
 
     #[test]
@@ -4460,7 +4639,7 @@ mod tests {
     }
 
     #[test]
-    fn save_as_custom_writes_an_explicit_mode_entry() {
+    fn duplicate_as_custom_detaches_the_template_and_saves_an_explicit_entry() {
         let mut data = data_with(profile_with_modes(&[(
             "boat",
             ModeConfig {
@@ -4480,9 +4659,19 @@ mod tests {
             &mut data,
             &mut shared,
         );
-        let _ = update(&mut tab, Message::SaveAsCustom, &mut data, &mut shared);
+        assert_eq!(
+            tab.mode_card_state(&tab.mode_drafts["boat"]),
+            "Template: Boat Eye"
+        );
 
-        assert!(shared.busy, "{}", shared.error_text());
+        let _ = update(&mut tab, Message::DuplicateAsCustom, &mut data, &mut shared);
+        // Detaching is a draft edit, not a save.
+        assert!(!shared.busy);
+        assert!(tab.mode_drafts["boat"].dirty);
+        assert_eq!(tab.mode_card_state(&tab.mode_drafts["boat"]), "Custom");
+
+        let saved = save(&mut tab, &mut data);
+        assert!(saved.busy, "{}", saved.error_text());
         let mode = &data.config.as_ref().unwrap().mode_switch.modes["boat"];
         assert!(mode.projector.is_some());
         assert_eq!(mode.virtual_output, Some(true));
