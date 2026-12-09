@@ -21,6 +21,43 @@ fn is_virtual(profile: &Profile, mode: &str) -> bool {
     profile.virtual_output(mode)
 }
 
+/// Remembers the physical monitor a later switch back from the virtual output
+/// should restore. A headless output never qualifies: on a virtual→virtual
+/// switch the window's monitor is already the headless output, so the physical
+/// monitor stored by the switch *into* the virtual mode is kept.
+fn remember_last_physical_monitor(
+    hypr: &Hyprland,
+    store: &StateStore,
+    monitor_id: Option<&str>,
+) -> Result<()> {
+    let Some(id) = monitor_id.filter(|id| !id.trim().is_empty()) else {
+        return Ok(());
+    };
+    let monitor = match hypr.monitor_by_id_or_name(id) {
+        Ok(Some(monitor)) => monitor,
+        Ok(None) => return Ok(()),
+        Err(err) => {
+            // A failed lookup must not fail the mode switch; keep the monitor
+            // that was remembered before.
+            warn!(%err, "could not resolve the monitor for the last-monitor cache");
+            return Ok(());
+        }
+    };
+    if projector_process::is_headless(&monitor.name) {
+        return Ok(());
+    }
+    let stored = if monitor.id.is_empty() {
+        id
+    } else {
+        monitor.id.as_str()
+    };
+    let previous_monitor = store.read(crate::state::LAST_MONITOR)?;
+    if previous_monitor.as_deref() != Some(stored) {
+        store.set_last_monitor(stored)?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeOutcome {
     pub previous: String,
@@ -162,13 +199,10 @@ fn switch_impl(
         let refresh = virtual_output::refresh_for(hypr, origin_name.as_deref());
         let output = virtual_output::ensure(hypr, store, w, h, refresh)?;
         // Remember the physical monitor on the switch *into* the virtual mode:
-        // once the window is there, its monitor is the headless output.
-        if let Some(id) = origin_monitor.as_deref() {
-            let previous_monitor = store.read(crate::state::LAST_MONITOR)?;
-            if previous_monitor.as_deref() != Some(id) {
-                store.set_last_monitor(id)?;
-            }
-        }
+        // once the window is there, its monitor is the headless output. On a
+        // virtual→virtual switch the origin is already headless and is ignored,
+        // keeping the earlier physical monitor.
+        remember_last_physical_monitor(hypr, store, origin_monitor.as_deref())?;
         hypr.move_window_to_monitor(&window_address, &output)?;
         info!(output = %output, "game window moved to the virtual output");
         moved_to_output = Some(output);
@@ -271,12 +305,7 @@ fn switch_impl(
     // On the virtual output the window's monitor is the headless output; the
     // last physical monitor was recorded when the mode was entered.
     if !target_virtual {
-        if let Some(monitor_id) = client.monitor.as_deref() {
-            let previous_monitor = store.read(crate::state::LAST_MONITOR)?;
-            if previous_monitor.as_deref() != Some(monitor_id) {
-                store.set_last_monitor(monitor_id)?;
-            }
-        }
+        remember_last_physical_monitor(hypr, store, client.monitor.as_deref())?;
     }
 
     // The projector window was mapped once at session start and is never

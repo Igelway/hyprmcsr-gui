@@ -353,6 +353,44 @@ fn a_virtual_mode_moves_the_game_onto_a_headless_output() {
 }
 
 #[test]
+fn a_virtual_to_virtual_switch_keeps_the_physical_monitor() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        for (mode, size) in [("boat", "384x16384"), ("boat2", "384x16384")] {
+            profile.mode_switch.modes.insert(
+                mode.into(),
+                ModeConfig {
+                    size: Some(size.into()),
+                    virtual_output: Some(true),
+                    ..Default::default()
+                },
+            );
+        }
+    });
+    let root = fixture._dir.path();
+    fs::copy(root.join("clients-virtual.json"), root.join("clients.json")).unwrap();
+    fs::copy(
+        root.join("monitors-virtual.json"),
+        root.join("monitors.json"),
+    )
+    .unwrap();
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("boat").unwrap();
+    store.set_last_monitor("0").unwrap();
+    store.write("virtual_output", "HEADLESS-1").unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "boat2", true, &env).unwrap();
+    assert_eq!(outcome.next, "boat2");
+    // The origin is the headless output; the physical monitor is not replaced.
+    assert_eq!(store.read("last_monitor").unwrap().as_deref(), Some("0"));
+}
+
+#[test]
 fn leaving_a_virtual_mode_moves_the_game_back() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = fixture(|profile| {
