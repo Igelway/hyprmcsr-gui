@@ -9,7 +9,7 @@ use crate::app::{self, Shared};
 use crate::client::CallError;
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
-use crate::ui::{status_dot, t_muted, t_warn, tip};
+use crate::ui::{icon_button, status_dot, t_muted, t_warn, tip};
 use hyprmcsr_core::protocol::{
     JarsRunReport, MinecraftLaunchReport, Request, SessionStartReport, SessionStopReport,
 };
@@ -590,9 +590,12 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
                     row![
                         text("hyprmcsr was updated on disk").size(16),
                         space::horizontal(),
-                        button(text("×"))
-                            .on_press(Message::DismissVersion)
-                            .style(style::secondary_button),
+                        icon_button(
+                            "×",
+                            "Dismiss this build notice",
+                            Message::DismissVersion,
+                            style::secondary_button,
+                        ),
                     ]
                     .align_y(Alignment::Center),
                     text(
@@ -617,9 +620,12 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
                             row![
                                 text("Update available").size(16),
                                 space::horizontal(),
-                                button(text("×"))
-                                    .on_press(Message::DismissUpdate)
-                                    .style(style::secondary_button),
+                                icon_button(
+                                    "×",
+                                    "Dismiss this update notice",
+                                    Message::DismissUpdate,
+                                    style::secondary_button,
+                                ),
                             ]
                             .align_y(Alignment::Center),
                             text(format!(

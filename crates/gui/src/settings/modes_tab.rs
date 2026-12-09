@@ -523,7 +523,9 @@ impl Tab {
         let mut list = column![].spacing(6);
         let rows = self.rows(data);
         if rows.is_empty() {
-            list = list.push(t_muted("No modes configured yet."));
+            list = list.push(t_muted(
+                "No modes configured yet. Add one below; its hotkey switches to it during a session.",
+            ));
         }
         for mode in rows {
             let details = if mode.hotkey.is_empty() {
