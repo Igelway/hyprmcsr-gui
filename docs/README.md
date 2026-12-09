@@ -2,6 +2,9 @@
 
 User-facing documentation for hyprmcsr.
 
+Contributing with an AI agent? Start with [`../AGENTS.md`](../AGENTS.md);
+canonical helpers and traps live in [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
 ## Domain layer (read first for run semantics)
 
 - [GLOSSARY.md](GLOSSARY.md) — run/tool/window terms (RSG, wall, boat-eye, tall,
@@ -15,6 +18,8 @@ User-facing documentation for hyprmcsr.
 
 ## Engineering / parity
 
+- [ARCHITECTURE.md](ARCHITECTURE.md) — canonical projector helpers, the
+  duplication traps to avoid and the pre-change checklist.
 - [manual/README.md](manual/README.md) — ported user guide (Hyprland setup,
   installation, CLI, usage, configuration), adapted from the archived
   Relacibo/hyprmcsr docs.

@@ -1,0 +1,61 @@
+# Architecture — canonical helpers and duplication traps
+
+Contributor/AI map for the error-prone domain logic. This is the detail layer
+behind [`../AGENTS.md`](../AGENTS.md); for the crate layout see
+[`../README.md#for-contributors`](../README.md#for-contributors).
+
+## Compute in core, render in the GUI
+
+Projector geometry is a pure function of `(W, H)`, the effective GUI scale `s`,
+the projector monitor and the mode. It is computed exactly once in
+`crates/core/src/projector.rs`; the GUI draws that result and derives nothing
+from scratch.
+
+Concretely, `sources` and `widget_specs` work in game-window pixels, `place`
+lays out in projector-window pixels, and `control` converts to capture-output
+pixels and clips. `place` is deterministic and does no I/O, so a mode switch is
+a pure recomputation plus one control-file write.
+
+## Canonical helpers
+
+Same table as `AGENTS.md`, with the details that are easy to get wrong:
+
+| Concept | Canonical location (`crates/core`) | Notes |
+|---|---|---|
+| Projector source rects / placement | `projector.rs`: `sources`, `widget_specs`, `place`, `control` | `control` and `Geometry.capture` are capture-output pixels; `src` / `widget_specs` are game-window pixels, shifted by `Geometry.origin`. |
+| EyeZoom `30 × min(1300,H)` strip | `projector::eye_zoom_rect` | One centred strip shared by `sources` and the region picker. |
+| Region ↔ mode mapping | `projector::reference_to_mode` / `mode_to_reference` | `SourceAnchor` picks fixed / scale / right-bottom / centred; the picker stores `src`, never screenshot pixels. |
+| Offset / anchor placement | `projector::scaled_offset`, `projector::anchored_dst` | Offset is 1080p pixels scaled by `monitorH/1080`. The GUI’s only inverse is `offset_for_anchor` / `to_1080p` in `projector_editor.rs`. |
+| Game-reserve policy | `projector::reserved_game_rect` (via `game_rect`) | Virtual mode reserves the band only when `game` is shown; on the game’s own monitor the window rect; else nothing. |
+| virtualOutput inheritance | `config::effective_virtual_output` | Mode value wins, else profile default, else off — shared by runtime, validation and GUI. |
+| GUI scale / client options | `projector::effective_gui_scale`, `max_gui_scale`, `ClientOptions` | `0`/auto starts at the window maximum then clamps down; `forceUnicodeFont` raises an odd scale to even. |
+
+## Duplication traps we already hit
+
+Each trap below is now covered by a helper (and a test where the value matters);
+re-deriving it in a second place is the bug. `scripts/check-canonical.sh` fails
+`just check` when a helper definition or the EyeZoom strip reappears outside
+`crates/core`.
+
+- **EyeZoom strip written 3×** (#133) → one `eye_zoom_rect` plus the test
+  `eye_zoom_rect_is_the_one_source_of_the_centred_strip`.
+- **`scaled_offset` / `anchored_dst` mirrored in the GUI** (#136) → call the core
+  helper instead of re-deriving the placement.
+- **Game-reserve `if`/`else` copied** (#138) → `reserved_game_rect`.
+- **virtualOutput inheritance copied** (#137) → `effective_virtual_output`.
+- **Comment drift 210 vs. 212** → the `coords` width is `212` in `sources`;
+  comments must match the code, not an older value.
+
+## Before you add a rect, formula or constant
+
+1. `git grep` over `crates/` for the value or concept.
+2. Call the existing helper; if it is private, widen it in core.
+3. Only then add it next to the related helper: `projector.rs` for geometry,
+   `config.rs` for policy — and test the value.
+4. Update [`CONFIG.md`](CONFIG.md) §Projector when the contract changes.
+
+## Verify
+
+- `just check`
+- `./scripts/check-canonical.sh`
+- `cargo test -p hyprmcsr-core projector`

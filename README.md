@@ -249,6 +249,10 @@ See the [ported user guide](docs/manual/README.md) for setup, CLI, usage and
 configuration, and [docs/](docs/README.md) for the daemon, migration, packaging
 and Jingle notes.
 
+Contributing with an AI agent? Start with [AGENTS.md](AGENTS.md); it points to
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (canonical helpers, no duplicated
+formulas).
+
 </details>
 
 <details>
