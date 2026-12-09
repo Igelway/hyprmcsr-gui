@@ -185,14 +185,27 @@ fn parse_login_env(output: &[u8]) -> Option<BTreeMap<String, String>> {
 }
 
 fn capture_login_env_with(bash: &str) -> Option<BTreeMap<String, String>> {
-    let output = ProcessCommand::new(bash)
-        .arg("-lc")
-        .arg("env -0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    // A freshly written script can be briefly ETXTBSY while a concurrently
+    // forked child still holds the write descriptor it inherited. Retry the
+    // transient state instead of treating it as a failed capture.
+    let mut attempts = 0;
+    let output = loop {
+        let spawned = ProcessCommand::new(bash)
+            .arg("-lc")
+            .arg("env -0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        match spawned {
+            Ok(output) => break output,
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(_) => return None,
+        }
+    };
     if !output.status.success() {
         return None;
     }
