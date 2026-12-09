@@ -116,6 +116,11 @@ impl Rect {
     fn area(&self) -> i64 {
         self.w.max(0) * self.h.max(0)
     }
+
+    /// `[x, y, w, h]` for read-only reporting (the geometry calculator).
+    pub(crate) fn to_array(self) -> [i64; 4] {
+        [self.x, self.y, self.w, self.h]
+    }
 }
 
 /// Toolscreen's ruler box height at this monitor height: `fontSize * 1.2`
@@ -770,7 +775,11 @@ pub fn anchored_dst(
     }
 }
 
-fn free_regions(monitor: (u32, u32), reserved: Option<Rect>, layout: ProjectorLayout) -> Vec<Rect> {
+pub(crate) fn free_regions(
+    monitor: (u32, u32),
+    reserved: Option<Rect>,
+    layout: ProjectorLayout,
+) -> Vec<Rect> {
     let (screen_w, screen_h) = (monitor.0 as i64, monitor.1 as i64);
     let Some(game) = reserved else {
         return vec![Rect::new(0, 0, screen_w, screen_h)];
