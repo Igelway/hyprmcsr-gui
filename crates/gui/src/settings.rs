@@ -797,12 +797,30 @@ impl Settings {
     }
 
     pub fn view<'a>(&'a self, shared: &'a Shared) -> Element<'a, Message> {
+        // The current profile's identity colour, shown as a dot beside the name
+        // so it matches the profile chips on the main screen. Colour is a
+        // supplement only; the name stays visible for contrast and a11y.
+        let profile_color = shared
+            .profiles
+            .iter()
+            .find(|entry| entry.name == shared.profile)
+            .and_then(|entry| entry.color);
+        let mut profile_line = row![].spacing(6).align_y(Alignment::Center);
+        if let Some(color) = profile_color {
+            let dot: Element<'_, Message> = container(text(""))
+                .width(10)
+                .height(10)
+                .style(style::dot(style::profile_swatch(color)))
+                .into();
+            profile_line = profile_line.push(dot);
+        }
+        let profile_label: Element<'_, Message> = t_muted(format!("Profile: {}", shared.profile))
+            .size(12)
+            .into();
+        profile_line = profile_line.push(profile_label);
+
         let header = row![
-            column![
-                text("Settings").size(24),
-                t_muted(format!("Profile: {}", shared.profile)).size(12)
-            ]
-            .spacing(2),
+            column![text("Settings").size(24), profile_line].spacing(2),
             space::horizontal(),
             tip(
                 button(text("Learn more"))
