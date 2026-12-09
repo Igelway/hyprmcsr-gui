@@ -31,6 +31,42 @@ pub const PROJECTOR_WIDGETS: [&str; 7] = [
 pub const DEFAULT_PROJECTOR_WIDGETS: [&str; 5] =
     ["game", "eyeZoom", "pie", "piePercent", "eCounter"];
 
+/// An optional per-profile identity colour shown by the GUI. Only the name is
+/// stored; the GUI maps it to dark shades. Kept in core (no iced dependency) so
+/// it travels with the profile file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileColor {
+    Red,
+    Amber,
+    Green,
+    Blue,
+    Purple,
+    Teal,
+}
+
+impl ProfileColor {
+    pub const ALL: [ProfileColor; 6] = [
+        ProfileColor::Red,
+        ProfileColor::Amber,
+        ProfileColor::Green,
+        ProfileColor::Blue,
+        ProfileColor::Purple,
+        ProfileColor::Teal,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProfileColor::Red => "Red",
+            ProfileColor::Amber => "Amber",
+            ProfileColor::Green => "Green",
+            ProfileColor::Blue => "Blue",
+            ProfileColor::Purple => "Purple",
+            ProfileColor::Teal => "Teal",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -40,6 +76,10 @@ pub struct Profile {
     pub auto_destroy_on_exit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_dir: Option<String>,
+    /// Optional GUI identity colour (Start-session button). Absent keeps the
+    /// default accent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ProfileColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitors: Option<Monitors>,
     /// Projector settings. Optional: an absent block means all defaults
@@ -2707,5 +2747,20 @@ mod tests {
         // A mode without a setup shows nothing; the default virtual output does
         // not invent widgets.
         assert!(profile.projector_setup("boat").is_none());
+    }
+
+    #[test]
+    fn the_profile_color_is_optional_and_omitted_when_absent() {
+        let absent = serde_json::to_value(Profile::default()).unwrap();
+        assert!(absent.get("color").is_none(), "no colour key when unset");
+
+        let profile = Profile {
+            color: Some(ProfileColor::Teal),
+            ..Profile::default()
+        };
+        let value = serde_json::to_value(&profile).unwrap();
+        assert_eq!(value["color"], serde_json::json!("teal"));
+        let back: Profile = serde_json::from_value(value).unwrap();
+        assert_eq!(back.color, Some(ProfileColor::Teal));
     }
 }

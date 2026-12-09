@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::audio::AudioStatus;
-use crate::config::{Monitors, Profile};
+use crate::config::{Monitors, Profile, ProfileColor};
 use crate::deps::DependencyReport;
 use crate::kanata::Setup;
 use crate::monitors::Layouts;
@@ -286,6 +286,10 @@ pub struct ProfileEntry {
     pub is_default: bool,
     #[serde(default)]
     pub valid: bool,
+    /// Optional identity colour from the profile file, so the main window can
+    /// tint the Start-session button without loading the whole config.
+    #[serde(default)]
+    pub color: Option<ProfileColor>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

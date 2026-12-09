@@ -22,13 +22,16 @@ pub fn list(paths: &Paths) -> Result<Profiles> {
         .into_iter()
         .map(|name| {
             let file = paths.config_root.join(format!("{name}.profile.json"));
-            let valid = config::load_profile_file(&file).is_ok();
+            let loaded = config::load_profile_file(&file);
+            let valid = loaded.is_ok();
+            let color = loaded.ok().and_then(|profile| profile.color);
             ProfileEntry {
                 is_current: name == paths.profile,
                 is_default: default.as_deref() == Some(name.as_str()),
                 name,
                 path: file.display().to_string(),
                 valid,
+                color,
             }
         })
         .collect();
