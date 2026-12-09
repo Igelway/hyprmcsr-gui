@@ -313,7 +313,7 @@ pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
         // XYZ and Block lines, one pixel of padding on every side: the F3
         // lines are 9 px apart and a glyph is 8 px high, so a tight rect cuts
         // the top or bottom row, which shows at 2x. The padding is background
-        // and disappears on the black projector. 210 px keeps clear of the
+        // and disappears on the black projector. 212 px keeps clear of the
         // right F3 column ("Targeted Block", same line) in the 384 px Boat Eye
         // window.
         coords: Rect::new(s, 90 * s, 212 * s, 19 * s),
@@ -454,7 +454,7 @@ enum Builtin {
 }
 
 /// The built-in widget names in their default order. The GUI offers this list
-/// for the per-mode projector selection; keep it in sync with [`Builtin`].
+/// for the per-mode projector selection; keep it in sync with `Builtin`.
 pub const BUILTIN_WIDGETS: [&str; 7] = [
     "game",
     "eyeZoom",
