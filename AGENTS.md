@@ -11,9 +11,11 @@ a decision.
 [`docs/TOOLS.md`](docs/TOOLS.md#2-toolscreen-tall-mode-mechanics) §“Toolscreen
 tall-mode mechanics”.
 
-Snapshot **2026-12-05**: MCSR **Rules v8** (`mc.sr/rules`), MC **1.16.1**.
+Snapshot **2026-12-08**: MCSR **Rules v8** (`mc.sr/rules`), MC **1.16.1**.
 Research issue <https://github.com/Igelway/hyprmcsr-gui/issues/69>. Do **not**
 post to issues/PRs, and do **not** commit/push without an explicit order.
+`ISSUES.md` and `ISSUES_DRAFT.md` are local, unversioned planning aids — do not
+commit them.
 
 ## Commands (repo root, Rust 1.85)
 
