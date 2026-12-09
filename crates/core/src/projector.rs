@@ -145,7 +145,7 @@ fn band(geometry: &Geometry) -> Rect {
 /// The game rect that reserves space on the projector: the band when a virtual
 /// mode shows the game, the window rect when the projector is on the game's
 /// monitor, otherwise `None` (the whole monitor is free).
-pub fn game_rect(
+pub(crate) fn game_rect(
     geometry: &Geometry,
     virtual_mode: bool,
     projector_on_game_monitor: bool,
@@ -278,8 +278,8 @@ pub struct Sources {
 
 /// The EyeZoom strip: a 30 px wide, centred column, at most 1300 px tall, in
 /// game-window (framebuffer) pixels. The single source of the `30`/`1300`
-/// constants shared by [`sources`] and the region picker's centred mapping.
-pub fn eye_zoom_rect(window_w: u32, window_h: u32) -> [i64; 4] {
+/// constants used by [`sources`] and the centred branch of [`reference_to_mode`].
+pub(crate) fn eye_zoom_rect(window_w: u32, window_h: u32) -> [i64; 4] {
     let eye_h = window_h.min(1300) as i64;
     [
         (window_w as i64 - 30) / 2,
@@ -1052,7 +1052,7 @@ fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane 
 
 /// Places the widgets on the projector. Deterministic and without I/O.
 ///
-/// `game_rect` is the space the game window occupies (see [`game_rect`]); the
+/// `game_rect` is the space the game window occupies (see `game_rect`); the
 /// built-in widgets share the free regions around it. Widgets with an explicit
 /// anchor and custom widgets are placed exactly as configured and may overlap
 /// the automatic ones. `layout` limits the free regions (see
