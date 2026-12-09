@@ -345,7 +345,7 @@ pub enum SourceAnchor {
     /// edges are kept, the size never changes (the profiler pie).
     RightBottom,
     /// Recomputed from the mode size, ignoring the selection (the centred
-    /// `eyeZoom` strip). `game` uses its own band rule.
+    /// `eyeZoom` strip).
     Centered,
 }
 
@@ -356,7 +356,7 @@ impl SourceAnchor {
         match name {
             "eCounter" | "cCounter" | "coords" => Self::Scale,
             "pie" | "piePercent" => Self::RightBottom,
-            "eyeZoom" | "game" => Self::Centered,
+            "eyeZoom" => Self::Centered,
             _ => Self::Fixed,
         }
     }
