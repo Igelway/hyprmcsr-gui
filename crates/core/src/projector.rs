@@ -1766,6 +1766,21 @@ mod tests {
             ),
             pie
         );
+
+        // Non-integer scale (reference s3 → mode s2, factor 2/3): the forward
+        // mapping rounds to whole pixels, so the inverse, which is only used to
+        // draw the computed rects on the reference, is approximate rather than
+        // an exact round-trip.
+        let scaled = reference_to_mode(
+            [43, 115, 70, 22],
+            SourceAnchor::Scale,
+            reference(),
+            (1920, 1080),
+            2,
+        );
+        assert_eq!(scaled, [29, 77, 47, 15]);
+        let back = mode_to_reference(scaled, SourceAnchor::Scale, reference(), (1920, 1080), 2);
+        assert_eq!(back, [44, 116, 71, 23]);
     }
 
     #[test]
@@ -1774,6 +1789,13 @@ mod tests {
         let boat_eye = boat_eye_geometry((1920, 1080));
         assert_eq!(
             reserved_game_rect(&boat_eye, true, true, false),
+            Some(Rect::new(768, 0, 384, 1080))
+        );
+        // The first branch ignores projector_on_game_monitor, so a virtual mode
+        // that shows the game reserves the band even when the projector is
+        // reported on the game monitor.
+        assert_eq!(
+            reserved_game_rect(&boat_eye, true, true, true),
             Some(Rect::new(768, 0, 384, 1080))
         );
         // A virtual mode reserves nothing without the game widget, even when
