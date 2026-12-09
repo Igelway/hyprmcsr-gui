@@ -507,8 +507,22 @@ save.
 Done or closing the editor window keeps the edits in the tab, Cancel restores
 the state from when the editor was opened, and Save writes the profile. Closing
 the Settings window also closes the editor window (with Done semantics, so
-pending edits stay in the tab). The
-Output section holds Monitor, FPS and the global on/off switch. Turning the
+pending edits stay in the tab).
+
+The **Geometry calculator** is a collapsible panel inside the Projector tab. It
+takes free game-window and projector-output W×H values (prefilled from the
+current monitor/mode when it opens), a GUI scale of `auto` or 1–4, the
+Unicode-font, virtual-output and "game on this output" flags, the projector
+layout and a widget selection. It returns the effective GUI scale, each
+widget's source rect in game-window pixels, its placement kind and destination
+rect on the projector, the free regions and the core's placement/capture
+warnings. It is a read-only composition of the canonical core helpers
+(`effective_gui_scale`, `reserved_game_rect`, `widget_specs`, `place`,
+`control`) in `crates/core/src/projector_calc.rs`; the GUI computes no geometry
+itself. All calculator inputs are UI-local: they are not written to the profile
+and add no projector field. The calculator still runs with no profile loaded.
+
+The Output section holds Monitor, FPS and the global on/off switch. Turning the
 switch off hides the per-mode editor and writes only `enabled: false`; it never
 clears or rewrites a mode setup. The built-in presets are a read-only GUI
 convenience that prefill the mode fields; they add no config key. Editing a

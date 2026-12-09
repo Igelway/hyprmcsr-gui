@@ -21,6 +21,7 @@ pub mod prism;
 pub mod profiles;
 pub mod programs;
 pub mod projector;
+pub mod projector_calc;
 pub mod projector_process;
 pub mod protocol;
 pub mod repositories;

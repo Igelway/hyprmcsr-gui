@@ -21,6 +21,7 @@ use hyprmcsr_core::config::{
     ProjectorLayout, ProjectorWidget, effective_virtual_output,
 };
 use hyprmcsr_core::projector::{self, ClientOptions, Geometry, SourceAnchor};
+use hyprmcsr_core::projector_calc::{self, CalculatorReport};
 use hyprmcsr_core::protocol::MonitorInfo;
 
 /// The one built-in reference capture: a 1920×1080 Minecraft screenshot at GUI
@@ -41,6 +42,74 @@ fn widget(name: &str) -> ProjectorWidget {
         name: name.to_string(),
         ..ProjectorWidget::default()
     }
+}
+
+/// Parse a calculator W×H pair from two free-text fields.
+fn parse_wh(width: &str, height: &str) -> Option<(u32, u32)> {
+    let width = width.trim().parse::<u32>().ok()?;
+    let height = height.trim().parse::<u32>().ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// A fixed-width cell for the calculator's result table.
+fn calc_cell<'a>(value: impl Into<String>, width: f32) -> Element<'a, Message> {
+    container(text(value.into()).size(11))
+        .width(Length::Fixed(width))
+        .into()
+}
+
+/// A labelled, narrow W/H text field for the calculator.
+fn calc_size_input<'a>(
+    label: &'static str,
+    value: &'a str,
+    on_input: fn(String) -> Message,
+) -> Element<'a, Message> {
+    column![
+        t_muted(label).size(11),
+        text_input("", value)
+            .width(Length::Fixed(84.0))
+            .on_input(on_input),
+    ]
+    .spacing(2)
+    .into()
+}
+
+fn calc_header_row<'a>() -> Element<'a, Message> {
+    row![
+        calc_cell("Widget", 84.0),
+        calc_cell("Place", 66.0),
+        calc_cell("Source [x,y,w,h]", 150.0),
+        calc_cell("Destination [x,y,w,h]", 172.0),
+        calc_cell("Scale / size", 92.0),
+    ]
+    .spacing(4)
+    .into()
+}
+
+fn calc_widget_row<'a>(widget: &projector_calc::WidgetResult) -> Element<'a, Message> {
+    let source = widget.source_rect;
+    let destination = match widget.destination {
+        Some([x, y, w, h]) => format!("{x},{y}  {w}×{h}"),
+        None if widget.dropped => "dropped by the core".to_string(),
+        None => "skipped (capture)".to_string(),
+    };
+    let scale = match (widget.scale, widget.size) {
+        (Some([x, y]), _) => format!("{x}×{y}"),
+        (None, Some([w, h])) => format!("size {w}×{h}"),
+        _ => "—".to_string(),
+    };
+    row![
+        calc_cell(widget.name.clone(), 84.0),
+        calc_cell(widget.placement.label(), 66.0),
+        calc_cell(
+            format!("{},{},{}×{}", source[0], source[1], source[2], source[3]),
+            150.0
+        ),
+        calc_cell(destination, 172.0),
+        calc_cell(scale, 92.0),
+    ]
+    .spacing(4)
+    .into()
 }
 
 /// A built-in, read-only starting point for a mode's projector setup. Presets
@@ -813,6 +882,19 @@ pub struct Tab {
     session_height: String,
     editor_width: String,
     editor_height: String,
+    /// Geometry-calculator panel: UI-local inputs, never written to the
+    /// profile and never a global projector field.
+    calc_open: bool,
+    calc_window_w: String,
+    calc_window_h: String,
+    calc_output_w: String,
+    calc_output_h: String,
+    calc_gui_scale: String,
+    calc_unicode: bool,
+    calc_virtual: bool,
+    calc_on_game_monitor: bool,
+    calc_layout: ProjectorLayout,
+    calc_widgets: Vec<String>,
 }
 
 impl Default for Tab {
@@ -850,6 +932,17 @@ impl Default for Tab {
             session_height: String::new(),
             editor_width: String::new(),
             editor_height: String::new(),
+            calc_open: false,
+            calc_window_w: String::new(),
+            calc_window_h: String::new(),
+            calc_output_w: String::new(),
+            calc_output_h: String::new(),
+            calc_gui_scale: "auto".to_string(),
+            calc_unicode: false,
+            calc_virtual: false,
+            calc_on_game_monitor: true,
+            calc_layout: ProjectorLayout::Auto,
+            calc_widgets: Vec::new(),
         }
     }
 }
@@ -944,6 +1037,20 @@ pub enum Message {
     RegionKey(iced::keyboard::Event),
     CustomDuplicate(String),
     AdvancedToggle,
+    CalcToggle,
+    CalcWindowW(String),
+    CalcWindowH(String),
+    CalcOutputW(String),
+    CalcOutputH(String),
+    CalcGuiScale(String),
+    CalcUnicode(bool),
+    CalcVirtual(bool),
+    CalcOnGameMonitor(bool),
+    CalcLayout(ProjectorLayout),
+    CalcWidget {
+        name: String,
+        selected: bool,
+    },
     Save,
 }
 
@@ -2385,6 +2492,59 @@ impl Tab {
                 self.advanced_open = !self.advanced_open;
                 Task::none()
             }
+            Message::CalcToggle => {
+                if !self.calc_open {
+                    self.refresh_calculator_defaults(data, monitors);
+                }
+                self.calc_open = !self.calc_open;
+                Task::none()
+            }
+            Message::CalcWindowW(value) => {
+                self.calc_window_w = value;
+                Task::none()
+            }
+            Message::CalcWindowH(value) => {
+                self.calc_window_h = value;
+                Task::none()
+            }
+            Message::CalcOutputW(value) => {
+                self.calc_output_w = value;
+                Task::none()
+            }
+            Message::CalcOutputH(value) => {
+                self.calc_output_h = value;
+                Task::none()
+            }
+            Message::CalcGuiScale(value) => {
+                self.calc_gui_scale = value;
+                Task::none()
+            }
+            Message::CalcUnicode(on) => {
+                self.calc_unicode = on;
+                Task::none()
+            }
+            Message::CalcVirtual(on) => {
+                self.calc_virtual = on;
+                Task::none()
+            }
+            Message::CalcOnGameMonitor(on) => {
+                self.calc_on_game_monitor = on;
+                Task::none()
+            }
+            Message::CalcLayout(layout) => {
+                self.calc_layout = layout;
+                Task::none()
+            }
+            Message::CalcWidget { name, selected } => {
+                if selected {
+                    if !self.calc_widgets.contains(&name) {
+                        self.calc_widgets.push(name);
+                    }
+                } else {
+                    self.calc_widgets.retain(|known| known != &name);
+                }
+                Task::none()
+            }
             Message::Save => self.save(data, shared),
         }
     }
@@ -3126,6 +3286,243 @@ impl Tab {
         content.into()
     }
 
+    /// Prefill the calculator inputs from the current mode/monitor the first
+    /// time the panel opens. Editing the fields never writes the profile.
+    fn refresh_calculator_defaults(&mut self, data: &Data, monitors: &[MonitorInfo]) {
+        let (window_w, window_h) = self.preview_window(data, monitors);
+        let (output_w, output_h) = self.preview_monitor(data, monitors);
+        self.calc_window_w = window_w.to_string();
+        self.calc_window_h = window_h.to_string();
+        self.calc_output_w = output_w.to_string();
+        self.calc_output_h = output_h.to_string();
+        let (virtual_now, layout_now, widget_names) = match self.active_draft() {
+            Some(draft) => (
+                self.effective_virtual(draft),
+                draft.layout,
+                draft
+                    .widgets
+                    .iter()
+                    .map(|widget| widget.name.clone())
+                    .collect(),
+            ),
+            None => (
+                false,
+                ProjectorLayout::Auto,
+                hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect(),
+            ),
+        };
+        self.calc_virtual = virtual_now;
+        self.calc_layout = layout_now;
+        self.calc_on_game_monitor = !virtual_now;
+        if self.calc_widgets.is_empty() {
+            self.calc_widgets = widget_names;
+        }
+    }
+
+    /// The widget names the calculator offers: the built-ins plus the current
+    /// mode's custom widgets. Custom widgets fall out of `widget_specs`.
+    fn calculator_widget_options(&self) -> Vec<String> {
+        let mut names: Vec<String> = hyprmcsr_core::projector::BUILTIN_WIDGETS
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        if let Some(draft) = self.active_draft() {
+            for custom in &draft.custom {
+                let name = custom.name.trim();
+                if !name.is_empty() && !names.iter().any(|known| known == name) {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// Build the standalone core input from the UI-local fields and run the
+    /// canonical calculator. Only the mode's custom widget definitions are read
+    /// from the profile; nothing is persisted.
+    fn calculator_report(&self) -> Result<CalculatorReport, String> {
+        let window = parse_wh(&self.calc_window_w, &self.calc_window_h)
+            .ok_or_else(|| "Game window needs a positive W×H.".to_string())?;
+        let monitor = parse_wh(&self.calc_output_w, &self.calc_output_h)
+            .ok_or_else(|| "Projector output needs a positive W×H.".to_string())?;
+        let gui_scale = match self.calc_gui_scale.trim() {
+            "" | "auto" => 0,
+            value => value
+                .parse::<u32>()
+                .map_err(|_| "GUI scale must be auto or 1-4.".to_string())?,
+        };
+        let (custom, existing) = match self.active_draft() {
+            Some(draft) => (draft.custom.clone(), draft.widgets.clone()),
+            None => (Vec::new(), Vec::new()),
+        };
+        let widgets = self
+            .calc_widgets
+            .iter()
+            .map(|name| {
+                existing
+                    .iter()
+                    .find(|widget| &widget.name == name)
+                    .cloned()
+                    .unwrap_or_else(|| widget(name))
+            })
+            .collect();
+        Ok(projector_calc::calculate(
+            &projector_calc::CalculatorInput {
+                window,
+                monitor,
+                client: ClientOptions {
+                    gui_scale,
+                    force_unicode_font: self.calc_unicode,
+                },
+                virtual_output: self.calc_virtual,
+                projector_on_game_monitor: self.calc_on_game_monitor,
+                layout: self.calc_layout,
+                setup: ModeProjector {
+                    widgets,
+                    background: None,
+                    custom,
+                    extra: BTreeMap::new(),
+                },
+            },
+        ))
+    }
+
+    /// The calculator panel: free inputs, a widget selection and the core's
+    /// result table. All state is UI-local.
+    fn calculator_card(&self) -> Element<'_, Message> {
+        let header = button(
+            row![
+                text("Geometry calculator").size(17),
+                space::horizontal(),
+                text(if self.calc_open { "▴" } else { "▾" }).size(14),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::CalcToggle)
+        .style(style::secondary_button)
+        .width(Length::Fill);
+        let mut body = column![
+            header,
+            t_muted(
+                "Preview the effective GUI scale, the source crops and where each widget lands \
+                 for explicit sizes. Preview only: nothing here is saved to the profile.",
+            )
+            .size(11),
+        ]
+        .spacing(8);
+        if !self.calc_open {
+            return card(body);
+        }
+
+        let gui_options: Vec<String> = ["auto", "1", "2", "3", "4"]
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect();
+        let inputs = column![
+            row![
+                t_muted("Game window").size(11),
+                calc_size_input("W", &self.calc_window_w, Message::CalcWindowW),
+                calc_size_input("H", &self.calc_window_h, Message::CalcWindowH),
+                space::horizontal(),
+                t_muted("Projector output").size(11),
+                calc_size_input("W", &self.calc_output_w, Message::CalcOutputW),
+                calc_size_input("H", &self.calc_output_h, Message::CalcOutputH),
+            ]
+            .spacing(8)
+            .align_y(Alignment::End),
+            row![
+                column![
+                    t_muted("GUI scale").size(11),
+                    pick_list(
+                        gui_options,
+                        Some(self.calc_gui_scale.clone()),
+                        Message::CalcGuiScale
+                    )
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                ]
+                .spacing(2),
+                checkbox(self.calc_unicode)
+                    .label("Force Unicode")
+                    .on_toggle(Message::CalcUnicode),
+                checkbox(self.calc_virtual)
+                    .label("Virtual output")
+                    .on_toggle(Message::CalcVirtual),
+                checkbox(self.calc_on_game_monitor)
+                    .label("Game on this output")
+                    .on_toggle(Message::CalcOnGameMonitor),
+                column![
+                    t_muted("Layout").size(11),
+                    pick_list(
+                        ProjectorLayout::ALL.to_vec(),
+                        Some(self.calc_layout),
+                        Message::CalcLayout
+                    )
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                ]
+                .spacing(2),
+            ]
+            .spacing(12)
+            .align_y(Alignment::End),
+        ]
+        .spacing(8);
+
+        let mut widget_boxes = column![t_muted("Widgets").size(11)].spacing(2);
+        for name in self.calculator_widget_options() {
+            let selected = self.calc_widgets.iter().any(|known| known == &name);
+            let label = name.clone();
+            widget_boxes = widget_boxes.push(checkbox(selected).label(label.clone()).on_toggle(
+                move |on| Message::CalcWidget {
+                    name: label.clone(),
+                    selected: on,
+                },
+            ));
+        }
+
+        let mut result = column![].spacing(2);
+        match self.calculator_report() {
+            Err(message) => result = result.push(t_warn(message).size(11)),
+            Ok(report) => {
+                result = result.push(
+                    text(format!(
+                        "Effective GUI scale {} · window {}×{} · output {}×{}",
+                        report.effective_gui_scale,
+                        report.geometry.window.0,
+                        report.geometry.window.1,
+                        report.geometry.projector.0,
+                        report.geometry.projector.1,
+                    ))
+                    .size(12),
+                );
+                let reserve = match report.reserved_game_rect {
+                    Some([x, y, w, h]) => format!("Game reserve [{x}, {y}, {w}, {h}]"),
+                    None => "No game reserve".to_string(),
+                };
+                result = result.push(
+                    t_muted(format!(
+                        "{reserve} · {} free region(s)",
+                        report.free_regions.len()
+                    ))
+                    .size(11),
+                );
+                result = result.push(calc_header_row());
+                for widget in &report.widgets {
+                    result = result.push(calc_widget_row(widget));
+                }
+                for warning in &report.warnings {
+                    result = result.push(t_warn(format!("• {warning}")).size(11));
+                }
+            }
+        }
+
+        body = body.push(inputs).push(widget_boxes).push(result);
+        card(body)
+    }
+
     pub fn view(
         &self,
         data: &Data,
@@ -3180,7 +3577,7 @@ impl Tab {
 
         if !self.enabled {
             return column![
-                scrollable(column![master_card]).height(Length::Fill),
+                scrollable(column![master_card, self.calculator_card()]).height(Length::Fill),
                 save_row
             ]
             .spacing(14)
@@ -3191,6 +3588,7 @@ impl Tab {
         let output_card = self.output_card(monitors);
         let mode_card = self.mode_card(data);
         let editor_card = self.editor_card();
+        let calculator_card = self.calculator_card();
         let advanced_toggle = card(
             column![
                 button(
@@ -3219,6 +3617,7 @@ impl Tab {
             master_card,
             editor_card,
             mode_card,
+            calculator_card,
             output_card,
             advanced_toggle
         ]
@@ -4198,6 +4597,76 @@ mod tests {
         let mut shared = Shared::default();
         let _ = update(tab, Message::Save, data, &mut shared);
         shared
+    }
+
+    fn select_default_calc_widgets(tab: &mut Tab) {
+        tab.calc_widgets = hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+    }
+
+    #[test]
+    fn the_calculator_reports_scale_sources_and_destinations() {
+        // Standalone: no profile is loaded, only the UI-local fields are set.
+        let mut tab = Tab {
+            calc_window_w: "384".into(),
+            calc_window_h: "16384".into(),
+            calc_output_w: "1920".into(),
+            calc_output_h: "1080".into(),
+            calc_gui_scale: "auto".into(),
+            calc_virtual: true,
+            calc_on_game_monitor: false,
+            calc_layout: ProjectorLayout::Auto,
+            ..Tab::default()
+        };
+        select_default_calc_widgets(&mut tab);
+
+        let report = tab.calculator_report().unwrap();
+        assert_eq!(report.effective_gui_scale, 1);
+        let game = report
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "game")
+            .unwrap();
+        assert_eq!(game.source_rect, [0, 7652, 384, 1080]);
+        assert_eq!(game.destination, Some([768, 0, 384, 1080]));
+        let eye = report
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "eyeZoom")
+            .unwrap();
+        assert_eq!(eye.source_rect[2], 30);
+        assert_eq!(eye.destination, Some([76, 135, 616, 810]));
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn the_calculator_surfaces_input_errors_and_core_drops() {
+        let mut tab = Tab {
+            calc_window_w: "0".into(),
+            calc_window_h: "1080".into(),
+            calc_output_w: "1920".into(),
+            calc_output_h: "1080".into(),
+            ..Tab::default()
+        };
+        assert!(tab.calculator_report().is_err());
+
+        tab.calc_window_w = "1920".into();
+        tab.calc_virtual = false;
+        tab.calc_on_game_monitor = true;
+        tab.calc_widgets = vec!["pie".into()];
+        let report = tab.calculator_report().unwrap();
+        assert!(report.widgets[0].dropped);
+        assert_eq!(report.widgets[0].destination, None);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("does not fit")),
+            "{:?}",
+            report.warnings
+        );
     }
 
     fn setup_mode() -> ModeConfig {
