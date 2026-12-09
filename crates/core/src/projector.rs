@@ -142,6 +142,20 @@ fn band(geometry: &Geometry) -> Rect {
     )
 }
 
+/// The visible band's top-left corner in game-window pixels: the offset between
+/// a screenshot of the content the user actually sees and the top-left of a
+/// taller mode window. A reference screenshot of the visible band is drawn from
+/// this corner, so a free selection needs it added before it becomes a crop of
+/// the full framebuffer.
+///
+/// `(0, 0)` whenever the window fits the projector (an ordinary 1080p mode), so
+/// those mappings are unchanged. Reuses [`band`] so the picker and the `game`
+/// widget never disagree about where the band starts.
+pub fn band_offset(geometry: &Geometry) -> [i64; 2] {
+    let band = band(geometry);
+    [band.x, band.y]
+}
+
 /// The game rect that reserves space on the projector: the band when a virtual
 /// mode shows the game, the window rect when the projector is on the game's
 /// monitor, otherwise `None` (the whole monitor is free).
@@ -329,6 +343,12 @@ pub struct ReferenceFrame {
     pub width: u32,
     pub height: u32,
     pub gui_scale: u32,
+    /// Top-left of the visible band inside the mode window, in game-window
+    /// pixels ([`band_offset`]). A screenshot of the content the user sees
+    /// starts here, not at the framebuffer origin, whenever the mode is taller
+    /// than the projector (e.g. Boat-Eye). `(0, 0)` for a reference that is the
+    /// whole window, which keeps ordinary modes at the identity.
+    pub band: [i64; 2],
 }
 
 /// How a selection made on the reference frame maps into a mode window.
@@ -337,7 +357,9 @@ pub struct ReferenceFrame {
 /// projector monitor ([`crate::config::ProjectorAnchor`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceAnchor {
-    /// The same pixel rect in every mode (top-left fixed).
+    /// A free, top-left-anchored pixel rect. It is drawn on the visible band,
+    /// so the band offset is added for a taller mode; `(0, 0)` for ordinary
+    /// modes keeps the same pixels.
     Fixed,
     /// GUI-scaled: the top-left text and counters, `rect2 = rect · s2/s1`.
     Scale,
@@ -377,6 +399,12 @@ fn scale_rect(rect: [i64; 4], factor: f64) -> [i64; 4] {
 /// so this stays the only formula; callers get it from
 /// [`effective_gui_scale`].
 ///
+/// Only [`SourceAnchor::Fixed`] uses [`ReferenceFrame::band`]: a free selection
+/// is content the user sees in the visible band. The GUI-scale and right/bottom
+/// anchors are framebuffer-edge anchored (F3 text at the top, pie at the
+/// bottom), so their targets are the full window and must not shift with the
+/// band.
+///
 /// The result may lie partly outside the mode window for a framebuffer-anchored
 /// selection in a narrow mode (e.g. a pie in a < 330 px window); the caller
 /// warns and clips it with [`clip_to_mode`] instead of storing an invalid rect.
@@ -390,8 +418,9 @@ pub fn reference_to_mode(
     let [x, y, w, h] = selection;
     let (w1, h1) = (reference.width as i64, reference.height as i64);
     let (w2, h2) = (mode.0 as i64, mode.1 as i64);
+    let [band_x, band_y] = reference.band;
     match anchor {
-        SourceAnchor::Fixed => [x, y, w.max(1), h.max(1)],
+        SourceAnchor::Fixed => [x + band_x, y + band_y, w.max(1), h.max(1)],
         SourceAnchor::Scale => scale_rect(
             selection,
             mode_scale.max(1) as f64 / reference.gui_scale.max(1) as f64,
@@ -408,7 +437,7 @@ pub fn reference_to_mode(
 
 /// The inverse of [`reference_to_mode`], used only to show the computed mode
 /// rects on the reference image. Centred crops are re-centred in the reference
-/// space.
+/// space, and the band offset is removed again for a free selection.
 pub fn mode_to_reference(
     rect: [i64; 4],
     anchor: SourceAnchor,
@@ -419,8 +448,9 @@ pub fn mode_to_reference(
     let [x, y, w, h] = rect;
     let (w1, h1) = (reference.width as i64, reference.height as i64);
     let (w2, h2) = (mode.0 as i64, mode.1 as i64);
+    let [band_x, band_y] = reference.band;
     match anchor {
-        SourceAnchor::Fixed => [x, y, w.max(1), h.max(1)],
+        SourceAnchor::Fixed => [x - band_x, y - band_y, w.max(1), h.max(1)],
         SourceAnchor::Scale => scale_rect(
             rect,
             reference.gui_scale.max(1) as f64 / mode_scale.max(1) as f64,
@@ -1617,6 +1647,17 @@ mod tests {
             width: 1920,
             height: 1080,
             gui_scale: 3,
+            band: [0, 0],
+        }
+    }
+
+    /// The 1080p screenshot placed on the visible band of a Boat-Eye window,
+    /// i.e. what the projector's `game` pane shows. The band offset comes from
+    /// the same geometry the runtime uses.
+    fn banded_reference(projector: (u32, u32)) -> ReferenceFrame {
+        ReferenceFrame {
+            band: band_offset(&boat_eye_geometry(projector)),
+            ..reference()
         }
     }
 
@@ -1711,7 +1752,9 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_selection_keeps_its_pixels() {
+    fn a_fixed_selection_of_the_whole_window_keeps_its_pixels() {
+        // No band offset: this is the synthetic session reference, whose
+        // coordinates already are full framebuffer pixels.
         assert_eq!(
             reference_to_mode(
                 [42, 114, 69, 21],
@@ -1721,6 +1764,74 @@ mod tests {
                 2
             ),
             [42, 114, 69, 21]
+        );
+    }
+
+    #[test]
+    fn a_band_reference_selection_moves_into_the_visible_band() {
+        // A 1920x1080 screenshot of the visible Boat-Eye content sits at the
+        // centred band, offset 7652 px down from the tall framebuffer top. The
+        // selected feature must land there, not at the framebuffer top.
+        let reference = banded_reference((1920, 1080));
+        assert_eq!(reference.band, [0, 7652]);
+        let selection = [42, 114, 69, 21];
+        let mode = reference_to_mode(selection, SourceAnchor::Fixed, reference, (384, 16384), 2);
+        assert_eq!(mode, [42, 7766, 69, 21]);
+        // The feature lies inside the visible band (y 7652..8732).
+        assert!(mode[1] >= 7652 && mode[1] + mode[3] <= 8732, "{mode:?}");
+    }
+
+    #[test]
+    fn a_band_reference_selection_round_trips() {
+        let reference = banded_reference((1920, 1080));
+        for selection in [[42, 114, 69, 21], [0, 0, 1, 1], [960, 540, 200, 200]] {
+            let mode_rect =
+                reference_to_mode(selection, SourceAnchor::Fixed, reference, (384, 16384), 1);
+            assert_eq!(
+                mode_to_reference(mode_rect, SourceAnchor::Fixed, reference, (384, 16384), 1),
+                selection,
+                "selection {selection:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_whole_window_reference_is_the_identity_in_both_directions() {
+        // 1080p reference -> 1080p mode: band offset is zero, so the mapping is
+        // the identity for every anchor that uses the band.
+        let reference = ReferenceFrame {
+            band: band_offset(&geometry((1920, 1080), (1920, 1080), (0, 0), (1920, 1080))),
+            ..reference()
+        };
+        assert_eq!(reference.band, [0, 0]);
+        let selection = [42, 114, 69, 21];
+        let mapped = reference_to_mode(selection, SourceAnchor::Fixed, reference, (1920, 1080), 3);
+        assert_eq!(mapped, selection);
+        assert_eq!(
+            mode_to_reference(mapped, SourceAnchor::Fixed, reference, (1920, 1080), 3),
+            selection
+        );
+    }
+
+    #[test]
+    fn a_wide_band_reference_also_shifts_horizontally() {
+        // A 3840 px window on a 1920 px projector shows a centred 1920 px band,
+        // so a band screenshot starts 960 px in.
+        let wide = geometry((3840, 1080), (3840, 1080), (0, 0), (1920, 1080));
+        assert_eq!(band_offset(&wide), [960, 0]);
+        let reference = ReferenceFrame {
+            band: band_offset(&wide),
+            ..reference()
+        };
+        assert_eq!(
+            reference_to_mode(
+                [100, 10, 40, 40],
+                SourceAnchor::Fixed,
+                reference,
+                (3840, 1080),
+                1
+            ),
+            [1060, 10, 40, 40]
         );
     }
 

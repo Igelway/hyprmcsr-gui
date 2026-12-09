@@ -1212,10 +1212,13 @@ impl Tab {
         let (window_w, window_h) = self.preview_window(data, monitors);
         let window_scale = self.preview_gui_scale(data, monitors);
         if self.reference_path.trim().is_empty() {
+            // The synthetic session frame is the whole window, so a selection
+            // already is full-framebuffer pixels and needs no band offset.
             return Ok(projector::ReferenceFrame {
                 width: window_w,
                 height: window_h,
                 gui_scale: window_scale,
+                band: [0, 0],
             });
         }
         let width = self
@@ -1242,10 +1245,15 @@ impl Tab {
                 "GUI scale {scale} is not available at {width}×{height}; use 1..{max} (Auto is {max})."
             ));
         }
+        // A supplied screenshot shows the content the user actually sees, i.e.
+        // the visible band of the mode. A free selection starts at the band's
+        // top-left, not the framebuffer origin, so carry that offset.
+        let (geometry, _) = self.preview_geometry(data, monitors);
         Ok(projector::ReferenceFrame {
             width,
             height,
             gui_scale: scale,
+            band: projector::band_offset(&geometry),
         })
     }
 
@@ -1256,6 +1264,7 @@ impl Tab {
                 width: self.preview_window(data, monitors).0,
                 height: self.preview_window(data, monitors).1,
                 gui_scale: self.preview_gui_scale(data, monitors),
+                band: [0, 0],
             },
         }
     }
@@ -5617,6 +5626,110 @@ mod tests {
             }),
             ..ModeConfig::default()
         }
+    }
+
+    fn tall_region_mode() -> ModeConfig {
+        ModeConfig {
+            size: Some("384x16384".into()),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "clock".into(),
+                    src: Some([42, 7_766, 69, 21]),
+                    anchor: Some(ProjectorAnchor::TopLeft),
+                    ..ProjectorWidget::default()
+                }],
+                custom: vec![custom_widget("clock")],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_1080p_reference_selection_lands_in_the_visible_band_of_a_tall_mode() {
+        let mut data = data_with(profile_with_modes(&[("boat", tall_region_mode())]));
+        let mut tab = reference_tab();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+        // The stored band crop (y = 7766) is shown on the 1080p reference at
+        // y = 7766 - 7652 = 114 with the fixed anchor.
+        assert_eq!(tab.region_form.src, "42, 114, 69, 21");
+        assert_eq!(tab.region_form.source_anchor, SourceAnchorChoice::Fixed);
+
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("42, 114, 69, 21".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let widget = tab.mode_drafts["boat"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "clock")
+            .unwrap();
+        // The selection moves into the visible band, not to the framebuffer top.
+        assert_eq!(widget.src, Some([42, 7_766, 69, 21]));
+    }
+
+    #[test]
+    fn the_band_mapping_round_trips_when_reopening_the_picker() {
+        let mut data = data_with(profile_with_modes(&[("boat", tall_region_mode())]));
+        let mut tab = reference_tab();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("300, 200, 40, 40".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        let applied = tab.mode_drafts["boat"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "clock")
+            .unwrap()
+            .src
+            .unwrap();
+        assert_eq!(applied, [300, 7_852, 40, 40]);
+
+        // Reopening maps the stored crop back to the same reference pixels.
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert_eq!(tab.region_form.src, "300, 200, 40, 40");
+    }
+
+    #[test]
+    fn an_ordinary_mode_reference_selection_is_unchanged() {
+        // No band: 1080p reference on a 1080p mode keeps the selected pixels.
+        let mut data = data_with(profile_with_modes(&[("flat", region_mode())]));
+        let mut tab = reference_tab();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("100, 120, 40, 40".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+
+        let widget = tab.mode_drafts["flat"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "clock")
+            .unwrap();
+        assert_eq!(widget.src, Some([100, 120, 40, 40]));
     }
 
     #[test]
