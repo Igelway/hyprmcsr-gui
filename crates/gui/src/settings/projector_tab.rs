@@ -2728,7 +2728,11 @@ impl Tab {
         .padding(6)
         .style(style::inset);
 
-        let names = draft.widget_names();
+        let names: Vec<String> = draft
+            .widget_names()
+            .into_iter()
+            .filter(|name| name != "game")
+            .collect();
         let current = if names.iter().any(|name| name == &self.region_widget) {
             Some(self.region_widget.clone())
         } else {

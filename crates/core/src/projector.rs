@@ -145,7 +145,7 @@ fn band(geometry: &Geometry) -> Rect {
 /// The game rect that reserves space on the projector: the band when a virtual
 /// mode shows the game, the window rect when the projector is on the game's
 /// monitor, otherwise `None` (the whole monitor is free).
-pub fn game_rect(
+pub(crate) fn game_rect(
     geometry: &Geometry,
     virtual_mode: bool,
     projector_on_game_monitor: bool,
@@ -278,8 +278,8 @@ pub struct Sources {
 
 /// The EyeZoom strip: a 30 px wide, centred column, at most 1300 px tall, in
 /// game-window (framebuffer) pixels. The single source of the `30`/`1300`
-/// constants shared by [`sources`] and the region picker's centred mapping.
-pub fn eye_zoom_rect(window_w: u32, window_h: u32) -> [i64; 4] {
+/// constants used by [`sources`] and the centred branch of [`reference_to_mode`].
+pub(crate) fn eye_zoom_rect(window_w: u32, window_h: u32) -> [i64; 4] {
     let eye_h = window_h.min(1300) as i64;
     [
         (window_w as i64 - 30) / 2,
@@ -313,7 +313,7 @@ pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
         // XYZ and Block lines, one pixel of padding on every side: the F3
         // lines are 9 px apart and a glyph is 8 px high, so a tight rect cuts
         // the top or bottom row, which shows at 2x. The padding is background
-        // and disappears on the black projector. 210 px keeps clear of the
+        // and disappears on the black projector. 212 px keeps clear of the
         // right F3 column ("Targeted Block", same line) in the 384 px Boat Eye
         // window.
         coords: Rect::new(s, 90 * s, 212 * s, 19 * s),
@@ -345,7 +345,7 @@ pub enum SourceAnchor {
     /// edges are kept, the size never changes (the profiler pie).
     RightBottom,
     /// Recomputed from the mode size, ignoring the selection (the centred
-    /// `eyeZoom` strip). `game` uses its own band rule.
+    /// `eyeZoom` strip).
     Centered,
 }
 
@@ -356,7 +356,7 @@ impl SourceAnchor {
         match name {
             "eCounter" | "cCounter" | "coords" => Self::Scale,
             "pie" | "piePercent" => Self::RightBottom,
-            "eyeZoom" | "game" => Self::Centered,
+            "eyeZoom" => Self::Centered,
             _ => Self::Fixed,
         }
     }
@@ -454,7 +454,7 @@ enum Builtin {
 }
 
 /// The built-in widget names in their default order. The GUI offers this list
-/// for the per-mode projector selection; keep it in sync with [`Builtin`].
+/// for the per-mode projector selection; keep it in sync with `Builtin`.
 pub const BUILTIN_WIDGETS: [&str; 7] = [
     "game",
     "eyeZoom",
@@ -1052,7 +1052,7 @@ fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane 
 
 /// Places the widgets on the projector. Deterministic and without I/O.
 ///
-/// `game_rect` is the space the game window occupies (see [`game_rect`]); the
+/// `game_rect` is the space the game window occupies (see `game_rect`); the
 /// built-in widgets share the free regions around it. Widgets with an explicit
 /// anchor and custom widgets are placed exactly as configured and may overlap
 /// the automatic ones. `layout` limits the free regions (see
@@ -1766,6 +1766,21 @@ mod tests {
             ),
             pie
         );
+
+        // Non-integer scale (reference s3 → mode s2, factor 2/3): the forward
+        // mapping rounds to whole pixels, so the inverse, which is only used to
+        // draw the computed rects on the reference, is approximate rather than
+        // an exact round-trip.
+        let scaled = reference_to_mode(
+            [43, 115, 70, 22],
+            SourceAnchor::Scale,
+            reference(),
+            (1920, 1080),
+            2,
+        );
+        assert_eq!(scaled, [29, 77, 47, 15]);
+        let back = mode_to_reference(scaled, SourceAnchor::Scale, reference(), (1920, 1080), 2);
+        assert_eq!(back, [44, 116, 71, 23]);
     }
 
     #[test]
@@ -1774,6 +1789,13 @@ mod tests {
         let boat_eye = boat_eye_geometry((1920, 1080));
         assert_eq!(
             reserved_game_rect(&boat_eye, true, true, false),
+            Some(Rect::new(768, 0, 384, 1080))
+        );
+        // The first branch ignores projector_on_game_monitor, so a virtual mode
+        // that shows the game reserves the band even when the projector is
+        // reported on the game monitor.
+        assert_eq!(
+            reserved_game_rect(&boat_eye, true, true, true),
             Some(Rect::new(768, 0, 384, 1080))
         );
         // A virtual mode reserves nothing without the game widget, even when

@@ -1349,7 +1349,7 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
 /// itself).
 fn virtual_output_warning(profile: &Profile) -> Option<String> {
     let default = profile.mode_switch.default.virtual_output;
-    let virtual_output = effective_virtual_output(default, default)
+    let virtual_output = default == Some(true)
         || profile
             .mode_switch
             .modes
