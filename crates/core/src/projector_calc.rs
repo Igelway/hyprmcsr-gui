@@ -11,6 +11,8 @@
 //! The GUI uses it for its "Geometry calculator" panel; nothing here reads a
 //! profile, a monitor or a file.
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::{ModeProjector, ProjectorLayout};
 use crate::projector::{self, ClientOptions, Geometry};
 
@@ -57,7 +59,8 @@ impl CalculatorInput {
 
 /// How a widget gets its destination: the core's automatic layout, an explicit
 /// anchor override, an explicit fractional `size`, or the centred `game` band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum PlacementKind {
     Auto,
     Anchored,
@@ -77,7 +80,8 @@ impl PlacementKind {
 }
 
 /// One widget in a [`CalculatorReport`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WidgetResult {
     pub name: String,
     /// The source crop in game-window pixels.
@@ -95,7 +99,8 @@ pub struct WidgetResult {
 }
 
 /// The full result of one calculation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CalculatorReport {
     pub effective_gui_scale: u32,
     /// The geometry the core helpers ran on (window, capture, origin, projector).
@@ -568,5 +573,85 @@ mod tests {
             "{:?}",
             report.warnings
         );
+    }
+
+    #[test]
+    fn the_json_report_round_trips_for_the_documented_examples() {
+        let inputs = [
+            // Boat Eye: a virtual output, the default widget set.
+            boat_eye((1920, 1080)),
+            // Tall: an in-bounds window, the counters and the pie.
+            CalculatorInput {
+                window: (350, 750),
+                monitor: (1920, 1080),
+                client: ClientOptions::default(),
+                virtual_output: false,
+                projector_on_game_monitor: true,
+                layout: ProjectorLayout::Auto,
+                setup: names(&["eCounter", "pie", "piePercent"]),
+            },
+            // Fullscreen at a fixed scale, widgets left and right.
+            CalculatorInput {
+                window: (1920, 1080),
+                monitor: (2560, 1440),
+                client: ClientOptions {
+                    gui_scale: 2,
+                    force_unicode_font: false,
+                },
+                virtual_output: false,
+                projector_on_game_monitor: false,
+                layout: ProjectorLayout::LeftRight,
+                setup: names(&["eCounter", "pie", "piePercent", "coords"]),
+            },
+            // Fullscreen with the Unicode font and above/below placement.
+            CalculatorInput {
+                window: (1920, 1080),
+                monitor: (1920, 1080),
+                client: ClientOptions {
+                    gui_scale: 3,
+                    force_unicode_font: true,
+                },
+                virtual_output: false,
+                projector_on_game_monitor: false,
+                layout: ProjectorLayout::AboveBelow,
+                setup: names(&["eCounter", "pie"]),
+            },
+        ];
+        for input in inputs {
+            let report = calculate(&input);
+            let json = serde_json::to_string(&report).unwrap();
+            let decoded: CalculatorReport = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, report, "JSON must round-trip to the report");
+        }
+    }
+
+    #[test]
+    fn the_json_report_carries_the_full_report_fields() {
+        let report = calculate(&boat_eye((1920, 1080)));
+        let value = serde_json::to_value(&report).unwrap();
+
+        assert_eq!(value["effectiveGuiScale"], 1);
+        assert_eq!(
+            value["reservedGameRect"],
+            serde_json::json!([768, 0, 384, 1080])
+        );
+        assert_eq!(value["geometry"]["window"], serde_json::json!([384, 16384]));
+        assert_eq!(
+            value["geometry"]["projector"],
+            serde_json::json!([1920, 1080])
+        );
+        assert_eq!(value["freeRegions"].as_array().unwrap().len(), 2);
+        assert!(value["warnings"].as_array().unwrap().is_empty());
+
+        let game = value["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|widget| widget["name"] == "game")
+            .unwrap();
+        assert_eq!(game["sourceRect"], serde_json::json!([0, 7652, 384, 1080]));
+        assert_eq!(game["placement"], "gameBand");
+        assert_eq!(game["destination"], serde_json::json!([768, 0, 384, 1080]));
+        assert_eq!(game["dropped"], false);
     }
 }

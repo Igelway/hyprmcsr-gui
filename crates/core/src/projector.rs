@@ -73,7 +73,8 @@ pub struct ControlPane {
 }
 
 /// Where the game window sits inside the capture output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Geometry {
     /// Game window size in pixels.
     pub window: (u32, u32),

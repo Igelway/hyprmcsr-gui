@@ -522,6 +522,26 @@ warnings. It is a read-only composition of the canonical core helpers
 itself. All calculator inputs are UI-local: they are not written to the profile
 and add no projector field. The calculator still runs with no profile loaded.
 
+The same calculation is available from the CLI for support and debugging, with
+no profile, daemon or monitor enumeration:
+
+```sh
+hyprmcsr projector calc --window 384x16384 --monitor 1920x1080 \
+  --gui-scale auto --virtual-output
+```
+
+`--window`/`--monitor` take `WxH`; `--gui-scale` is `auto` (or `0`) or `1`–`4`;
+`--force-unicode-font`, `--virtual-output` and `--game-on-this-output` feed the
+matching `CalculatorInput` fields (`--game-on-this-output=false` disables it,
+the default is `true`). `--layout` takes `auto`, `left-right` or `above-below`,
+and a repeatable `--widget NAME` selects and orders widgets (omitted, the
+built-in default set is used). The default output is a table of the effective
+GUI scale, the reserved and free regions, each widget's source rect, placement
+kind and destination (or `dropped`), plus the warnings. `--json` prints the
+complete `CalculatorReport` instead (including warnings and free regions). Like
+the GUI panel, the command composes the canonical core helpers and computes no
+geometry of its own.
+
 The Output section holds Monitor, FPS and the global on/off switch. Turning the
 switch off hides the per-mode editor and writes only `enabled: false`; it never
 clears or rewrites a mode setup. The built-in presets are a read-only GUI
