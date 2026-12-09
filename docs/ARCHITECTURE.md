@@ -29,6 +29,7 @@ Same table as `AGENTS.md`, with the details that are easy to get wrong:
 | Game-reserve policy | `projector::reserved_game_rect` (via `game_rect`) | Virtual mode reserves the band only when `game` is shown; on the game’s own monitor the window rect; else nothing. |
 | virtualOutput inheritance | `config::effective_virtual_output` | Mode value wins, else profile default, else off — shared by runtime, validation and GUI. |
 | GUI scale / client options | `projector::effective_gui_scale`, `max_gui_scale`, `ClientOptions` | `0`/auto starts at the window maximum then clamps down; `forceUnicodeFont` raises an odd scale to even. |
+| Geometry calculator/report | `projector_calc::calculate` | Composes only `effective_gui_scale`, `reserved_game_rect`, `widget_specs`, `place`, `control` and `free_regions`; it reports their result, it is no second formula. |
 
 ## Duplication traps we already hit
 
@@ -45,6 +46,13 @@ re-deriving it in a second place is the bug. `scripts/check-canonical.sh` fails
 - **virtualOutput inheritance copied** (#137) → `effective_virtual_output`.
 - **Comment drift 210 vs. 212** → the `coords` width is `212` in `sources`;
   comments must match the code, not an older value.
+- **Three `Geometry` assemblies — do not unify.** The struct is built in three
+  deliberate places: `modes.rs` (runtime: real window position, `capture` = game
+  output), the GUI `preview_geometry` (preview: centred, `capture` = projector)
+  and `projector_calc::geometry_for` (explicit calculator input). They differ on
+  purpose — runtime truth vs. preview approximation vs. explicit input — and must
+  **not** be folded into one formula or helper. The canonical rect/offset/
+  placement formulas stay in `crates/core/src/projector.rs` only.
 
 ## Before you add a rect, formula or constant
 
