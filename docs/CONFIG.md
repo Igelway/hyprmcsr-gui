@@ -430,10 +430,12 @@ its computed compressed panel and is not resized from the preview (the Advanced
 zoom fields can still override it); an explicit `anchor`/`offset` moves that
 panel without changing its computed size, so it never falls back to the raw
 30×1300 strip. The pie keeps its current 1:2 ratio. Custom
-widgets have a Duplicate action that creates a uniquely named copy. Anchored
-and custom widgets are drawn at the exact `widget_specs` + `place` result from
-the core (same `dst`, target size and source size); the editor does not use a
-separate preview cascade for them. The editor preview scales the whole
+widgets have a Duplicate action that creates a uniquely named copy. Every
+widget the core places is drawn at the exact `widget_specs` + `place` result
+(same `dst`, target size and source size); the editor has no separate preview
+cascade and no built-in size table of its own. A widget the core drops (it does
+not fit) is listed as **not placed by the core** and is not drawn with a
+fabricated rect or made movable/resizable. The editor preview scales the whole
 projector monitor at one uniform scale on both axes and centres the letterbox,
 so resizing the window or moving the preview-size slider never stretches or
 drifts the picture. The only intentional exceptions are `eyeZoom`'s Y
