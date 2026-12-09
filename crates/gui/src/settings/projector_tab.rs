@@ -23,6 +23,19 @@ use hyprmcsr_core::config::{
 use hyprmcsr_core::projector::{self, ClientOptions, Geometry, SourceAnchor};
 use hyprmcsr_core::protocol::MonitorInfo;
 
+/// The one built-in reference capture: a 1920×1080 Minecraft screenshot at GUI
+/// scale 3 with the F3 profiler visible. The region picker always draws it as
+/// decoration behind the authoritative synthetic guides. Embedded so the
+/// binary is self-contained in `.deb`/AppImage builds with no runtime path.
+const REFERENCE_WIDTH: u32 = 1920;
+const REFERENCE_HEIGHT: u32 = 1080;
+const REFERENCE_GUI_SCALE: u32 = 3;
+const REFERENCE_PNG: &[u8] = include_bytes!("../../assets/reference_1080p.png");
+
+fn reference_handle() -> Handle {
+    Handle::from_bytes(REFERENCE_PNG)
+}
+
 fn widget(name: &str) -> ProjectorWidget {
     ProjectorWidget {
         name: name.to_string(),
@@ -800,14 +813,6 @@ pub struct Tab {
     session_height: String,
     editor_width: String,
     editor_height: String,
-    /// Optional user screenshot used as the region picker's working surface.
-    /// UI-local only: never written to the profile.
-    reference_path: String,
-    reference_width: String,
-    reference_height: String,
-    reference_scale: String,
-    reference_image: Option<Handle>,
-    reference_error: Option<String>,
 }
 
 impl Default for Tab {
@@ -845,12 +850,6 @@ impl Default for Tab {
             session_height: String::new(),
             editor_width: String::new(),
             editor_height: String::new(),
-            reference_path: String::new(),
-            reference_width: "1920".to_string(),
-            reference_height: "1080".to_string(),
-            reference_scale: "3".to_string(),
-            reference_image: None,
-            reference_error: None,
         }
     }
 }
@@ -939,12 +938,6 @@ pub enum Message {
     RegionZoom(String),
     RegionSize(String),
     RegionSourceAnchor(SourceAnchorChoice),
-    RegionReferencePick,
-    RegionReferencePicked(Result<Option<PathBuf>, String>),
-    RegionReferenceClear,
-    RegionReferenceWidth(String),
-    RegionReferenceHeight(String),
-    RegionReferenceScale(String),
     RegionDrag {
         src: [i32; 4],
     },
@@ -985,7 +978,6 @@ impl Tab {
         self.region_form = RegionForm::default();
         self.region_widget.clear();
         self.region_error = None;
-        self.reference_error = None;
     }
 
     #[cfg(test)]
@@ -1201,100 +1193,24 @@ impl Tab {
         projector::effective_gui_scale(window_w, window_h, self.client_options)
     }
 
-    /// The reference frame the picker draws. Without a user screenshot this is
-    /// the session frame itself, so the picker keeps the previous behaviour and
-    /// the reference↔mode mapping is the identity.
-    fn reference_frame_result(
-        &self,
-        data: &Data,
-        monitors: &[MonitorInfo],
-    ) -> Result<projector::ReferenceFrame, String> {
-        let (window_w, window_h) = self.preview_window(data, monitors);
-        let window_scale = self.preview_gui_scale(data, monitors);
-        if self.reference_path.trim().is_empty() {
-            // The synthetic session frame is the whole window, so a selection
-            // already is full-framebuffer pixels and needs no band offset.
-            return Ok(projector::ReferenceFrame {
-                width: window_w,
-                height: window_h,
-                gui_scale: window_scale,
-                band: [0, 0],
-            });
-        }
-        let width = self
-            .reference_width
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| "Reference width must be a whole number.".to_string())?;
-        let height = self
-            .reference_height
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| "Reference height must be a whole number.".to_string())?;
-        if width == 0 || height == 0 {
-            return Err("Reference width and height must be positive.".to_string());
-        }
-        let max = projector::max_gui_scale(width, height);
-        let scale = self
-            .reference_scale
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| "Reference GUI scale must be a whole number.".to_string())?;
-        if scale == 0 || scale > max {
-            return Err(format!(
-                "GUI scale {scale} is not available at {width}×{height}; use 1..{max} (Auto is {max})."
-            ));
-        }
-        // A supplied screenshot shows the content the user actually sees, i.e.
-        // the visible band of the mode. A free selection starts at the band's
-        // top-left, not the framebuffer origin, so carry that offset.
-        let (geometry, _) = self.preview_geometry(data, monitors);
-        Ok(projector::ReferenceFrame {
-            width,
-            height,
-            gui_scale: scale,
-            band: projector::band_offset(&geometry),
-        })
-    }
-
+    /// The reference frame the picker draws: always the one built-in 1080p
+    /// capture at GUI scale 3. The width, height and scale are constants; only
+    /// the band offset varies, taken from the mode geometry so a free selection
+    /// lands in the visible band of a tall/narrow mode (`[0, 0]` otherwise).
     fn reference_frame(&self, data: &Data, monitors: &[MonitorInfo]) -> projector::ReferenceFrame {
-        match self.reference_frame_result(data, monitors) {
-            Ok(frame) => frame,
-            Err(_) => projector::ReferenceFrame {
-                width: self.preview_window(data, monitors).0,
-                height: self.preview_window(data, monitors).1,
-                gui_scale: self.preview_gui_scale(data, monitors),
-                band: [0, 0],
-            },
+        let (geometry, _) = self.preview_geometry(data, monitors);
+        projector::ReferenceFrame {
+            width: REFERENCE_WIDTH,
+            height: REFERENCE_HEIGHT,
+            gui_scale: REFERENCE_GUI_SCALE,
+            band: projector::band_offset(&geometry),
         }
     }
 
-    /// Repopulate the picker after a reference-frame change: existing widgets
-    /// are reseeded from their mode `src`, a new crop is clamped to the new
-    /// reference bounds.
-    fn refresh_reference(&mut self, data: &Data, monitors: &[MonitorInfo]) {
-        self.reference_error = self.reference_frame_result(data, monitors).err();
-        if !self.region_open {
-            return;
-        }
-        let name = self.region_widget.clone();
-        if self.region_form.new {
-            if let Ok(src) = self.region_src_value() {
-                let frame = self.reference_frame(data, monitors);
-                let clipped = projector::clip_to_mode(
-                    (frame.width, frame.height),
-                    [src[0] as i64, src[1] as i64, src[2] as i64, src[3] as i64],
-                );
-                self.region_form.src = rect_text(Some([
-                    clipped[0] as i32,
-                    clipped[1] as i32,
-                    clipped[2] as i32,
-                    clipped[3] as i32,
-                ]));
-            }
-        } else if !name.is_empty() {
-            self.load_region_form(data, monitors, &name);
-        }
+    /// The embedded reference drawn behind the guides. Always present; the
+    /// `Option` matches the editor's decoration field. Never a file path.
+    fn editor_reference_image(&self) -> Option<Handle> {
+        Some(reference_handle())
     }
 
     /// The synthetic guides: every built-in (except the game band) mapped back
@@ -1700,7 +1616,6 @@ impl Tab {
         self.load_region_form(data, monitors, &selected);
         self.region_open = true;
         self.region_error = None;
-        self.reference_error = self.reference_frame_result(data, monitors).err();
         let mode = self.mode.clone();
         self.region_snapshot = self.active_draft().cloned().map(|draft| (mode, draft));
     }
@@ -2372,9 +2287,11 @@ impl Tab {
                 Ok(warning) => {
                     self.region_error = None;
                     match warning {
-                        Some(warning) => {
-                            shared.warn_settings(SettingsTab::Projector, "projector.region", warning)
-                        }
+                        Some(warning) => shared.warn_settings(
+                            SettingsTab::Projector,
+                            "projector.region",
+                            warning,
+                        ),
                         None => Task::none(),
                     }
                 }
@@ -2451,62 +2368,6 @@ impl Tab {
             Message::RegionSourceAnchor(value) => {
                 self.region_error = None;
                 self.region_form.source_anchor = value;
-                Task::none()
-            }
-            Message::RegionReferencePick => match FileDialog::detect() {
-                Some(dialog) => {
-                    let start = dialog_start_dir(&self.reference_path);
-                    Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || dialog.run(&start))
-                                .await
-                                .unwrap_or_else(|err| {
-                                    Err(format!("file dialog worker failed: {err}"))
-                                })
-                        },
-                        Message::RegionReferencePicked,
-                    )
-                    .map(app_message)
-                }
-                None => shared.fail_settings(
-                    SettingsTab::Projector,
-                    "projector.region",
-                    "No system file dialog (kdialog/zenity) is available to choose a reference image.",
-                ),
-            },
-            Message::RegionReferencePicked(result) => {
-                match result {
-                    Ok(Some(path)) => {
-                        self.reference_path = path.display().to_string();
-                        self.reference_image = Some(Handle::from_path(path));
-                        self.reference_error = None;
-                        self.refresh_reference(data, monitors);
-                    }
-                    Ok(None) => {}
-                    Err(error) => self.reference_error = Some(error),
-                }
-                Task::none()
-            }
-            Message::RegionReferenceClear => {
-                self.reference_path.clear();
-                self.reference_image = None;
-                self.reference_error = None;
-                self.refresh_reference(data, monitors);
-                Task::none()
-            }
-            Message::RegionReferenceWidth(value) => {
-                self.reference_width = value;
-                self.refresh_reference(data, monitors);
-                Task::none()
-            }
-            Message::RegionReferenceHeight(value) => {
-                self.reference_height = value;
-                self.refresh_reference(data, monitors);
-                Task::none()
-            }
-            Message::RegionReferenceScale(value) => {
-                self.reference_scale = value;
-                self.refresh_reference(data, monitors);
                 Task::none()
             }
             Message::RegionDrag { src } => {
@@ -2703,17 +2564,18 @@ impl Tab {
             src[3].max(1) as f64,
         ];
         let guides = self.reference_guides(data, monitors, &self.region_widget);
+        let reference_image = self.editor_reference_image();
         let editor = RegionEditor {
             reference,
             src: src_f,
             label: format!("{}×{}", src[2], src[3]),
-            image: self.reference_image.clone(),
+            image: reference_image.clone(),
             guides,
         };
         let preview = RegionPreview {
             reference,
             src: src_f,
-            image: self.reference_image.clone(),
+            image: reference_image,
         };
 
         let panel_width = 340.0;
@@ -2808,43 +2670,6 @@ impl Tab {
             .into()
         };
 
-        let reference_controls = row![
-            button(text("Choose image…"))
-                .on_press(Message::RegionReferencePick)
-                .style(style::secondary_button),
-            button(text("Clear"))
-                .on_press(Message::RegionReferenceClear)
-                .style(style::secondary_button),
-            column![
-                t_muted("W×H×s").size(10),
-                row![
-                    text_input("1920", &self.reference_width)
-                        .on_input(Message::RegionReferenceWidth)
-                        .width(Length::Fixed(58.0)),
-                    text_input("1080", &self.reference_height)
-                        .on_input(Message::RegionReferenceHeight)
-                        .width(Length::Fixed(58.0)),
-                    text_input("3", &self.reference_scale)
-                        .on_input(Message::RegionReferenceScale)
-                        .width(Length::Fixed(40.0)),
-                ]
-                .spacing(4),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        let reference_label = if self.reference_path.trim().is_empty() {
-            "synthetic session frame".to_string()
-        } else {
-            Path::new(self.reference_path.trim())
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| self.reference_path.clone())
-        };
-
         let left =
             column![
             row![
@@ -2856,21 +2681,16 @@ impl Tab {
             .align_y(Alignment::Center),
             t_muted(format!(
                 "Session {session_w}×{session_h} · GUI scale {session_scale} (options.txt). \
-                 Reference: {reference_label}. The computed guides are authoritative; the \
-                 image is only a visual aid."
+                 The built-in 1920×1080 screenshot (GUI scale 3) is decoration only; the \
+                 computed guides are authoritative."
             ))
             .size(11),
-            reference_controls,
-            if let Some(error) = &self.reference_error {
-                t_warn(error.clone()).size(11)
-            } else {
-                t_muted(
-                    "Scroll to zoom, drag with the middle mouse button to pan. Drag on the \
-                     canvas to draw, inside to move, a corner to resize; arrow keys nudge \
-                     (Shift = 10 px). Esc cancels, Enter applies.",
-                )
-                .size(11)
-            },
+            t_muted(
+                "Scroll to zoom, drag with the middle mouse button to pan. Drag on the \
+                 canvas to draw, inside to move, a corner to resize; arrow keys nudge \
+                 (Shift = 10 px). Esc cancels, Enter applies.",
+            )
+            .size(11),
             reference_canvas,
             t_muted(format!(
                 "Selection {}×{} at ({}, {}) in reference pixels. It is converted to the mode's \
@@ -5648,7 +5468,7 @@ mod tests {
     #[test]
     fn a_1080p_reference_selection_lands_in_the_visible_band_of_a_tall_mode() {
         let mut data = data_with(profile_with_modes(&[("boat", tall_region_mode())]));
-        let mut tab = reference_tab();
+        let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
 
@@ -5681,7 +5501,7 @@ mod tests {
     #[test]
     fn the_band_mapping_round_trips_when_reopening_the_picker() {
         let mut data = data_with(profile_with_modes(&[("boat", tall_region_mode())]));
-        let mut tab = reference_tab();
+        let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
 
@@ -5711,7 +5531,7 @@ mod tests {
     fn an_ordinary_mode_reference_selection_is_unchanged() {
         // No band: 1080p reference on a 1080p mode keeps the selected pixels.
         let mut data = data_with(profile_with_modes(&[("flat", region_mode())]));
-        let mut tab = reference_tab();
+        let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
 
@@ -5730,6 +5550,66 @@ mod tests {
             .find(|widget| widget.name == "clock")
             .unwrap();
         assert_eq!(widget.src, Some([100, 120, 40, 40]));
+    }
+
+    #[test]
+    fn the_reference_frame_is_the_builtin_1080p_capture() {
+        // Tall mode: the constants are fixed and only the band comes from the
+        // geometry, so a selection lands in the visible band.
+        let data = data_with(profile_with_modes(&[("boat", tall_region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let frame = tab.reference_frame(&data, &[]);
+        assert_eq!(
+            (frame.width, frame.height, frame.gui_scale),
+            (REFERENCE_WIDTH, REFERENCE_HEIGHT, REFERENCE_GUI_SCALE)
+        );
+        assert_eq!(
+            (frame.width, frame.height, frame.gui_scale),
+            (1920, 1080, 3)
+        );
+        let (geometry, _) = tab.preview_geometry(&data, &[]);
+        assert_eq!(frame.band, projector::band_offset(&geometry));
+        assert_eq!(frame.band, [0, 7652]);
+
+        // Ordinary 1080p mode: same constants, zero band.
+        let data = data_with(profile_with_modes(&[("flat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let frame = tab.reference_frame(&data, &[]);
+        assert_eq!(
+            (frame.width, frame.height, frame.gui_scale),
+            (1920, 1080, 3)
+        );
+        assert_eq!(frame.band, [0, 0]);
+    }
+
+    #[test]
+    fn the_embedded_reference_is_a_1920x1080_png() {
+        assert_eq!(
+            &REFERENCE_PNG[..8],
+            &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+        );
+        assert_eq!(&REFERENCE_PNG[12..16], b"IHDR");
+        let width = u32::from_be_bytes(REFERENCE_PNG[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(REFERENCE_PNG[20..24].try_into().unwrap());
+        assert_eq!((width, height), (REFERENCE_WIDTH, REFERENCE_HEIGHT));
+    }
+
+    #[test]
+    fn the_region_editor_uses_the_embedded_reference_not_a_path() {
+        let mut data = data_with(profile_with_modes(&[("flat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+
+        // The picker feeds the embedded bytes to the editor/preview; there is
+        // no file path and the image is always present.
+        let image = tab
+            .editor_reference_image()
+            .expect("the built-in reference is always drawn");
+        assert!(matches!(image, Handle::Bytes(..)), "{image:?}");
     }
 
     #[test]
@@ -5859,23 +5739,13 @@ mod tests {
         }
     }
 
-    fn reference_tab() -> Tab {
-        Tab {
-            reference_path: "/tmp/reference.png".into(),
-            reference_width: "1920".into(),
-            reference_height: "1080".into(),
-            reference_scale: "3".into(),
-            ..Tab::default()
-        }
-    }
-
     #[test]
     fn a_reference_selection_maps_back_to_the_mode_src() {
         let mut data = data_with(profile_with_modes(&[(
             "boat",
             sized_mode("384x16384", "eCounter"),
         )]));
-        let mut tab = reference_tab();
+        let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
 
@@ -5915,7 +5785,7 @@ mod tests {
             "narrow",
             sized_mode("300x750", "pie"),
         )]));
-        let mut tab = reference_tab();
+        let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
 
