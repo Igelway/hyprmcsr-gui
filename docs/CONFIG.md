@@ -346,10 +346,22 @@ in the mode:
 "projector": {
   // "enabled": false,               // optional global switch: absent = on, false = off;
                                      // true is never written (turning it on drops the key)
-  "monitor": "game",                 // name, index or "game" (default); never a headless output
+  "monitor": "game",                 // "game" (default), "other", name or index; never headless
   "fps": 144                         // optional frame cap, default uncapped (damage-driven)
 }
 ```
+
+The monitor selector has exactly these targets; there is no `primary`/`secondary`
+vocabulary for the projector:
+
+| Value | Meaning |
+|---|---|
+| `game` (default) | The monitor the game runs on (or will run on): the Monitors tab's `gameMonitor` when it is connected, otherwise the game's physical output, otherwise the focused output before the game window exists, otherwise the first enabled output. |
+| `other` | The first enabled, non-headless output, in Hyprland monitor order, that is not the resolved game monitor — the second screen. If there is no such output, no projector starts. |
+| output name or index | Pins exactly that output. |
+
+A headless output (`HEADLESS-*`, the virtual output) is never a valid target and
+is rejected by validation.
 
 `enabled` is the global on/off switch. It is optional and a missing key means
 the projector is **on**, so profiles written before the switch keep working.

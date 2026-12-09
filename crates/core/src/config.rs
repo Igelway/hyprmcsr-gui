@@ -576,9 +576,10 @@ pub struct ProjectorConfig {
     /// turning the projector back on removes the key again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Output to show the projector on: name, index, or `game` (the
-    /// Monitors tab's game monitor, otherwise the game's physical monitor).
-    /// Default `game`. Never a headless output.
+    /// Output to show the projector on: name, index, `game` (the Monitors
+    /// tab's game monitor, otherwise the game's physical monitor) or `other`
+    /// (the first enabled output that is not the game monitor). Default
+    /// `game`. Never a headless output.
     pub monitor: Option<String>,
     /// Frame rate cap, default: uncapped, damage-driven.
     pub fps: Option<u32>,
@@ -1387,8 +1388,9 @@ fn validate_projector(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
-/// Validates the profile's global `projector` block: the monitor must not be a
-/// headless output and the frame cap must be positive.
+/// Validates the profile's global `projector` block: the monitor selector may
+/// be a symbolic value (`game`, `other`) or an explicit output, but never a
+/// headless output, and the frame cap must be positive.
 pub fn validate_projector_config(settings: &ProjectorConfig) -> Result<()> {
     let monitor = settings.monitor();
     if monitor.is_empty() {
@@ -2241,6 +2243,17 @@ mod tests {
         let err = validate_profile(&profile).unwrap_err().to_string();
         assert!(err.contains("projector.monitor"), "{err}");
         assert!(err.contains("headless"), "{err}");
+    }
+
+    #[test]
+    fn symbolic_projector_monitors_are_valid() {
+        for monitor in ["game", "other", "DP-2"] {
+            let mut profile = projector_profile();
+            profile.projector.as_mut().unwrap().monitor = Some(monitor.into());
+            validate_profile(&profile).unwrap_or_else(|err| {
+                panic!("{monitor:?} should be a valid projector.monitor: {err}")
+            });
+        }
     }
 
     #[test]
