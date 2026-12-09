@@ -13,6 +13,7 @@ use crate::mcsrlauncher;
 use crate::observer::Engine;
 use crate::paths::Paths;
 use crate::prism::{self, PrismContext};
+use crate::projector_process;
 use crate::state::{self, StateStore};
 
 #[derive(Debug, Clone)]
@@ -587,33 +588,88 @@ pub fn binary_path() -> String {
         .unwrap_or_else(|| "hyprmcsr".to_string())
 }
 
-/// Mirrors `util/center_cursor.sh`, including the last-monitor cache and the
-/// per-monitor center cache.
-pub fn center_cursor(hypr: &Hyprland, store: &StateStore) -> Result<bool> {
-    let mut monitor_id = store.read(state::LAST_MONITOR)?;
-    if monitor_id.is_none() {
-        if let Some(address) = store.window_address()? {
-            if !address.is_empty() {
-                if let Some(monitor) = hypr.monitor_for_window(&address)? {
-                    if !monitor.id.is_empty() {
-                        store.set_last_monitor(&monitor.id)?;
-                        monitor_id = Some(monitor.id);
-                    }
-                }
-            }
+/// Chooses the monitor id a cursor warp targets, plus whether it is the
+/// headless virtual output. The input is the remembered physical monitor and
+/// the monitor the game window is on.
+///
+/// While the game sits on the headless virtual output, warping to *that* output
+/// is correct: the game window fills it, so `input:follow_mouse = 1` keeps (or
+/// gives) the game focus instead of focusing whatever is under a remembered
+/// physical monitor. That was the pause-unfocus bug. A headless id is never a
+/// fallback from the remembered monitor, and the remembered physical monitor
+/// still wins when the game is on a physical one.
+fn cursor_target(
+    last_monitor: Option<(&str, bool)>,
+    window_monitor: Option<(&str, bool)>,
+) -> Option<(String, bool)> {
+    if let Some((id, headless)) = window_monitor {
+        if headless && !id.trim().is_empty() {
+            return Some((id.to_string(), true));
         }
     }
-    let Some(monitor_id) = monitor_id.filter(|id| !id.is_empty()) else {
-        debug!("no monitor for cursor centering");
+    last_monitor
+        .filter(|(id, headless)| !id.trim().is_empty() && !headless)
+        .map(|(id, _)| (id.to_string(), false))
+        .or_else(|| {
+            window_monitor
+                .filter(|(id, headless)| !id.trim().is_empty() && !headless)
+                .map(|(id, _)| (id.to_string(), false))
+        })
+}
+
+/// Mirrors `util/center_cursor.sh`, including the last-monitor cache and the
+/// per-monitor center cache.
+///
+/// If the game is on the headless virtual output, the warp goes to that output
+/// (the game lives there, so focus stays on the game). A headless output is
+/// never written to `LAST_MONITOR` and never used as the cache fallback; its
+/// centre is recomputed because the output is resized per virtual mode.
+pub fn center_cursor(hypr: &Hyprland, store: &StateStore) -> Result<bool> {
+    let last_monitor = match store.read(state::LAST_MONITOR)?.as_deref() {
+        Some(id) if !id.trim().is_empty() => hypr.monitor_by_id_or_name(id)?.map(|monitor| {
+            (
+                id.to_string(),
+                projector_process::is_headless(&monitor.name),
+            )
+        }),
+        _ => None,
+    };
+    let window_monitor = match store.window_address()? {
+        Some(address) if !address.is_empty() => hypr.monitor_for_window(&address)?.map(|monitor| {
+            let headless = projector_process::is_headless(&monitor.name);
+            (monitor.id, headless)
+        }),
+        _ => None,
+    };
+    let target = cursor_target(
+        last_monitor
+            .as_ref()
+            .map(|(id, headless)| (id.as_str(), *headless)),
+        window_monitor
+            .as_ref()
+            .map(|(id, headless)| (id.as_str(), *headless)),
+    );
+    let Some((monitor_id, headless)) = target else {
+        debug!("no physical monitor for cursor centering");
         return Ok(false);
     };
+    // Self-heal a missing or stale headless cache with the physical target.
+    if !headless && store.read(state::LAST_MONITOR)?.as_deref() != Some(monitor_id.as_str()) {
+        store.set_last_monitor(&monitor_id)?;
+    }
 
-    let cached = store.monitor_center(&monitor_id)?;
+    let cached = if headless {
+        None
+    } else {
+        store.monitor_center(&monitor_id)?
+    };
     let center = match cached {
         Some(center) => Some(center),
         None => match hypr.cursor_center(&monitor_id)? {
             Some((x, y)) => {
-                store.set_monitor_center(&monitor_id, x, y)?;
+                if !headless {
+                    store.set_monitor_center(&monitor_id, x, y)?;
+                }
                 Some((x, y))
             }
             None => None,
@@ -631,7 +687,7 @@ pub fn cache_monitor_centers(hypr: &Hyprland, store: &StateStore) -> Result<()> 
     let monitors = hypr.monitors()?;
     let centers: Vec<(String, f64, f64)> = monitors
         .into_iter()
-        .filter(|monitor| !monitor.id.is_empty())
+        .filter(|monitor| !monitor.id.is_empty() && !projector_process::is_headless(&monitor.name))
         .map(|monitor| {
             let (x, y) = monitor.center();
             (monitor.id, x, y)
@@ -808,6 +864,102 @@ mod tests {
     }
 
     #[test]
+    fn cursor_target_uses_the_game_output_and_keeps_the_physical_monitor() {
+        // A remembered physical monitor wins over the window's monitor.
+        assert_eq!(
+            cursor_target(Some(("0", false)), Some(("1", false))),
+            Some(("0".into(), false))
+        );
+        // A stale headless last monitor is dropped in favour of the window's
+        // physical monitor.
+        assert_eq!(
+            cursor_target(Some(("1", true)), Some(("0", false))),
+            Some(("0".into(), false))
+        );
+        assert_eq!(
+            cursor_target(None, Some(("0", false))),
+            Some(("0".into(), false))
+        );
+        assert_eq!(
+            cursor_target(Some(("0", false)), None),
+            Some(("0".into(), false))
+        );
+        // The game on the headless output: warp to that output (the game is
+        // there), never to a remembered physical monitor.
+        assert_eq!(
+            cursor_target(Some(("0", false)), Some(("1", true))),
+            Some(("1".into(), true))
+        );
+        assert_eq!(
+            cursor_target(Some(("1", true)), Some(("2", true))),
+            Some(("2".into(), true))
+        );
+        assert_eq!(cursor_target(None, None), None);
+        assert_eq!(cursor_target(Some(("  ", false)), None), None);
+        assert_eq!(cursor_target(Some(("1", true)), None), None);
+    }
+
+    #[test]
+    fn center_cursor_centers_on_the_headless_output_without_caching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::new(dir.path());
+        store.set_window_address("0x1").unwrap();
+        store.set_last_monitor("0").unwrap();
+        let hypr = Hyprland::with_runner(
+            IpcMode::Legacy,
+            Box::new(FakeHypr {
+                clients: Mutex::new(
+                    r#"[{"address":"0x1","pid":42,"class":"Minecraft","title":"Minecraft 1.16.1","monitor":1}]"#
+                        .into(),
+                ),
+                monitors: Mutex::new(
+                    r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.0},
+                        {"id":1,"name":"HEADLESS-1","x":2048,"y":0,"width":384,"height":16384,"scale":1.0}]"#
+                        .into(),
+                ),
+                sensitivity: Mutex::new(None),
+            }),
+        );
+        assert!(center_cursor(&hypr, &store).unwrap());
+        // The physical monitor is still remembered for leaving the virtual mode.
+        assert_eq!(
+            store.read(state::LAST_MONITOR).unwrap().as_deref(),
+            Some("0")
+        );
+        // The headless output is resized per mode, so its centre is not cached.
+        assert_eq!(store.monitor_center("1").unwrap(), None);
+    }
+
+    #[test]
+    fn center_cursor_replaces_a_headless_last_monitor_with_the_physical_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::new(dir.path());
+        store.set_window_address("0x1").unwrap();
+        store.set_last_monitor("1").unwrap();
+        let hypr = Hyprland::with_runner(
+            IpcMode::Legacy,
+            Box::new(FakeHypr {
+                clients: Mutex::new(
+                    r#"[{"address":"0x1","pid":42,"class":"Minecraft","title":"Minecraft 1.16.1","monitor":0}]"#
+                        .into(),
+                ),
+                monitors: Mutex::new(
+                    r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.0},
+                        {"id":1,"name":"HEADLESS-1","x":2048,"y":0,"width":384,"height":16384,"scale":1.0}]"#
+                        .into(),
+                ),
+                sensitivity: Mutex::new(None),
+            }),
+        );
+        assert!(center_cursor(&hypr, &store).unwrap());
+        assert_eq!(
+            store.read(state::LAST_MONITOR).unwrap().as_deref(),
+            Some("0")
+        );
+        assert_eq!(store.monitor_center("0").unwrap(), Some((960.0, 540.0)));
+    }
+
+    #[test]
     fn cache_monitor_centers_works() {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::new(dir.path());
@@ -816,7 +968,8 @@ mod tests {
             Box::new(FakeHypr {
                 clients: Mutex::new("[]".into()),
                 monitors: Mutex::new(
-                    r#"[{"id":1,"name":"X","x":0,"y":0,"width":1000,"height":500,"scale":2.0}]"#
+                    r#"[{"id":1,"name":"X","x":0,"y":0,"width":1000,"height":500,"scale":2.0},
+                        {"id":2,"name":"HEADLESS-1","x":1000,"y":0,"width":384,"height":16384,"scale":1.0}]"#
                         .into(),
                 ),
                 sensitivity: Mutex::new(None),
@@ -824,6 +977,8 @@ mod tests {
         );
         cache_monitor_centers(&hypr, &store).unwrap();
         assert_eq!(store.monitor_center("1").unwrap(), Some((250.0, 125.0)));
+        // The headless virtual output is never a cursor-centring target.
+        assert_eq!(store.monitor_center("2").unwrap(), None);
     }
 
     fn _profile() -> Profile {

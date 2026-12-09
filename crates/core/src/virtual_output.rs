@@ -118,7 +118,12 @@ pub fn last_monitor_name(hypr: &Hyprland, store: &StateStore) -> Result<Option<S
     if id.is_empty() {
         return Ok(None);
     }
-    Ok(hypr.monitor_by_id_or_name(id)?.map(|monitor| monitor.name))
+    // A stored headless output is never a place to return the game to; older
+    // state files may still carry one.
+    Ok(hypr
+        .monitor_by_id_or_name(id)?
+        .filter(|monitor| !crate::projector_process::is_headless(&monitor.name))
+        .map(|monitor| monitor.name))
 }
 
 /// Moves the game window off the virtual output and removes it. Used on session
@@ -245,6 +250,33 @@ mod tests {
         assert_eq!(mode_string(384, 16384, 144.0), "384x16384@144");
         assert_eq!(mode_string(350, 750, 143.98), "350x750@143.98");
         assert_eq!(mode_string(350, 750, 0.0), "350x750@60");
+    }
+
+    #[test]
+    fn last_monitor_name_never_returns_a_headless_output() {
+        struct Fake;
+        impl crate::hyprland::HyprctlRunner for Fake {
+            fn run(&self, args: &[String]) -> Result<String> {
+                assert_eq!(args.first().map(String::as_str), Some("monitors"));
+                Ok(r#"[
+                    {"id":0,"name":"DP-2","x":0,"y":0,"width":1920,"height":1080,"scale":1},
+                    {"id":1,"name":"HEADLESS-1","x":2048,"y":0,"width":384,"height":16384,"scale":1}
+                ]"#
+                .to_string())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::state::StateStore::new(dir.path());
+        let hypr = Hyprland::with_runner(crate::hyprland::IpcMode::Lua, Box::new(Fake));
+
+        store.set_last_monitor("0").unwrap();
+        assert_eq!(
+            last_monitor_name(&hypr, &store).unwrap().as_deref(),
+            Some("DP-2")
+        );
+        // A legacy headless id is not a physical monitor to move back to.
+        store.set_last_monitor("1").unwrap();
+        assert_eq!(last_monitor_name(&hypr, &store).unwrap(), None);
     }
 
     #[test]
