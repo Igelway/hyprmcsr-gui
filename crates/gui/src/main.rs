@@ -5,6 +5,7 @@ mod main_screen;
 mod monitor_editor;
 mod notice;
 mod projector_editor;
+mod region_picker;
 mod settings;
 mod style;
 mod ui;

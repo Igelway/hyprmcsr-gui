@@ -406,9 +406,17 @@ A mode with no `projector` object, or with an empty `widgets` list, shows
 nothing. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
-widgets, positions, background, custom widgets, virtual output and layout. The
-tab itself shows no inline preview; the **Open editor** button opens a real,
-separate top-level window for that mode (not a modal overlay over Settings). It
+widget preset, widget selection and virtual output. The **Open editor** and
+**Open region picker** buttons live above the mode section and open two real,
+separate top-level windows (not a modal overlay over Settings): the projector
+editor for placement/output size and the region picker for the source crop,
+placement and custom widgets. The tab itself shows no inline preview, no layout
+selector, no background field and no custom-widget form; those moved into the
+two windows to keep the tab short. `projectorLayout` still exists in the schema
+and is still edited in the projector editor. The **Save projector settings**
+action is a sticky footer so it stays visible while the page scrolls.
+
+The **projector editor** opens on the **Open editor** button. It
 has its own title bar so it can be moved and resized on its own, and it is a
 normal window, not always-on-top. Opening it again focuses the existing window
 instead of opening a second one. Drag widgets to move them, drag a corner
@@ -452,6 +460,48 @@ mode. The background
 `zenity`/`qarma`/`matedialog` when present) and falls back to the in-app
 picker, which stays inside the editor window.
 
+The **region picker** is a second top-level window, opened from the **Open
+region picker** button (also reachable inside the projector editor). Its
+working surface is a **reference frame**: by default the synthetic session
+frame, or an optional user-supplied PNG screenshot (a 1920×1080 capture at GUI
+scale 3 is the default) chosen with **Choose image…**. The screenshot is
+decoration and a visual aid only: the computed guide rectangles are
+authoritative, and the screenshot pixels are never stored as coordinates. The
+reference frame has a width, height and GUI scale; the scale is validated
+against `1..max_gui_scale(W,H)` and a mismatch is shown inline. Its image and
+dimensions are UI-local and are not written to the profile.
+
+The canvas draws the reference image (or a grid when there is none), the
+session/reference readout (`Session W2×H2 · GUI scale s2`, `Reference W1×H1 ·
+s1`), and the synthetic guides for every built-in widget, mapped back into
+reference pixels and labelled; the edited widget is highlighted. Scroll zooms
+and the middle mouse button pans, so extreme aspect ratios (boat-eye 384×16384)
+stay legible. Drag to draw a source rectangle, drag inside to move it, drag a
+corner to resize, or nudge it with the arrow keys (Shift = 10 px).
+
+A selection is made in reference pixels and then **converted to the current
+mode's `src`** using its source mapping:
+
+| Selection is … | Mapping (reference → mode `src`, game-window px) |
+|---|---|
+| fixed pixels | unchanged in every mode |
+| GUI scale (top-left text, counters) | `rect · s2/s1`, independent of `W2,H2` |
+| right/bottom margin (pie, percentages) | margins to the right/bottom are kept, the size never changes |
+| centred (EyeZoom) | recomputed from the mode: `((W2-30)/2, (H2-min(1300,H2))/2, 30, min(1300,H2))` |
+
+The picker also has fields for the placement (`anchor`, `offset`, `zoom` and
+`size`), a live W×H readout and a small "raw output" preview of the chosen
+crop. It edits any widget of the mode, including custom widgets (name, source
+rect and placement); the mode's custom widgets can also be created, duplicated
+and deleted there. Apply converts the reference selection into the mode draft's
+`src` (creating a named custom widget when needed); a right/bottom selection
+that would fall outside a narrow mode (e.g. a pie in a < 330 px window) is
+warned and clipped. Cancel restores the state from when the window opened,
+Enter applies and Esc cancels. The real geometry stays in
+`crates/core/src/projector.rs` (`reference_to_mode` / `mode_to_reference`);
+the window is pure configuration and only saves through the normal profile
+save.
+
 Done or closing the editor window keeps the edits in the tab, Cancel restores
 the state from when the editor was opened, and Save writes the profile. Closing
 the Settings window also closes the editor window (with Done semantics, so
@@ -465,8 +515,7 @@ tab edits only size, sensitivity and hotkey and leaves the whole projector
 state untouched, also when a mode is renamed.
 
 `projectorLayout` sets where the widgets go relative to the middle (GUI:
-Projector tab, "Projector layout"):
-to the middle (GUI: Projector tab, "Projector layout"):
+projector editor, "Projector layout"):
 
 | Value | Result |
 |---|---|
@@ -495,31 +544,36 @@ stopped or moved by a mode switch.
 
 The built-in widgets:
 
-| Widget | Source in game-window pixels | Placement |
-|---|---|---|
-| `game` | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector; only on a virtual output, where the game is not on any monitor |
-| `eyeZoom` | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the largest free region, with the generated ruler |
-| `eCounter` | `(14s, 38s, 23s, 7s)`: the number after "E: " | top of the stack, `[8k, 8k]` |
-| `cCounter` | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
-| `pie` | `(W - 330, H - 400, 319, 169)` | below the counters, `[k, 2k]` |
-| `piePercent` | `(W - 92, H - 220, 11, 31)`: the whole-number part of the first percentage column in the first four legend lines | right of the pie, `[8k, 8k]` |
-| `coords` | `(2s, 92s, 210s, 16s)`: the XYZ and Block lines | in the margin under the EyeZoom panel, otherwise at the bottom of the stack, `[2k, 2k]` (opt-in) |
+| Widget | Space | Source in game-window pixels | Placement |
+|---|---|---|---|
+| `game` | physical | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector; only on a virtual output, where the game is not on any monitor |
+| `eyeZoom` | physical | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the largest free region, with the generated ruler |
+| `eCounter` | GUI·s | `(14s, 38s, 23s, 7s)`: the number after "E: " | top of the stack, `[8k, 8k]` |
+| `cCounter` | GUI·s | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
+| `pie` | framebuffer | `(W - 330, H - 400, 319, 169)` | below the counters, `[k, 2k]` |
+| `piePercent` | framebuffer | `(W - 92, H - 220, 11, 31)`: the whole-number part of the first percentage column in the first four legend lines | right of the pie, `[8k, 8k]` |
+| `coords` | GUI·s | `(1s, 90s, 212s, 19s)`: the XYZ and Block lines, one pixel of padding on every side | in the margin under the EyeZoom panel, otherwise at the bottom of the stack, `[2k, 2k]` (opt-in) |
 
 `s` is the effective GUI scale: read `guiScale` from
-`<minecraft_root>/options.txt` (missing or `0` = auto, as large as possible)
-and lowered while `W/s < 320` or `H/s < 240` (1.16.1 clamps the F3 overlay),
-then raised to the next even value when `forceUnicodeFont:true` is set, like
+`<minecraft_root>/options.txt` (`0` = auto = the window maximum
+`max(1, min(⌊W/320⌋, ⌊H/240⌋))`, e.g. 4 at 1080p, 6 at 1440p, 9 at 4K; a
+selected value is lowered while `W/s < 320` or `H/s < 240`), then raised to the
+next even value when `forceUnicodeFont:true` is set, like
 `calculateScaleFactor` in 1.16.1. At the 384 px Boat Eye width it is always
-`1` unless the Unicode font is forced. The F3 text scales with `s`:
-its lines are 9 GUI px apart from `y = 2`, so C is line 3 (`29`), E line 4
-(`38`) and XYZ line 10 (`92`; singleplayer, where line 7 is
-`ServerChunkCache`). The profiler pie and its legend are drawn in framebuffer
-pixels and keep their size and their distance to the bottom-right corner at
-every GUI scale. All rects were checked on 1.16.1 screenshots at GUI scales 1-3
-(Boat Eye, tall, 1920x420, fullscreen). `coords` is 210 px wide so it stays
+`1` unless the Unicode font is forced. The F3 text and the counters are drawn in
+GUI·s space, so their rects scale with `s`; the profiler `pie`/`piePercent` and
+`eyeZoom` are drawn in framebuffer/physical pixels and ignore `s`. The vanilla
+pie ellipse bbox is `320×160`; the repo captures `319×169` (it clips ~1–2 px on
+the right of the ellipse and includes ~9 px below it), which is a capture-margin
+choice, not the vanilla bbox. The F3 lines are 9 GUI px apart from `y = 2`, so
+C is line 3 (`29`), E line 4 (`38`) and XYZ line 10 (`92`; singleplayer, where
+line 7 is `ServerChunkCache`). The profiler pie and its legend keep their size
+and their distance to the bottom-right corner at every GUI scale. All rects were
+checked on 1.16.1 screenshots at GUI scales 1-3 (Boat Eye, tall, 1920x420,
+fullscreen). `coords` is 212 px wide so it stays
 clear of the right F3 column ("Targeted Block" is on the XYZ line) in the
 384 px Boat Eye window; very long coordinates are cut. `piePercent` is
-Toolscreen's `pieLeft` percentage (11x7 at `W - 92`, rows 8 px apart):
+Toolscreen's `pieLeft` percentage (`11` px wide at `W - 92`, rows 8 px apart):
 Toolscreen shows only the row whose colour matches (orange `blockentities`,
 green `unspecified`); the projector shows all four rows as they are and you
 read the row by its colour (no colour keying). The rects are
