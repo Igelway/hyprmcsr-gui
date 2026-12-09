@@ -50,6 +50,51 @@ pub fn warn() -> Color {
     Color::from_rgb8(0xf0, 0xb3, 0x5b)
 }
 
+/// The optional per-profile identity colour lives in the core profile config so
+/// it travels with the profile file; the GUI only maps it to dark shades.
+pub use hyprmcsr_core::config::ProfileColor;
+
+/// `(normal, hovered, pressed)` dark shades with enough contrast for white text.
+fn profile_shades(color: ProfileColor) -> (Color, Color, Color) {
+    match color {
+        ProfileColor::Red => (
+            Color::from_rgb8(0x7f, 0x2d, 0x2d),
+            Color::from_rgb8(0x93, 0x36, 0x36),
+            Color::from_rgb8(0x64, 0x22, 0x22),
+        ),
+        ProfileColor::Amber => (
+            Color::from_rgb8(0x7a, 0x52, 0x16),
+            Color::from_rgb8(0x8f, 0x62, 0x1e),
+            Color::from_rgb8(0x5f, 0x3f, 0x10),
+        ),
+        ProfileColor::Green => (
+            Color::from_rgb8(0x2f, 0x6b, 0x43),
+            Color::from_rgb8(0x3a, 0x80, 0x52),
+            Color::from_rgb8(0x24, 0x52, 0x34),
+        ),
+        ProfileColor::Blue => (
+            Color::from_rgb8(0x2f, 0x4f, 0x8f),
+            Color::from_rgb8(0x3a, 0x60, 0xaa),
+            Color::from_rgb8(0x24, 0x3c, 0x6e),
+        ),
+        ProfileColor::Purple => (
+            Color::from_rgb8(0x55, 0x3a, 0x85),
+            Color::from_rgb8(0x66, 0x46, 0x9e),
+            Color::from_rgb8(0x41, 0x2b, 0x64),
+        ),
+        ProfileColor::Teal => (
+            Color::from_rgb8(0x2f, 0x6b, 0x6b),
+            Color::from_rgb8(0x3a, 0x80, 0x80),
+            Color::from_rgb8(0x24, 0x52, 0x52),
+        ),
+    }
+}
+
+/// The chip colour for the picker (the resting shade).
+pub fn profile_swatch(color: ProfileColor) -> Color {
+    profile_shades(color).0
+}
+
 pub fn window(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(bg())),
@@ -240,6 +285,76 @@ pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// The Start session button in the profile's chosen colour. White text on a
+/// dark shade; the disabled state stays neutral like `primary_button`.
+pub fn session_start(color: ProfileColor) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        if matches!(status, button::Status::Disabled) {
+            return button::Style {
+                background: Some(Background::Color(panel_alt())),
+                text_color: muted(),
+                border: Border {
+                    color: border(),
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                ..button::Style::default()
+            };
+        }
+        let (normal, hovered, pressed) = profile_shades(color);
+        let background = match status {
+            button::Status::Hovered => hovered,
+            button::Status::Pressed => pressed,
+            _ => normal,
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: Color::WHITE,
+            border: Border {
+                color: normal,
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+/// A small solid dot that identifies a profile by colour next to its name.
+pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(color)),
+        border: Border {
+            color: border(),
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// A small colour chip for the profile colour picker. `selected` draws a light
+/// outline so the current choice is visible without relying on the colour alone.
+pub fn swatch(color: Color, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(color)),
+            text_color: Color::WHITE,
+            border: Border {
+                color: if selected || hovered {
+                    text_color()
+                } else {
+                    border_strong()
+                },
+                width: if selected { 2.0 } else { 1.0 },
+                radius: 6.0.into(),
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
 pub fn secondary_button(_theme: &Theme, status: button::Status) -> button::Style {
     let (background, text_color) = match status {
         button::Status::Hovered => (Color::from_rgb8(0x26, 0x2d, 0x38), text_color()),
@@ -411,5 +526,65 @@ mod tests {
     fn inactive_profile_row_rests_without_an_outline() {
         let style = profile_row(false)(&Theme::Dark, button::Status::Active);
         assert_eq!(style.border.color, Color::TRANSPARENT);
+    }
+
+    fn relative_luminance(color: Color) -> f64 {
+        fn channel(value: f32) -> f64 {
+            let value = value as f64;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    }
+
+    fn contrast_with_white(color: Color) -> f64 {
+        1.05 / (relative_luminance(color) + 0.05)
+    }
+
+    #[test]
+    fn every_profile_color_keeps_aa_contrast_for_its_white_label() {
+        for color in ProfileColor::ALL {
+            for status in [
+                button::Status::Active,
+                button::Status::Hovered,
+                button::Status::Pressed,
+            ] {
+                let style = session_start(color)(&Theme::Dark, status);
+                assert_eq!(style.text_color, Color::WHITE, "{color:?}");
+                let Background::Color(bg) = style.background.unwrap() else {
+                    panic!("solid background");
+                };
+                let ratio = contrast_with_white(bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{color:?} white label contrast {ratio:.2} is below WCAG AA 4.5"
+                );
+            }
+            let disabled = session_start(color)(&Theme::Dark, button::Status::Disabled);
+            assert_eq!(disabled.text_color, muted());
+        }
+    }
+
+    #[test]
+    fn profile_colors_are_distinct_and_round_trip() {
+        let mut shades = std::collections::HashSet::new();
+        for color in ProfileColor::ALL {
+            let text = serde_json::to_string(&color).unwrap();
+            let back: ProfileColor = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, color);
+            let Background::Color(bg) = session_start(color)(&Theme::Dark, button::Status::Active)
+                .background
+                .unwrap()
+            else {
+                panic!("solid background");
+            };
+            assert!(
+                shades.insert((bg.r.to_bits(), bg.g.to_bits(), bg.b.to_bits())),
+                "{color:?} duplicates another shade"
+            );
+        }
     }
 }

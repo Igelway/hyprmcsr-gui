@@ -1,8 +1,6 @@
 use std::time::{Duration, Instant};
 
-use iced::widget::{
-    Column, Stack, button, column, container, pick_list, row, scrollable, space, text,
-};
+use iced::widget::{Column, Stack, button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Length, Padding, Task};
 
 use crate::app::{self, Shared};
@@ -349,6 +347,11 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         .as_ref()
         .map(|status| status.running())
         .unwrap_or(false);
+    let profile_color = shared
+        .profiles
+        .iter()
+        .find(|entry| entry.name == shared.profile)
+        .and_then(|entry| entry.color);
 
     let brand = column![
         text("hyprmcsr").size(26),
@@ -373,14 +376,21 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let profile_row: Element<'_, Message> = if running {
-        row![
-            t_muted("Profile"),
-            text(shared.profile.clone()).size(16),
-            t_warn("· locked while a session is running"),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
+        let mut content = row![t_muted("Profile")]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if let Some(color) = profile_color {
+            content = content.push(
+                container(text(""))
+                    .width(10)
+                    .height(10)
+                    .style(style::dot(style::profile_swatch(color))),
+            );
+        }
+        content
+            .push(text(shared.profile.clone()).size(16))
+            .push(t_warn("· locked while a session is running"))
+            .into()
     } else if shared.profiles.is_empty() {
         row![
             t_muted("No profile yet"),
@@ -391,20 +401,33 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         .spacing(8)
         .into()
     } else {
-        let names: Vec<String> = shared
-            .profiles
-            .iter()
-            .map(|entry| entry.name.clone())
-            .collect();
-        row![
+        // Every profile is a chip with its colour dot, so a profile is one
+        // click away and its identity colour is visible before selecting it.
+        let mut chips = row![].spacing(6).align_y(Alignment::Center);
+        for entry in &shared.profiles {
+            let active = entry.name == shared.profile;
+            let mut content = row![].spacing(6).align_y(Alignment::Center);
+            if let Some(color) = entry.color {
+                content = content.push(
+                    container(text(""))
+                        .width(10)
+                        .height(10)
+                        .style(style::dot(style::profile_swatch(color))),
+                );
+            }
+            content = content.push(text(entry.name.clone()).size(14));
+            chips = chips.push(
+                button(content)
+                    .on_press(Message::SelectProfile(entry.name.clone()))
+                    .padding([5, 9])
+                    .style(style::profile_row(active)),
+            );
+        }
+        column![
             t_muted("Profile"),
-            pick_list(names, Some(shared.profile.clone()), Message::SelectProfile)
-                .width(Length::Fixed(230.0))
-                .style(style::dropdown)
-                .menu_style(style::dropdown_menu),
+            scrollable(chips).horizontal().height(Length::Fixed(40.0)),
         ]
-        .spacing(8)
-        .align_y(Alignment::Center)
+        .spacing(6)
         .into()
     };
 
@@ -427,6 +450,8 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     };
     let start = if running {
         start.style(style::secondary_button)
+    } else if let Some(color) = profile_color {
+        start.style(style::session_start(color))
     } else {
         start.style(style::primary_button)
     };

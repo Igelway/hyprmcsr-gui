@@ -69,6 +69,7 @@ pub enum Message {
     DuplicateName(String),
     DuplicateProfile,
     SetDefaultProfile,
+    ProfileColor(Option<style::ProfileColor>),
     RequestDeleteProfile,
     ConfirmDeleteProfile,
 
@@ -285,6 +286,32 @@ impl Tab {
                     },
                 )
             }
+            Message::ProfileColor(color) => {
+                let Some(config) = data.config.as_mut() else {
+                    return shared.warn_settings(
+                        SettingsTab::Profile,
+                        "profiles.color",
+                        "Profile is not loaded yet.",
+                    );
+                };
+                config.color = color;
+                // Reflect the change on the main window without a full reload.
+                if let Some(entry) = shared
+                    .profiles
+                    .iter_mut()
+                    .find(|entry| entry.name == shared.profile)
+                {
+                    entry.color = color;
+                }
+                settings::save_config(
+                    shared,
+                    &data.config,
+                    "Profile colour saved.",
+                    "profiles.color",
+                    SettingsTab::Profile,
+                    Reload::Config,
+                )
+            }
             Message::RequestDeleteProfile => {
                 data.confirm = Some((
                     format!(
@@ -459,9 +486,16 @@ impl Tab {
         let mut list = column![].spacing(6);
         for entry in &shared.profiles {
             let active = entry.name == shared.profile;
-            let mut labels = row![text(entry.name.clone()).size(15)]
-                .spacing(8)
-                .align_y(Alignment::Center);
+            let mut labels = row![].spacing(8).align_y(Alignment::Center);
+            if let Some(color) = entry.color {
+                labels = labels.push(
+                    container(text(""))
+                        .width(10)
+                        .height(10)
+                        .style(style::dot(style::profile_swatch(color))),
+                );
+            }
+            labels = labels.push(text(entry.name.clone()).size(15));
             if entry.is_default {
                 labels = labels.push(badge("default", true));
             }
@@ -482,12 +516,40 @@ impl Tab {
             list = list.push(t_muted("No profiles yet. Create your first profile below."));
         }
 
+        let current_color = data.config.as_ref().and_then(|profile| profile.color);
+        let mut swatches = row![].spacing(8).align_y(Alignment::Center);
+        for color in style::ProfileColor::ALL {
+            let selected = current_color == Some(color);
+            swatches = swatches.push(tip(
+                button(text(if selected { "✓" } else { "" }))
+                    .on_press(Message::ProfileColor(Some(color)))
+                    .width(Length::Fixed(30.0))
+                    .height(Length::Fixed(30.0))
+                    .padding(0)
+                    .style(style::swatch(style::profile_swatch(color), selected)),
+                color.label(),
+            ));
+        }
+        let color_row = row![
+            t_muted("Start button colour"),
+            swatches,
+            tip(
+                button(text("Default"))
+                    .on_press(Message::ProfileColor(None))
+                    .style(style::secondary_button),
+                "Clear the profile colour and use the default blue button.",
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
         let profiles_card = card(
             column![
                 text("Profiles").size(17),
                 t_muted("The running profile is locked. Stop the session to switch or edit.")
                     .size(12),
                 list,
+                color_row,
                 rule::horizontal(1),
                 row![
                     text_input("New profile name", &self.new_profile)
