@@ -3041,14 +3041,22 @@ impl Tab {
         if name.is_empty() {
             return t_muted("Click a widget in the preview to select it.").into();
         }
-        let Some((size, source, editable)) = self
-            .preview_editor(data, monitors)
+        let editor = self.preview_editor(data, monitors);
+        let Some((size, source, editable)) = editor
             .widgets
             .iter()
             .find(|widget| widget.name == name)
             .map(|widget| (widget.size, widget.source_size, widget.resizable))
         else {
-            return t_muted("That widget is not visible in the preview.").into();
+            return t_muted(
+                if editor.not_placed.iter().any(|dropped| dropped == &name) {
+                    "Not placed by the core in this mode: the widget does not fit. \
+                 Give it an anchor and offset, or choose a layout/mode where it fits."
+                } else {
+                    "That widget is not visible in the preview."
+                },
+            )
+            .into();
         };
         let mut content = column![text(name.clone()).size(14)].spacing(4);
         if name == "game" {
@@ -3321,23 +3329,6 @@ impl Tab {
             .unwrap_or_default()
     }
 
-    fn preview_widget_size(&self, name: &str) -> (f64, f64) {
-        let Some(draft) = self.active_draft() else {
-            return approximate_builtin_size(name);
-        };
-        let Some(entry) = draft.widgets.iter().find(|widget| widget.name == name) else {
-            return approximate_builtin_size(name);
-        };
-        if let Some(custom) = draft.custom.iter().find(|custom| custom.name == name) {
-            let src = entry.src.unwrap_or(custom.src);
-            let zoom = entry.zoom.or(custom.zoom).unwrap_or([1, 1]);
-            let width = src[2].max(1) as f64 * zoom[0].max(1) as f64;
-            let height = src[3].max(1) as f64 * zoom[1].max(1) as f64;
-            return (width, height);
-        }
-        approximate_builtin_size(name)
-    }
-
     fn preview_editor(&self, data: &Data, monitors: &[MonitorInfo]) -> ProjectorEditor {
         let (geometry, gui_scale) = self.preview_geometry(data, monitors);
         let monitor = geometry.projector;
@@ -3346,6 +3337,7 @@ impl Tab {
             return ProjectorEditor {
                 monitor: size,
                 widgets: Vec::new(),
+                not_placed: Vec::new(),
                 selected: self.preview_selected.clone(),
                 snap: self.preview_snap,
             };
@@ -3362,10 +3354,6 @@ impl Tab {
         );
 
         let specs = projector::widget_specs(&setup, &geometry, gui_scale);
-        let mut source_sizes: BTreeMap<String, [i64; 2]> = BTreeMap::new();
-        for spec in &specs {
-            source_sizes.insert(spec.name().to_string(), spec.source_size());
-        }
         let (placed, _warnings) = projector::place(&self.mode, monitor, game, &specs, draft.layout);
         let mut placed_sizes: BTreeMap<String, PlacedWidget> = BTreeMap::new();
         for pane in &placed {
@@ -3380,52 +3368,26 @@ impl Tab {
         }
 
         let mut boxes = Vec::new();
-        let mut cascade = 0usize;
+        let mut not_placed = Vec::new();
         for name in names {
+            // The core is the only source of built-in geometry. A widget it did
+            // not place (dropped because it does not fit) is listed as not
+            // placed instead of being drawn at a fabricated dst/size.
+            let Some(placed) = placed_sizes.get(&name) else {
+                not_placed.push(name);
+                continue;
+            };
             let entry = draft.widgets.iter().find(|widget| widget.name == name);
             let custom = draft.custom.iter().find(|custom| custom.name == name);
             let anchor = entry
                 .and_then(|entry| entry.anchor)
                 .or(custom.map(|custom| custom.anchor));
-            let offset = entry
-                .and_then(|entry| entry.offset)
-                .or(custom.and_then(|custom| custom.offset));
-            let (dst, target_size, source_size) = match placed_sizes.get(&name) {
-                Some(placed) => (
-                    [placed.dst[0] as f64, placed.dst[1] as f64],
-                    [placed.target[0] as f64, placed.target[1] as f64],
-                    [
-                        placed.source[0].max(1) as f64,
-                        placed.source[1].max(1) as f64,
-                    ],
-                ),
-                None => {
-                    let widget_size = self.preview_widget_size(&name);
-                    let target = (widget_size.0.round() as i64, widget_size.1.round() as i64);
-                    let dst = match anchor {
-                        Some(anchor) => {
-                            let offset = offset.unwrap_or([0, 0]);
-                            let placed = projector::anchored_dst(
-                                monitor,
-                                target,
-                                anchor,
-                                [offset[0] as i64, offset[1] as i64],
-                            );
-                            [placed[0] as f64, placed[1] as f64]
-                        }
-                        None => {
-                            let placed = default_preview_dst(cascade, widget_size, size);
-                            cascade += 1;
-                            placed
-                        }
-                    };
-                    let source = source_sizes
-                        .get(&name)
-                        .map(|[w, h]| [(*w).max(1) as f64, (*h).max(1) as f64])
-                        .unwrap_or([widget_size.0.max(1.0), widget_size.1.max(1.0)]);
-                    (dst, [widget_size.0, widget_size.1], source)
-                }
-            };
+            let dst = [placed.dst[0] as f64, placed.dst[1] as f64];
+            let target_size = [placed.target[0] as f64, placed.target[1] as f64];
+            let source_size = [
+                placed.source[0].max(1) as f64,
+                placed.source[1].max(1) as f64,
+            ];
             // `game` is centred from the mode geometry and cannot be moved or
             // resized. EyeZoom can be moved but keeps its computed compressed
             // panel unless it has an explicit size/zoom override.
@@ -3446,6 +3408,7 @@ impl Tab {
         ProjectorEditor {
             monitor: size,
             widgets: boxes,
+            not_placed,
             selected: self.preview_selected.clone(),
             snap: self.preview_snap,
         }
@@ -4083,39 +4046,6 @@ fn setup_selection(draft: &ModeDraft) -> ModeProjector {
     }
 }
 
-/// Approximate on-projector size (pixels) of a built-in widget at its default
-/// zoom. These match the documented 1080p destinations in `docs/CONFIG.md`.
-/// They only shape the preview; the core still computes the real rects from the
-/// game window.
-fn approximate_builtin_size(name: &str) -> (f64, f64) {
-    match name {
-        "game" => (384.0, 1080.0),
-        "eyeZoom" => (616.0, 810.0),
-        "pie" => (319.0, 338.0),
-        "piePercent" => (88.0, 248.0),
-        "eCounter" => (184.0, 56.0),
-        "cCounter" => (376.0, 56.0),
-        "coords" => (424.0, 38.0),
-        _ => (160.0, 60.0),
-    }
-}
-
-/// A cascade around the monitor centre for widgets that have no anchor yet.
-/// They all start centred and step down-right so every box is reachable; the
-/// first drag replaces the cascade with a real anchor and offset.
-fn default_preview_dst(index: usize, size: (f64, f64), monitor: (f64, f64)) -> [f64; 2] {
-    let step = (24.0 * monitor.1 / 1080.0).max(6.0);
-    let base_x = (monitor.0 - size.0) / 2.0;
-    let base_y = (monitor.1 - size.1) / 2.0;
-    let shift = index as f64 * step;
-    let max_x = (monitor.0 - size.0).max(0.0);
-    let max_y = (monitor.1 - size.1).max(0.0);
-    [
-        (base_x + shift).clamp(0.0, max_x),
-        (base_y + shift).clamp(0.0, max_y),
-    ]
-}
-
 fn modal_layer<'a>(content: Element<'a, Message>, close: Message) -> Element<'a, Message> {
     let scrim: Element<'a, Message> = button(text(""))
         .width(Length::Fill)
@@ -4707,7 +4637,14 @@ mod tests {
 
         tab.mode = "tall".into();
         assert_eq!(tab.preview_names(), ["game", "pie"]);
-        assert_eq!(tab.preview_widget_size("pie"), (319.0, 338.0));
+        // The pie size is the core's placement, not a GUI table.
+        let editor = tab.preview_editor(&data, &[]);
+        let pie = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "pie")
+            .expect("the core places the pie in this mode");
+        assert_eq!(pie.size, [319.0, 338.0]);
 
         tab.mode = "boat".into();
         assert!(tab.preview_names().is_empty());
@@ -4930,6 +4867,174 @@ mod tests {
         assert_eq!(game.dst, [768.0, 0.0]);
         assert!(!game.movable);
         assert!(!game.resizable);
+    }
+
+    #[test]
+    fn a_widget_the_core_drops_is_marked_not_placed() {
+        // A 350x750 tall window on a 1920x1080 output with an above/below
+        // layout leaves two 165 px strips; the core drops the pie there.
+        let data = data_with(profile_with_modes(&[(
+            "tall",
+            ModeConfig {
+                size: Some("350x750".into()),
+                projector_layout: Some(ProjectorLayout::AboveBelow),
+                projector: Some(ModeProjector {
+                    widgets: vec![
+                        ProjectorWidget {
+                            name: "eCounter".into(),
+                            ..ProjectorWidget::default()
+                        },
+                        ProjectorWidget {
+                            name: "pie".into(),
+                            ..ProjectorWidget::default()
+                        },
+                        ProjectorWidget {
+                            name: "piePercent".into(),
+                            ..ProjectorWidget::default()
+                        },
+                    ],
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.mode = "tall".into();
+
+        let editor = tab.preview_editor(&data, &[]);
+        assert!(
+            editor.not_placed.contains(&"pie".to_string()),
+            "the core dropped the pie: {:?}",
+            editor.not_placed
+        );
+        assert!(
+            editor.widgets.iter().all(|widget| widget.name != "pie"),
+            "a dropped widget must not get a fabricated box"
+        );
+        assert!(
+            editor
+                .widgets
+                .iter()
+                .any(|widget| widget.name == "eCounter"),
+            "the widgets that do fit are still drawn"
+        );
+    }
+
+    #[test]
+    fn a_custom_widget_is_drawn_at_source_times_zoom() {
+        let custom = CustomWidget {
+            zoom: Some([4, 4]),
+            ..custom_widget("clock")
+        };
+        let data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                size: Some("384x16384".into()),
+                virtual_output: Some(true),
+                projector: Some(ModeProjector {
+                    widgets: vec![ProjectorWidget {
+                        name: "clock".into(),
+                        ..ProjectorWidget::default()
+                    }],
+                    custom: vec![custom],
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.mode = "boat".into();
+
+        let editor = tab.preview_editor(&data, &[]);
+        let shown = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "clock")
+            .expect("the core places the custom widget");
+        // The custom widget's config crop is 50x20; at zoom 4x4 the output is
+        // 200x80 (config data, not a built-in geometry table).
+        assert_eq!(shown.size, [200.0, 80.0]);
+        assert_eq!(shown.source_size, [50.0, 20.0]);
+    }
+
+    #[test]
+    fn the_preview_matches_core_place_for_a_normal_mode() {
+        let data = data_with(profile_with_modes(&[(
+            "normal",
+            ModeConfig {
+                size: Some("1280x720".into()),
+                projector: Some(ModeProjector {
+                    widgets: vec![
+                        ProjectorWidget {
+                            name: "eCounter".into(),
+                            ..ProjectorWidget::default()
+                        },
+                        ProjectorWidget {
+                            name: "pie".into(),
+                            ..ProjectorWidget::default()
+                        },
+                        ProjectorWidget {
+                            name: "coords".into(),
+                            ..ProjectorWidget::default()
+                        },
+                    ],
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.mode = "normal".into();
+
+        let editor = tab.preview_editor(&data, &[]);
+
+        let (geometry, gui_scale) = tab.preview_geometry(&data, &[]);
+        let draft = &tab.mode_drafts[&tab.mode];
+        let setup = setup_selection(draft);
+        let virtual_mode = tab.effective_virtual(draft);
+        let shows_game = draft.widgets.iter().any(|widget| widget.name == "game");
+        let game = projector::reserved_game_rect(
+            &geometry,
+            virtual_mode,
+            shows_game,
+            tab.projector_on_game_monitor(&data, virtual_mode),
+        );
+        let specs = projector::widget_specs(&setup, &geometry, gui_scale);
+        let (placed, warnings) =
+            projector::place(&tab.mode, geometry.projector, game, &specs, draft.layout);
+        assert!(
+            !placed.is_empty(),
+            "test needs placed widgets: {warnings:?}"
+        );
+
+        // Every pane the core placed is drawn at exactly the core dst, target
+        // size and source size; the editor invents nothing.
+        for pane in &placed {
+            let shown = editor
+                .widgets
+                .iter()
+                .find(|widget| widget.name == pane.name())
+                .unwrap_or_else(|| panic!("missing preview box for {}", pane.name()));
+            assert_eq!(shown.dst, pane.dst().map(|value| value as f64));
+            assert_eq!(shown.size, pane.target_size().map(|value| value as f64));
+            assert_eq!(
+                shown.source_size,
+                pane.source_size().map(|value| value as f64)
+            );
+        }
+        // The preview has no box or "not placed" entry for anything beyond the
+        // core result: exactly the dropped widgets are listed as not placed.
+        let placed_names: Vec<&str> = placed.iter().map(|pane| pane.name()).collect();
+        let expected_not_placed: Vec<String> = draft
+            .widgets
+            .iter()
+            .map(|widget| widget.name.clone())
+            .filter(|name| !placed_names.contains(&name.as_str()))
+            .collect();
+        assert_eq!(editor.not_placed, expected_not_placed);
     }
 
     #[test]

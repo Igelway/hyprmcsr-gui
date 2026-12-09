@@ -31,7 +31,7 @@ pub struct WidgetBox {
     pub name: String,
     /// Top-left corner in projector-monitor pixels.
     pub dst: [f64; 2],
-    /// Approximate target size in projector-monitor pixels.
+    /// Target size in projector-monitor pixels, from the core placement.
     pub size: [f64; 2],
     /// Source-rect size in game-window pixels. Resizing maps the dragged
     /// target size back to an integer `zoom` through this, never through the
@@ -50,6 +50,10 @@ pub struct ProjectorEditor {
     /// Projector-monitor size in physical pixels.
     pub monitor: (f64, f64),
     pub widgets: Vec<WidgetBox>,
+    /// Widgets the core did not place in this mode (dropped because they do
+    /// not fit). They are listed but never drawn at a fabricated rect and
+    /// cannot be moved or resized.
+    pub not_placed: Vec<String>,
     pub selected: Option<String>,
     pub snap: bool,
 }
@@ -417,6 +421,31 @@ impl canvas::Program<Message> for ProjectorEditor {
                     align_y: alignment::Vertical::Center,
                     ..Text::default()
                 });
+            }
+        }
+
+        // Widgets the core dropped are shown as a muted list, not as boxes:
+        // there is no real dst/size to draw, and drawing one would invent
+        // geometry the runtime never produced.
+        if !self.not_placed.is_empty() {
+            let mut y = 6.0_f32;
+            frame.fill_text(Text {
+                content: "Not placed by the core:".to_string(),
+                position: Point::new(6.0, y),
+                color: style::muted(),
+                size: Pixels(11.0),
+                ..Text::default()
+            });
+            y += 14.0;
+            for name in &self.not_placed {
+                frame.fill_text(Text {
+                    content: name.clone(),
+                    position: Point::new(16.0, y),
+                    color: style::text_color(),
+                    size: Pixels(11.0),
+                    ..Text::default()
+                });
+                y += 13.0;
             }
         }
 
