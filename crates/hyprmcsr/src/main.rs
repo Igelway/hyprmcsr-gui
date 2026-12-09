@@ -12,12 +12,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use hyprmcsr_core::client;
-use hyprmcsr_core::config::{self, Profile};
+use hyprmcsr_core::config::{self, Profile, ProjectorLayout, ProjectorWidget};
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::mcsrlauncher;
 use hyprmcsr_core::observer::{Engine, spawn_observer};
 use hyprmcsr_core::paths::{self, Env, Paths};
 use hyprmcsr_core::prism::{self, PrismContext};
+use hyprmcsr_core::projector::ClientOptions;
+use hyprmcsr_core::projector_calc::{self, CalculatorInput, CalculatorReport};
 use hyprmcsr_core::protocol::{
     Binds, BindsCustomReport, BindsToggleReport, ConfigValue, DaemonStatus, Instances,
     ModeApplyReport, ModeGetReport, ModeSetReport, Profiles, Request, SessionStartReport,
@@ -163,6 +165,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: StateCmd,
     },
+    /// Projector geometry tools (standalone, no profile)
+    Projector {
+        #[command(subcommand)]
+        cmd: ProjectorCmd,
+    },
     /// Run the state observer without a daemon (internal/headless)
     Observe {
         #[arg(long)]
@@ -299,6 +306,46 @@ enum StateCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum ProjectorCmd {
+    /// Calculate widget source/destination rects for an explicit geometry
+    Calc {
+        /// Game-window size in pixels, WxH.
+        #[arg(long, value_parser = parse_size)]
+        window: (u32, u32),
+        /// Projector/output monitor size in pixels, WxH.
+        #[arg(long, value_parser = parse_size)]
+        monitor: (u32, u32),
+        /// Configured GUI scale: auto (0) or 1-4.
+        #[arg(long, default_value = "auto", value_parser = parse_gui_scale)]
+        gui_scale: u32,
+        /// Force the Unicode font (raises an odd effective scale).
+        #[arg(long)]
+        force_unicode_font: bool,
+        /// The mode runs on a virtual (headless) output.
+        #[arg(long)]
+        virtual_output: bool,
+        /// The game window is on the projector's own output (default true).
+        #[arg(
+            long,
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            action = clap::ArgAction::Set
+        )]
+        game_on_this_output: bool,
+        /// Widget placement: auto, left-right or above-below.
+        #[arg(long, default_value = "auto", value_parser = parse_layout)]
+        layout: ProjectorLayout,
+        /// Widget to include, in draw order; repeat to select or reorder.
+        #[arg(long = "widget")]
+        widgets: Vec<String>,
+        /// Machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 fn main() -> ExitCode {
     let args = normalize_args(std::env::args_os().collect());
     if args
@@ -398,6 +445,7 @@ fn dispatch(command: Cmd) -> std::result::Result<i32, Box<dyn std::error::Error>
         Cmd::Binds { cmd } => cmd_binds(cmd),
         Cmd::Mode { cmd } => cmd_mode(cmd),
         Cmd::State { cmd } => cmd_state(cmd),
+        Cmd::Projector { cmd } => cmd_projector(cmd),
         Cmd::Observe { json } => cmd_observe(json),
         Cmd::ToggleMode { mode, force } => cmd_toggle_mode(&mode, force),
         Cmd::ToggleBinds { value } => cmd_toggle_binds(value.as_deref()),
@@ -1314,6 +1362,143 @@ fn cmd_state(cmd: StateCmd) -> std::result::Result<i32, Box<dyn std::error::Erro
             Ok(0)
         }
         StateCmd::Watch { json } => watch_state(json),
+    }
+}
+
+fn cmd_projector(cmd: ProjectorCmd) -> std::result::Result<i32, Box<dyn std::error::Error>> {
+    match cmd {
+        ProjectorCmd::Calc {
+            window,
+            monitor,
+            gui_scale,
+            force_unicode_font,
+            virtual_output,
+            game_on_this_output,
+            layout,
+            widgets,
+            json,
+        } => {
+            let mut input = CalculatorInput::new(window, monitor);
+            input.client = ClientOptions {
+                gui_scale,
+                force_unicode_font,
+            };
+            input.virtual_output = virtual_output;
+            input.projector_on_game_monitor = game_on_this_output;
+            input.layout = layout;
+            let names: Vec<String> = if widgets.is_empty() {
+                config::DEFAULT_PROJECTOR_WIDGETS
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect()
+            } else {
+                widgets
+            };
+            input.setup.widgets = names
+                .into_iter()
+                .map(|name| ProjectorWidget {
+                    name,
+                    ..ProjectorWidget::default()
+                })
+                .collect();
+            let report = projector_calc::calculate(&input);
+            if json {
+                print_json(&serde_json::to_value(&report)?);
+            } else {
+                print_projector_report(&report);
+            }
+            Ok(0)
+        }
+    }
+}
+
+fn print_projector_report(report: &CalculatorReport) {
+    println!("effective GUI scale: {}", report.effective_gui_scale);
+    match report.reserved_game_rect {
+        Some([x, y, w, h]) => println!("reserved game rect: [{x}, {y}, {w}, {h}]"),
+        None => println!("reserved game rect: none"),
+    }
+    println!("free regions: {}", report.free_regions.len());
+    for [x, y, w, h] in &report.free_regions {
+        println!("  [{x}, {y}, {w}, {h}]");
+    }
+
+    println!();
+    let name_width = report
+        .widgets
+        .iter()
+        .map(|widget| widget.name.len())
+        .max()
+        .unwrap_or(0)
+        .max("widget".len());
+    println!(
+        "{:<name_width$}  {:<26}  {:<12}  destination (projector px)",
+        "widget", "source (game px)", "placement"
+    );
+    for widget in &report.widgets {
+        let [sx, sy, sw, sh] = widget.source_rect;
+        let source = format!("[{sx}, {sy}, {sw}, {sh}]");
+        let destination = match widget.destination {
+            Some([x, y, w, h]) => format!("[{x}, {y}, {w}, {h}]"),
+            None => "dropped".to_string(),
+        };
+        println!(
+            "{:<name_width$}  {:<26}  {:<12}  {}",
+            widget.name,
+            source,
+            widget.placement.label(),
+            destination
+        );
+    }
+
+    println!();
+    if report.warnings.is_empty() {
+        println!("warnings: none");
+        return;
+    }
+    println!("warnings:");
+    for warning in &report.warnings {
+        println!("  - {warning}");
+    }
+}
+
+fn parse_size(value: &str) -> std::result::Result<(u32, u32), String> {
+    let (width, height) = value
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("expected WxH, got {value:?}"))?;
+    let width = width
+        .parse::<u32>()
+        .map_err(|_| format!("invalid width in {value:?}"))?;
+    let height = height
+        .parse::<u32>()
+        .map_err(|_| format!("invalid height in {value:?}"))?;
+    if width == 0 || height == 0 {
+        return Err(format!("width and height must be positive, got {value:?}"));
+    }
+    Ok((width, height))
+}
+
+fn parse_gui_scale(value: &str) -> std::result::Result<u32, String> {
+    if value.eq_ignore_ascii_case("auto") {
+        return Ok(0);
+    }
+    let scale = value
+        .parse::<u32>()
+        .map_err(|_| format!("GUI scale must be auto or 0-4, got {value:?}"))?;
+    if scale > 4 {
+        return Err(format!("GUI scale must be auto or 0-4, got {value:?}"));
+    }
+    Ok(scale)
+}
+
+fn parse_layout(value: &str) -> std::result::Result<ProjectorLayout, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "auto" => Ok(ProjectorLayout::Auto),
+        "left-right" | "leftright" | "left_right" => Ok(ProjectorLayout::LeftRight),
+        "above-below" | "abovebelow" | "above_below" => Ok(ProjectorLayout::AboveBelow),
+        other => Err(format!(
+            "layout must be auto, left-right or above-below, got {other:?}"
+        )),
     }
 }
 
