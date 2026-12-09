@@ -521,12 +521,16 @@ impl Tab {
         for color in style::ProfileColor::ALL {
             let selected = current_color == Some(color);
             swatches = swatches.push(tip(
-                button(text(if selected { "✓" } else { "" }))
-                    .on_press(Message::ProfileColor(Some(color)))
-                    .width(Length::Fixed(30.0))
-                    .height(Length::Fixed(30.0))
-                    .padding(0)
-                    .style(style::swatch(style::profile_swatch(color), selected)),
+                button(
+                    container(text(if selected { "✓" } else { "" }).size(14))
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .on_press(Message::ProfileColor(Some(color)))
+                .width(Length::Fixed(30.0))
+                .height(Length::Fixed(30.0))
+                .padding(0)
+                .style(style::swatch(style::profile_swatch(color), selected)),
                 color.label(),
             ));
         }
