@@ -3,11 +3,12 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Format, lint and test the workspace.
+# Format, lint and test the workspace ... and guard canonical helpers.
 check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
+    ./scripts/check-canonical.sh
 
 # Release build of the CLI/daemon, the GUI and the viewer.
 build:
