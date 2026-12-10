@@ -584,7 +584,10 @@ fn update_projector(
         shows_game,
         game_monitor == Some(monitor_name.as_str()),
     );
-    let specs = projector::widget_specs(&setup, &geometry, gui_scale);
+    let (specs, skips) = projector::widget_specs_with_skips(&setup, &geometry, gui_scale);
+    for skip in skips {
+        warn!("{skip}");
+    }
     let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs, layout);
     for warning in warnings {
         warn!("{warning}");

@@ -668,6 +668,16 @@ pub struct ProjectorWidget {
     /// Include the pointer in this widget's capture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<bool>,
+    /// Selection on the canonical 1920×1080 / GUI-scale-3 reference frame, in
+    /// reference pixels. When present, [`reference_mapping`](Self::reference_mapping)
+    /// (or the widget's default policy) recomputes `src` for the current mode;
+    /// `src` stays the effective cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<[i64; 4]>,
+    /// How the reference selection maps into a mode. Absent means the default
+    /// policy for the widget name; ignored when `reference` is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_mapping: Option<RegionMapping>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -713,6 +723,53 @@ pub enum ProjectorAnchor {
     BottomRight,
 }
 
+/// How a reference-frame selection maps into a mode's `src`. This is policy
+/// data only; the geometry lives in [`crate::projector::map_reference_region`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum RegionMapping {
+    /// Per-axis scaling and anchoring; the normal form.
+    Axes {
+        x: AxisMapping,
+        y: AxisMapping,
+        /// Add the visible-band offset after mapping (both components).
+        band: bool,
+    },
+    /// Recompute `src = band(geometry)` (the `game` widget).
+    Band,
+    /// Recompute `src = eye_zoom_rect(mode)` (the `eyeZoom` widget).
+    Centred,
+}
+
+/// One axis of an [`RegionMapping::Axes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxisMapping {
+    pub scale: AxisScale,
+    pub anchor: AxisAnchor,
+}
+
+/// How one axis scales from the reference frame into the mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AxisScale {
+    /// Position and size scale by `mode_scale / reference.gui_scale`.
+    GuiScale,
+    /// Position and size are framebuffer pixels (factor 1).
+    FramebufferPixels,
+    /// Position and size are a fraction of the mode extent (`M / R`).
+    ModeFraction,
+}
+
+/// Where a mapped axis interval is anchored inside the mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AxisAnchor {
+    Start,
+    End,
+    Center,
+}
+
 /// An extra widget with an explicit source rect and place.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -731,6 +788,12 @@ pub struct CustomWidget {
     pub cursor: Option<bool>,
     #[serde(default)]
     pub overlay_width: Option<u32>,
+    /// Canonical reference selection; see [`ProjectorWidget::reference`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<[i64; 4]>,
+    /// Canonical reference mapping; see [`ProjectorWidget::reference_mapping`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_mapping: Option<RegionMapping>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1518,6 +1581,13 @@ fn validate_mode_projector(path: &str, setup: &ModeProjector) -> Result<()> {
         if custom.src[2] <= 0 || custom.src[3] <= 0 {
             return Err(Error::Config(format!("{path}.src needs a positive size")));
         }
+        if let Some([_, _, w, h]) = custom.reference {
+            if w <= 0 || h <= 0 {
+                return Err(Error::Config(format!(
+                    "{path}.reference needs a positive size"
+                )));
+            }
+        }
         validate_zoom(&custom.zoom, &format!("{path}.zoom"))?;
         if custom.overlay_width == Some(0) {
             return Err(Error::Config(format!(
@@ -1547,6 +1617,13 @@ fn validate_mode_projector(path: &str, setup: &ModeProjector) -> Result<()> {
             if w <= 0 || h <= 0 {
                 return Err(Error::Config(format!(
                     "{widget_path}.src needs a positive size"
+                )));
+            }
+        }
+        if let Some([_, _, w, h]) = widget.reference {
+            if w <= 0 || h <= 0 {
+                return Err(Error::Config(format!(
+                    "{widget_path}.reference needs a positive size"
                 )));
             }
         }
@@ -2364,6 +2441,8 @@ mod tests {
                 zoom: None,
                 cursor: None,
                 overlay_width: None,
+                reference: None,
+                reference_mapping: None,
                 extra: BTreeMap::new(),
             }],
             ..ModeProjector::default()
@@ -2616,6 +2695,8 @@ mod tests {
                 zoom: Some([4, 4]),
                 cursor: None,
                 overlay_width: None,
+                reference: None,
+                reference_mapping: None,
                 extra: BTreeMap::from([("note".into(), serde_json::json!("keep"))]),
             }],
             extra: BTreeMap::from([("future".into(), serde_json::json!(1))]),
@@ -2762,5 +2843,121 @@ mod tests {
         assert_eq!(value["color"], serde_json::json!("teal"));
         let back: Profile = serde_json::from_value(value).unwrap();
         assert_eq!(back.color, Some(ProfileColor::Teal));
+    }
+    fn reference_mapping() -> RegionMapping {
+        RegionMapping::Axes {
+            x: AxisMapping {
+                scale: AxisScale::GuiScale,
+                anchor: AxisAnchor::End,
+            },
+            y: AxisMapping {
+                scale: AxisScale::ModeFraction,
+                anchor: AxisAnchor::Center,
+            },
+            band: true,
+        }
+    }
+
+    #[test]
+    fn a_projector_widget_round_trips_reference_and_every_mapping() {
+        let mappings = [
+            reference_mapping(),
+            RegionMapping::Band,
+            RegionMapping::Centred,
+        ];
+        for mapping in mappings {
+            let widget = ProjectorWidget {
+                name: "pie".into(),
+                reference: Some([1590, 680, 319, 169]),
+                reference_mapping: Some(mapping),
+                ..ProjectorWidget::default()
+            };
+            let text = serde_json::to_string(&widget).unwrap();
+            assert!(text.contains(r#""reference":[1590,680,319,169]"#), "{text}");
+            let back: ProjectorWidget = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.reference, widget.reference);
+            assert_eq!(back.reference_mapping, Some(mapping));
+        }
+        // The tagged enum shape is camelCase.
+        let text = serde_json::to_string(&ProjectorWidget {
+            name: "pie".into(),
+            reference_mapping: Some(reference_mapping()),
+            ..ProjectorWidget::default()
+        })
+        .unwrap();
+        assert!(text.contains(r#""kind":"axes""#), "{text}");
+        assert!(text.contains(r#""scale":"guiScale""#), "{text}");
+        assert!(text.contains(r#""anchor":"end""#), "{text}");
+    }
+
+    #[test]
+    fn old_widgets_without_reference_load_unchanged() {
+        let raw = r#"{"name": "pie", "src": [54, 15984, 319, 169]}"#;
+        let widget: ProjectorWidget = serde_json::from_str(raw).unwrap();
+        assert_eq!(widget.reference, None);
+        assert_eq!(widget.reference_mapping, None);
+        // Absent fields are not serialized back.
+        let text = serde_json::to_string(&widget).unwrap();
+        assert!(!text.contains("reference"), "{text}");
+    }
+
+    #[test]
+    fn a_mapping_without_a_reference_is_ignored_not_an_error() {
+        let raw = r#"{
+          "widgets": [{
+            "name": "pie",
+            "src": [54, 15984, 319, 169],
+            "referenceMapping": {"kind": "centred"}
+          }]
+        }"#;
+        let setup: ModeProjector = serde_json::from_str(raw).unwrap();
+        let mut profile = projector_profile();
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .projector = Some(setup);
+        validate_profile(&profile).unwrap();
+    }
+
+    #[test]
+    fn a_reference_must_have_a_positive_size() {
+        let mut profile = projector_profile();
+        profile
+            .mode_switch
+            .modes
+            .get_mut("boat-eye")
+            .unwrap()
+            .projector = Some(ModeProjector {
+            widgets: vec![ProjectorWidget {
+                reference: Some([0, 0, 0, 10]),
+                ..widget("pie")
+            }],
+            ..ModeProjector::default()
+        });
+        let err = validate_profile(&profile).unwrap_err().to_string();
+        assert!(err.contains("reference needs a positive size"), "{err}");
+    }
+
+    #[test]
+    fn reference_round_trips_on_custom_widgets_and_keeps_unknown_fields() {
+        let custom = CustomWidget {
+            name: "clock".into(),
+            src: [0, 0, 50, 20],
+            anchor: ProjectorAnchor::TopLeft,
+            offset: None,
+            zoom: None,
+            cursor: None,
+            overlay_width: None,
+            reference: Some([100, 300, 80, 40]),
+            reference_mapping: Some(RegionMapping::Centred),
+            extra: BTreeMap::from([("future".into(), serde_json::json!(7))]),
+        };
+        let text = serde_json::to_string(&custom).unwrap();
+        let back: CustomWidget = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.reference, custom.reference);
+        assert_eq!(back.reference_mapping, custom.reference_mapping);
+        assert_eq!(back.extra["future"], serde_json::json!(7));
     }
 }

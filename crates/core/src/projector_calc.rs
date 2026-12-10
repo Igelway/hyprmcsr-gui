@@ -144,7 +144,8 @@ pub fn calculate(input: &CalculatorInput) -> CalculatorReport {
         shows_game,
         input.projector_on_game_monitor,
     );
-    let specs = projector::widget_specs(&setup, &geometry, gui_scale);
+    let (specs, skips) = projector::widget_specs_with_skips(&setup, &geometry, gui_scale);
+    warnings.extend(skips);
     let (placed, place_warnings) = projector::place(
         "calculator",
         geometry.projector,

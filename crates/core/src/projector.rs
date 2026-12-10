@@ -7,7 +7,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ModeProjector, ProjectorAnchor, ProjectorLayout};
+use crate::config::{
+    AxisAnchor, AxisMapping, AxisScale, CustomWidget, ModeProjector, ProjectorAnchor,
+    ProjectorLayout, ProjectorWidget, RegionMapping,
+};
 
 /// The control file the viewer polls.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -357,6 +360,23 @@ pub struct ReferenceFrame {
     pub band: [i64; 2],
 }
 
+impl ReferenceFrame {
+    /// The one fixed picker frame: a 1920×1080 capture at GUI scale 3.
+    pub const WIDTH: u32 = 1920;
+    pub const HEIGHT: u32 = 1080;
+    pub const GUI_SCALE: u32 = 3;
+
+    /// The canonical reference for a mode; only `band` depends on the geometry.
+    pub fn canonical(geometry: &Geometry) -> Self {
+        Self {
+            width: Self::WIDTH,
+            height: Self::HEIGHT,
+            gui_scale: Self::GUI_SCALE,
+            band: band_offset(geometry),
+        }
+    }
+}
+
 /// How a selection made on the reference frame maps into a mode window.
 ///
 /// This is the *source* anchor of the crop, not the placement anchor on the
@@ -377,43 +397,346 @@ pub enum SourceAnchor {
     Centered,
 }
 
-impl SourceAnchor {
-    /// The anchor a built-in widget's crop follows, or `Fixed` for a custom
-    /// widget the user drew freely.
+impl RegionMapping {
+    /// The built-in policy for a widget name. The single name table; the GUI's
+    /// [`SourceAnchor`] presets are derived from it.
     pub fn for_widget(name: &str) -> Self {
+        let axis = |scale, anchor| AxisMapping { scale, anchor };
         match name {
-            "eCounter" | "cCounter" | "coords" => Self::Scale,
-            "pie" | "piePercent" => Self::RightBottom,
-            "eyeZoom" => Self::Centered,
-            _ => Self::Fixed,
+            "eCounter" | "cCounter" | "coords" => RegionMapping::Axes {
+                x: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                y: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                band: false,
+            },
+            "pie" | "piePercent" => RegionMapping::Axes {
+                x: axis(AxisScale::FramebufferPixels, AxisAnchor::End),
+                y: axis(AxisScale::FramebufferPixels, AxisAnchor::End),
+                band: false,
+            },
+            "game" => RegionMapping::Band,
+            "eyeZoom" => RegionMapping::Centred,
+            _ => RegionMapping::Axes {
+                x: axis(AxisScale::FramebufferPixels, AxisAnchor::Start),
+                y: axis(AxisScale::FramebufferPixels, AxisAnchor::Start),
+                band: true,
+            },
         }
     }
 }
 
-fn scale_rect(rect: [i64; 4], factor: f64) -> [i64; 4] {
-    let axis = |value: i64| (value as f64 * factor).round() as i64;
-    [
-        axis(rect[0]),
-        axis(rect[1]),
-        axis(rect[2]).max(1),
-        axis(rect[3]).max(1),
-    ]
+impl SourceAnchor {
+    /// The GUI-preset view of [`RegionMapping::for_widget`]; `game`'s `Band`
+    /// policy has no separate preset and falls back to `Fixed`.
+    pub fn for_widget(name: &str) -> Self {
+        match RegionMapping::for_widget(name) {
+            RegionMapping::Centred => Self::Centered,
+            RegionMapping::Band => Self::Fixed,
+            RegionMapping::Axes { x, .. } => match (x.scale, x.anchor) {
+                (AxisScale::GuiScale, _) => Self::Scale,
+                (_, AxisAnchor::End) => Self::RightBottom,
+                _ => Self::Fixed,
+            },
+        }
+    }
+
+    /// The `Axes`/`Centred` mapping a GUI preset stores.
+    pub fn mapping(self) -> RegionMapping {
+        let axis = |scale, anchor| AxisMapping { scale, anchor };
+        match self {
+            SourceAnchor::Fixed => RegionMapping::Axes {
+                x: axis(AxisScale::FramebufferPixels, AxisAnchor::Start),
+                y: axis(AxisScale::FramebufferPixels, AxisAnchor::Start),
+                band: true,
+            },
+            SourceAnchor::Scale => RegionMapping::Axes {
+                x: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                y: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                band: false,
+            },
+            SourceAnchor::RightBottom => RegionMapping::Axes {
+                x: axis(AxisScale::FramebufferPixels, AxisAnchor::End),
+                y: axis(AxisScale::FramebufferPixels, AxisAnchor::End),
+                band: false,
+            },
+            SourceAnchor::Centered => RegionMapping::Centred,
+        }
+    }
+}
+
+/// Resolves a widget's canonical reference and its policy: the widget's own
+/// fields win over the custom definition, and an absent mapping falls back to
+/// [`RegionMapping::for_widget`]. A mapping without a reference is ignored.
+pub fn resolve_reference(
+    widget: &ProjectorWidget,
+    custom: Option<&CustomWidget>,
+) -> Option<([i64; 4], RegionMapping)> {
+    let reference = widget
+        .reference
+        .or_else(|| custom.and_then(|custom| custom.reference))?;
+    let mapping = widget
+        .reference_mapping
+        .or_else(|| custom.and_then(|custom| custom.reference_mapping))
+        .unwrap_or_else(|| RegionMapping::for_widget(&widget.name));
+    Some((reference, mapping))
+}
+
+/// The result of mapping a reference selection into a mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mapped {
+    /// The rect in game-window pixels.
+    pub rect: [i64; 4],
+    /// Whether any part of `rect` lies inside the window and capture.
+    pub visible: bool,
+    /// `Some("open: …")` for an unresolved case, `Some("outside …")` for a
+    /// skipped rect, `Some("clipped: …")` for a partly visible one.
+    pub reason: Option<String>,
+}
+
+fn axis_factor(
+    scale: AxisScale,
+    mode: i64,
+    reference: i64,
+    mode_scale: u32,
+    reference_scale: u32,
+) -> f64 {
+    match scale {
+        AxisScale::GuiScale => mode_scale.max(1) as f64 / reference_scale.max(1) as f64,
+        AxisScale::FramebufferPixels => 1.0,
+        AxisScale::ModeFraction => mode as f64 / reference.max(1) as f64,
+    }
+}
+
+/// One axis of the per-axis mapping (section 4 of the design doc).
+fn map_axis(
+    start: i64,
+    len: i64,
+    reference: i64,
+    mode: i64,
+    factor: f64,
+    anchor: AxisAnchor,
+) -> (i64, i64) {
+    let length = ((len as f64 * factor).round() as i64).max(1);
+    let position = match anchor {
+        AxisAnchor::Start => (start as f64 * factor).round() as i64,
+        AxisAnchor::End => {
+            let distance = reference - (start + len);
+            mode - (distance as f64 * factor).round() as i64 - length
+        }
+        AxisAnchor::Center => {
+            let centre = start as f64 + len as f64 / 2.0;
+            let offset = centre - reference as f64 / 2.0;
+            (mode as f64 / 2.0 + offset * factor - length as f64 / 2.0).round() as i64
+        }
+    };
+    (position, length)
+}
+
+fn unmap_axis(
+    position: i64,
+    length: i64,
+    reference: i64,
+    mode: i64,
+    factor: f64,
+    anchor: AxisAnchor,
+) -> (i64, i64) {
+    let factor = if factor.abs() < f64::EPSILON {
+        1.0
+    } else {
+        factor
+    };
+    let len = ((length as f64 / factor).round() as i64).max(1);
+    let start = match anchor {
+        AxisAnchor::Start => (position as f64 / factor).round() as i64,
+        AxisAnchor::End => {
+            let distance = (mode - position - length) as f64 / factor;
+            (reference as f64 - distance - len as f64).round() as i64
+        }
+        AxisAnchor::Center => {
+            let centre = position as f64 + length as f64 / 2.0;
+            let offset = (centre - mode as f64 / 2.0) / factor;
+            (reference as f64 / 2.0 + offset - len as f64 / 2.0).round() as i64
+        }
+    };
+    (start, len)
+}
+
+/// Maps a selection in reference pixels into a mode. This is the one mapping
+/// formula (section 4 of `docs/projector-reference-mapping.md`); the visibility
+/// decision comes from [`Mapped`].
+pub fn map_reference_region(
+    selection: [i64; 4],
+    mapping: RegionMapping,
+    reference: ReferenceFrame,
+    geometry: &Geometry,
+    mode_scale: u32,
+) -> Mapped {
+    let window = (geometry.window.0 as i64, geometry.window.1 as i64);
+    let rect = match mapping {
+        RegionMapping::Axes { x, y, band } => {
+            let (px, w) = map_axis(
+                selection[0],
+                selection[2],
+                reference.width as i64,
+                window.0,
+                axis_factor(
+                    x.scale,
+                    window.0,
+                    reference.width as i64,
+                    mode_scale,
+                    reference.gui_scale,
+                ),
+                x.anchor,
+            );
+            let (py, h) = map_axis(
+                selection[1],
+                selection[3],
+                reference.height as i64,
+                window.1,
+                axis_factor(
+                    y.scale,
+                    window.1,
+                    reference.height as i64,
+                    mode_scale,
+                    reference.gui_scale,
+                ),
+                y.anchor,
+            );
+            let [band_x, band_y] = if band { reference.band } else { [0, 0] };
+            [px + band_x, py + band_y, w, h]
+        }
+        RegionMapping::Band => {
+            let band = band(geometry);
+            [band.x, band.y, band.w, band.h]
+        }
+        RegionMapping::Centred => eye_zoom_rect(geometry.window.0, geometry.window.1),
+    };
+    let (visible, reason) = reference_visibility(mapping, rect, geometry);
+    Mapped {
+        rect,
+        visible,
+        reason,
+    }
+}
+
+/// Window/capture overlap in game-window pixels (section 5 of the design doc).
+fn reference_visibility(
+    mapping: RegionMapping,
+    rect: [i64; 4],
+    geometry: &Geometry,
+) -> (bool, Option<String>) {
+    let (w, h) = (geometry.window.0 as i64, geometry.window.1 as i64);
+    let (cw, ch) = (geometry.capture.0 as i64, geometry.capture.1 as i64);
+    if w <= 0 || h <= 0 || cw <= 0 || ch <= 0 {
+        return (false, Some("open: geometry unavailable".to_string()));
+    }
+    if matches!(mapping, RegionMapping::Centred) && geometry.window.0 < 30 {
+        return (
+            false,
+            Some(format!(
+                "window {}×{} is narrower than the 30 px centred strip",
+                geometry.window.0, geometry.window.1
+            )),
+        );
+    }
+    let [x, y, rw, rh] = rect;
+    let outside_window = x >= w || y >= h || x + rw <= 0 || y + rh <= 0;
+    if outside_window {
+        return (
+            false,
+            Some(format!(
+                "outside the {}×{} window",
+                geometry.window.0, geometry.window.1
+            )),
+        );
+    }
+    let (ox, oy) = geometry.origin;
+    let (cx, cy) = (x + ox, y + oy);
+    let outside_capture = cx >= cw || cy >= ch || cx + rw <= 0 || cy + rh <= 0;
+    if outside_capture {
+        return (
+            false,
+            Some(format!(
+                "outside the {}×{} capture",
+                geometry.capture.0, geometry.capture.1
+            )),
+        );
+    }
+    let inside_window = x >= 0 && y >= 0 && x + rw <= w && y + rh <= h;
+    let inside_capture = cx >= 0 && cy >= 0 && cx + rw <= cw && cy + rh <= ch;
+    if inside_window && inside_capture {
+        (true, None)
+    } else {
+        (
+            true,
+            Some(format!(
+                "clipped: window {}×{}, capture {}×{}",
+                geometry.window.0, geometry.window.1, geometry.capture.0, geometry.capture.1
+            )),
+        )
+    }
+}
+
+/// The inverse of [`map_reference_region`], used to draw guides and seed the
+/// picker from an existing `src`. Approximate where rounding is involved.
+pub fn mode_to_reference_region(
+    rect: [i64; 4],
+    mapping: RegionMapping,
+    reference: ReferenceFrame,
+    geometry: &Geometry,
+    mode_scale: u32,
+) -> [i64; 4] {
+    let window = (geometry.window.0 as i64, geometry.window.1 as i64);
+    match mapping {
+        RegionMapping::Axes { x, y, band } => {
+            let [band_x, band_y] = if band { reference.band } else { [0, 0] };
+            let local = [rect[0] - band_x, rect[1] - band_y, rect[2], rect[3]];
+            let (px, w) = unmap_axis(
+                local[0],
+                local[2],
+                reference.width as i64,
+                window.0,
+                axis_factor(
+                    x.scale,
+                    window.0,
+                    reference.width as i64,
+                    mode_scale,
+                    reference.gui_scale,
+                ),
+                x.anchor,
+            );
+            let (py, h) = unmap_axis(
+                local[1],
+                local[3],
+                reference.height as i64,
+                window.1,
+                axis_factor(
+                    y.scale,
+                    window.1,
+                    reference.height as i64,
+                    mode_scale,
+                    reference.gui_scale,
+                ),
+                y.anchor,
+            );
+            [px, py, w, h]
+        }
+        RegionMapping::Band => [0, 0, reference.width as i64, reference.height as i64],
+        RegionMapping::Centred => eye_zoom_rect(reference.width, reference.height),
+    }
+}
+
+fn mode_geometry(mode: (u32, u32)) -> Geometry {
+    Geometry {
+        window: mode,
+        capture: mode,
+        origin: (0, 0),
+        projector: mode,
+    }
 }
 
 /// Maps a selection in reference pixels to the current mode's `src` in
-/// game-window pixels. The mode's effective GUI scale `mode_scale` is passed in
-/// so this stays the only formula; callers get it from
-/// [`effective_gui_scale`].
-///
-/// Only [`SourceAnchor::Fixed`] uses [`ReferenceFrame::band`]: a free selection
-/// is content the user sees in the visible band. The GUI-scale and right/bottom
-/// anchors are framebuffer-edge anchored (F3 text at the top, pie at the
-/// bottom), so their targets are the full window and must not shift with the
-/// band.
-///
-/// The result may lie partly outside the mode window for a framebuffer-anchored
-/// selection in a narrow mode (e.g. a pie in a < 330 px window); the caller
-/// warns and clips it with [`clip_to_mode`] instead of storing an invalid rect.
+/// game-window pixels. Thin wrapper over [`map_reference_region`]; a clipped
+/// rect is returned as-is (the caller warns and clips it with [`clip_to_mode`]).
 pub fn reference_to_mode(
     selection: [i64; 4],
     anchor: SourceAnchor,
@@ -421,29 +744,18 @@ pub fn reference_to_mode(
     mode: (u32, u32),
     mode_scale: u32,
 ) -> [i64; 4] {
-    let [x, y, w, h] = selection;
-    let (w1, h1) = (reference.width as i64, reference.height as i64);
-    let (w2, h2) = (mode.0 as i64, mode.1 as i64);
-    let [band_x, band_y] = reference.band;
-    match anchor {
-        SourceAnchor::Fixed => [x + band_x, y + band_y, w.max(1), h.max(1)],
-        SourceAnchor::Scale => scale_rect(
-            selection,
-            mode_scale.max(1) as f64 / reference.gui_scale.max(1) as f64,
-        ),
-        SourceAnchor::RightBottom => [
-            w2 - (w1 - (x + w)) - w,
-            h2 - (h1 - (y + h)) - h,
-            w.max(1),
-            h.max(1),
-        ],
-        SourceAnchor::Centered => eye_zoom_rect(mode.0, mode.1),
-    }
+    map_reference_region(
+        selection,
+        anchor.mapping(),
+        reference,
+        &mode_geometry(mode),
+        mode_scale,
+    )
+    .rect
 }
 
 /// The inverse of [`reference_to_mode`], used only to show the computed mode
-/// rects on the reference image. Centred crops are re-centred in the reference
-/// space, and the band offset is removed again for a free selection.
+/// rects on the reference image.
 pub fn mode_to_reference(
     rect: [i64; 4],
     anchor: SourceAnchor,
@@ -451,19 +763,13 @@ pub fn mode_to_reference(
     mode: (u32, u32),
     mode_scale: u32,
 ) -> [i64; 4] {
-    let [x, y, w, h] = rect;
-    let (w1, h1) = (reference.width as i64, reference.height as i64);
-    let (w2, h2) = (mode.0 as i64, mode.1 as i64);
-    let [band_x, band_y] = reference.band;
-    match anchor {
-        SourceAnchor::Fixed => [x - band_x, y - band_y, w.max(1), h.max(1)],
-        SourceAnchor::Scale => scale_rect(
-            rect,
-            reference.gui_scale.max(1) as f64 / mode_scale.max(1) as f64,
-        ),
-        SourceAnchor::RightBottom => [x + (w1 - w2), y + (h1 - h2), w, h],
-        SourceAnchor::Centered => eye_zoom_rect(reference.width, reference.height),
-    }
+    mode_to_reference_region(
+        rect,
+        anchor.mapping(),
+        reference,
+        &mode_geometry(mode),
+        mode_scale,
+    )
 }
 
 /// Clamps a mapped `src` rect to the mode window, keeping a positive size. The
@@ -572,10 +878,23 @@ impl WidgetSpec {
 
 /// Builds the widget list for a mode from its complete per-mode setup. Each
 /// widget carries its own position and size fields; a source override replaces
-/// the computed rect.
+/// the computed rect. A widget with a canonical `reference` is recomputed from
+/// it instead.
 pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) -> Vec<WidgetSpec> {
+    widget_specs_with_skips(setup, geometry, gui_scale).0
+}
+
+/// Like [`widget_specs`], but also returns the reference-driven widgets that
+/// were dropped because they are not visible in this geometry, each as
+/// `widget <name> skipped: <reason>`.
+pub fn widget_specs_with_skips(
+    setup: &ModeProjector,
+    geometry: &Geometry,
+    gui_scale: u32,
+) -> (Vec<WidgetSpec>, Vec<String>) {
     let computed = sources(geometry.window.0, geometry.window.1, gui_scale);
     let mut specs = Vec::new();
+    let mut skips = Vec::new();
     for widget in &setup.widgets {
         let name = &widget.name;
         let builtin = Builtin::from_name(name);
@@ -653,9 +972,26 @@ pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) 
             (None, None) => continue,
         };
 
-        if let Some(value) = widget.src {
+        // A canonical reference wins over the explicit `src` cache: the field
+        // is the source of truth whenever it is present.
+        if let Some((selection, mapping)) = resolve_reference(widget, custom) {
+            let frame = ReferenceFrame::canonical(geometry);
+            let mapped = map_reference_region(selection, mapping, frame, geometry, gui_scale);
+            if !mapped.visible {
+                let reason = mapped.reason.unwrap_or_else(|| "unknown".to_string());
+                skips.push(format!("widget {name} skipped: {reason}"));
+                continue;
+            }
+            src = Rect::new(
+                mapped.rect[0],
+                mapped.rect[1],
+                mapped.rect[2],
+                mapped.rect[3],
+            );
+        } else if let Some(value) = widget.src {
             src = Rect::from_array(value);
         }
+
         if let Some(value) = widget.cursor {
             cursor = value;
         }
@@ -687,7 +1023,7 @@ pub fn widget_specs(setup: &ModeProjector, geometry: &Geometry, gui_scale: u32) 
             size,
         });
     }
-    specs
+    (specs, skips)
 }
 
 /// A pane after placement, still in game-window pixels; [`control`] applies the
@@ -2618,5 +2954,275 @@ mod tests {
         assert_eq!(setup.widget_names(), ["game", "eyeZoom"]);
         assert_eq!(setup.custom.len(), 1);
         assert_eq!(setup.custom[0].name, "clock");
+    }
+
+    // --- Canonical reference mapping (docs/projector-reference-mapping.md) ---
+
+    fn normal_geometry(mode: (u32, u32)) -> Geometry {
+        geometry(mode, mode, (0, 0), (1920, 1080))
+    }
+
+    fn map_builtin(name: &str, selection: [i64; 4], mode: (u32, u32), scale: u32) -> [i64; 4] {
+        let reference = ReferenceFrame::canonical(&normal_geometry(mode));
+        map_reference_region(
+            selection,
+            RegionMapping::for_widget(name),
+            reference,
+            &normal_geometry(mode),
+            scale,
+        )
+        .rect
+    }
+
+    #[test]
+    fn the_reference_mapping_drifts_against_sources_for_every_builtin() {
+        let reference_sources = sources(1920, 1080, 3);
+        let reference = |name: &str| -> Option<[i64; 4]> {
+            Some(match name {
+                "eCounter" => reference_sources.e_counter.to_array(),
+                "cCounter" => reference_sources.c_counter.to_array(),
+                "coords" => reference_sources.coords.to_array(),
+                "pie" => reference_sources.pie.to_array(),
+                "piePercent" => reference_sources.pie_percent.to_array(),
+                "eyeZoom" => reference_sources.eye_zoom.to_array(),
+                _ => return None,
+            })
+        };
+        for (mode, scale) in [
+            ((1920, 1080), 1),
+            ((1920, 1080), 2),
+            ((384, 16384), 1),
+            ((350, 750), 1),
+            ((1920, 420), 1),
+        ] {
+            let expected = sources(mode.0, mode.1, scale);
+            for (name, want) in [
+                ("eCounter", expected.e_counter.to_array()),
+                ("cCounter", expected.c_counter.to_array()),
+                ("coords", expected.coords.to_array()),
+                ("pie", expected.pie.to_array()),
+                ("piePercent", expected.pie_percent.to_array()),
+                ("eyeZoom", expected.eye_zoom.to_array()),
+            ] {
+                let selection = reference(name).unwrap();
+                assert_eq!(
+                    map_builtin(name, selection, mode, scale),
+                    want,
+                    "{name} in {mode:?} s{scale}"
+                );
+            }
+        }
+        // `game` has no `Sources` field; its Band policy must equal `band`.
+        let game = map_builtin("game", [0, 0, 1920, 1080], (384, 16384), 1);
+        assert_eq!(
+            game,
+            band(&normal_geometry((384, 16384))).to_array(),
+            "game is the visible band"
+        );
+    }
+
+    #[test]
+    fn start_end_and_center_round_for_every_scale() {
+        // factor 1/3 (GUI scale 3 -> 1), lengths round up to at least 1.
+        assert_eq!(
+            map_axis(42, 69, 1920, 1920, 1.0 / 3.0, AxisAnchor::Start),
+            (14, 23)
+        );
+        assert_eq!(
+            map_axis(1590, 319, 1920, 1920, 1.0 / 3.0, AxisAnchor::End),
+            (1810, 106)
+        );
+        // A negative frame-anchored offset stays negative.
+        let (end, _) = map_axis(1590, 319, 1920, 300, 1.0, AxisAnchor::End);
+        assert_eq!(end, -30);
+        // Rounding: 1/3 of 5 is 1.67 -> 2.
+        assert_eq!(
+            map_axis(5, 5, 1920, 1920, 1.0 / 3.0, AxisAnchor::Start),
+            (2, 2)
+        );
+        // ModeFraction: M/R scales position and length together.
+        assert_eq!(
+            map_axis(960, 100, 1920, 384, 384.0 / 1920.0, AxisAnchor::Center),
+            (192, 20)
+        );
+    }
+
+    #[test]
+    fn a_custom_selection_lands_in_the_boat_eye_band() {
+        let geometry = boat_eye_geometry((1920, 1080));
+        let reference = ReferenceFrame::canonical(&geometry);
+        assert_eq!(reference.band, [0, 7652]);
+        let mapped = map_reference_region(
+            [100, 300, 80, 40],
+            RegionMapping::for_widget("clock"),
+            reference,
+            &geometry,
+            1,
+        );
+        assert_eq!(mapped.rect, [100, 7952, 80, 40]);
+        assert!(mapped.visible, "{mapped:?}");
+    }
+
+    #[test]
+    fn a_wide_band_selection_shifts_horizontally() {
+        let wide = geometry((3840, 1080), (3840, 1080), (0, 0), (1920, 1080));
+        let reference = ReferenceFrame::canonical(&wide);
+        assert_eq!(reference.band, [960, 0]);
+        let mapped = map_reference_region(
+            [100, 10, 40, 40],
+            RegionMapping::for_widget("clock"),
+            reference,
+            &wide,
+            1,
+        );
+        assert_eq!(mapped.rect, [1060, 10, 40, 40]);
+    }
+
+    #[test]
+    fn the_right_f3_column_is_skipped_in_a_narrow_window() {
+        let mapping = RegionMapping::Axes {
+            x: AxisMapping {
+                scale: AxisScale::GuiScale,
+                anchor: AxisAnchor::Start,
+            },
+            y: AxisMapping {
+                scale: AxisScale::GuiScale,
+                anchor: AxisAnchor::Start,
+            },
+            band: false,
+        };
+        let geometry = normal_geometry((384, 16384));
+        let reference = ReferenceFrame::canonical(&geometry);
+        let mapped = map_reference_region([1600, 60, 40, 20], mapping, reference, &geometry, 1);
+        assert_eq!(mapped.rect, [533, 20, 13, 7]);
+        assert!(!mapped.visible, "{mapped:?}");
+        assert!(
+            mapped
+                .reason
+                .unwrap()
+                .contains("outside the 384×16384 window")
+        );
+    }
+
+    #[test]
+    fn the_pie_follows_the_capture_not_just_the_window() {
+        let selection = sources(1920, 1080, 3).pie.to_array();
+        let mapping = RegionMapping::for_widget("pie");
+        let reference = ReferenceFrame::canonical(&normal_geometry((384, 16384)));
+        // Virtual output: capture == window, the pie is visible.
+        let virtual_geometry = normal_geometry((384, 16384));
+        let visible = map_reference_region(selection, mapping, reference, &virtual_geometry, 1);
+        assert_eq!(visible.rect, [54, 15984, 319, 169]);
+        assert!(visible.visible, "{visible:?}");
+        assert!(visible.reason.is_none());
+
+        // Physical monitor: the capture is the 1080-row band, so the pie at the
+        // framebuffer bottom is outside it and skipped.
+        let physical = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
+        let hidden = map_reference_region(selection, mapping, reference, &physical, 1);
+        assert!(!hidden.visible, "{hidden:?}");
+        assert!(
+            hidden
+                .reason
+                .unwrap()
+                .contains("outside the 1920×1080 capture")
+        );
+    }
+
+    #[test]
+    fn a_partly_visible_eye_zoom_is_kept_and_clipped() {
+        let geometry = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
+        let reference = ReferenceFrame::canonical(&geometry);
+        let mapped = map_reference_region(
+            sources(1920, 1080, 3).eye_zoom.to_array(),
+            RegionMapping::for_widget("eyeZoom"),
+            reference,
+            &geometry,
+            1,
+        );
+        assert!(mapped.visible, "{mapped:?}");
+        assert!(mapped.reason.unwrap().starts_with("clipped:"));
+    }
+
+    #[test]
+    fn a_centred_strip_needs_a_thirty_pixel_window() {
+        let geometry = normal_geometry((20, 1080));
+        let reference = ReferenceFrame::canonical(&geometry);
+        let mapped = map_reference_region(
+            [0, 0, 30, 1080],
+            RegionMapping::for_widget("eyeZoom"),
+            reference,
+            &geometry,
+            1,
+        );
+        assert!(!mapped.visible, "{mapped:?}");
+    }
+
+    #[test]
+    fn an_unusable_geometry_is_open() {
+        let geometry = normal_geometry((0, 0));
+        let reference = ReferenceFrame::canonical(&geometry);
+        let mapped = map_reference_region(
+            [0, 0, 10, 10],
+            RegionMapping::for_widget("pie"),
+            reference,
+            &geometry,
+            1,
+        );
+        assert!(!mapped.visible, "{mapped:?}");
+        assert!(
+            mapped
+                .reason
+                .unwrap()
+                .contains("open: geometry unavailable")
+        );
+    }
+
+    #[test]
+    fn a_reference_widget_recomputes_without_touching_the_profile() {
+        let setup = settings(
+            r#"{
+              "widgets": [
+                {"name": "pie", "reference": [1590, 680, 319, 169]},
+                {"name": "eCounter", "reference": [42, 114, 69, 21]}
+              ]
+            }"#,
+        );
+        let src = |geometry: &Geometry, scale| {
+            let specs = widget_specs(&setup, geometry, scale);
+            let get = |name: &str| {
+                specs
+                    .iter()
+                    .find(|spec| spec.name() == name)
+                    .map(WidgetSpec::source_rect)
+                    .unwrap()
+            };
+            (get("pie"), get("eCounter"))
+        };
+        let first = src(&normal_geometry((1920, 1080)), 3);
+        assert_eq!(first.0, [1590, 680, 319, 169]);
+        assert_eq!(first.1, [42, 114, 69, 21]);
+        // Shrink the mode and change the GUI scale: the same profile follows.
+        let second = src(&normal_geometry((1920, 420)), 2);
+        assert_eq!(second.0, [1590, 20, 319, 169]);
+        assert_eq!(second.1, [28, 76, 46, 14]);
+    }
+
+    #[test]
+    fn a_widget_without_a_reference_keeps_its_explicit_src() {
+        let setup = settings(r#"{"widgets": [{"name": "pie", "src": [1, 2, 3, 4]}]}"#);
+        let specs = widget_specs(&setup, &normal_geometry((1920, 1080)), 3);
+        assert_eq!(specs[0].source_rect(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_skipped_reference_widget_is_reported() {
+        let setup =
+            settings(r#"{"widgets": [{"name": "pie", "reference": [1590, 680, 319, 169]}]}"#);
+        let physical = geometry((384, 16384), (1920, 1080), (768, -7652), (1920, 1080));
+        let (specs, skips) = widget_specs_with_skips(&setup, &physical, 1);
+        assert!(specs.is_empty(), "{specs:?}");
+        assert_eq!(skips.len(), 1);
+        assert!(skips[0].starts_with("widget pie skipped:"));
     }
 }

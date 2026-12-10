@@ -24,7 +24,7 @@ Same table as `AGENTS.md`, with the details that are easy to get wrong:
 |---|---|---|
 | Projector source rects / placement | `projector.rs`: `sources`, `widget_specs`, `place`, `control` | `control` and `Geometry.capture` are capture-output pixels; `src` / `widget_specs` are game-window pixels, shifted by `Geometry.origin`. |
 | EyeZoom `30 × min(1300,H)` strip | `projector::eye_zoom_rect` | One centred strip shared by `sources` and the region picker. |
-| Region ↔ mode mapping | `projector::reference_to_mode` / `mode_to_reference` | `SourceAnchor` picks fixed / scale / right-bottom / centred; the picker stores `src`, never screenshot pixels. |
+| Region ↔ mode mapping | `projector::map_reference_region` / `mode_to_reference_region` | One per-axis formula over `RegionMapping` (`Axes`/`Band`/`Centred`) and the canonical `ReferenceFrame` (1920×1080 @ GUI scale 3). `reference_to_mode` / `mode_to_reference` are thin `SourceAnchor` presets over it; `SourceAnchor` is the GUI dropdown view only. |
 | Offset / anchor placement | `projector::scaled_offset`, `projector::anchored_dst` | Offset is 1080p pixels scaled by `monitorH/1080`. The GUI’s only inverse is `offset_for_anchor` / `to_1080p` in `projector_editor.rs`. |
 | Game-reserve policy | `projector::reserved_game_rect` (via `game_rect`) | Virtual mode reserves the band only when `game` is shown; on the game’s own monitor the window rect; else nothing. |
 | Projector monitor target | `projector_process::resolve_projector_monitor_name` | The one resolver for `game`, `other` and explicit names/indices; the daemon and the GUI preview both call it. Never returns a headless output; `other` is `None` when there is no second enabled output. |
@@ -45,6 +45,10 @@ re-deriving it in a second place is the bug. `scripts/check-canonical.sh` fails
   helper instead of re-deriving the placement.
 - **Game-reserve `if`/`else` copied** (#138) → `reserved_game_rect`.
 - **virtualOutput inheritance copied** (#137) → `effective_virtual_output`.
+- **Reference ↔ mode mapping re-derived** → one `map_reference_region` (and
+  `mode_to_reference_region` for guides/seeding); the GUI stores `reference` +
+  `RegionMapping` and only draws the result. `scripts/check-canonical.sh`
+  guards both names.
 - **Comment drift 210 vs. 212** → the `coords` width is `212` in `sources`;
   comments must match the code, not an older value.
 - **Three `Geometry` assemblies — do not unify.** The struct is built in three
