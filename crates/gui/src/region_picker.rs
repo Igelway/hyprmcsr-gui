@@ -34,33 +34,32 @@ pub struct Guide {
     pub highlight: bool,
 }
 
-/// The interactive reference canvas. `reference` is the reference frame
-/// resolution `(W1, H1)`; `src` is the current `[x, y, w, h]` in those pixels.
+/// The interactive overlay canvas: guides, the selection and its handles. The
+/// reference screenshot is drawn by [`RegionImage`] in a separate layer below,
+/// because Iced renders a canvas image above all of that canvas' shapes. Both
+/// canvases share `zoom`/`pan` so they stay aligned.
 pub struct RegionEditor {
     pub reference: (f64, f64),
     pub src: [f64; 4],
     pub label: String,
-    /// Optional user screenshot drawn behind the guides. Decoration only: the
-    /// computed guides stay authoritative.
-    pub image: Option<Handle>,
     pub guides: Vec<Guide>,
+    pub zoom: f32,
+    pub pan: Point,
 }
 
-#[derive(Debug)]
+/// The non-interactive reference layer: background, grid, screenshot, scrim and
+/// frame. Kept separate from [`RegionEditor`] so the screenshot sits under the
+/// vector overlays instead of covering them.
+pub struct RegionImage {
+    pub reference: (f64, f64),
+    pub image: Option<Handle>,
+    pub zoom: f32,
+    pub pan: Point,
+}
+
+#[derive(Debug, Default)]
 pub struct EditorState {
     drag: Option<DragState>,
-    zoom: f32,
-    pan: Point,
-}
-
-impl Default for EditorState {
-    fn default() -> Self {
-        Self {
-            drag: None,
-            zoom: 1.0,
-            pan: Point::ORIGIN,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,28 +119,44 @@ impl Mapping {
     }
 }
 
-impl RegionEditor {
-    fn mapping(&self, size: Size, state: &EditorState) -> Mapping {
-        let (base_scale, base_origin) = centered_mapping(self.reference, size);
-        let scale = (base_scale * state.zoom).max(0.0001);
-        let grow = scale - base_scale;
-        Mapping {
-            scale,
-            origin: Point::new(
-                base_origin.x - self.reference.0 as f32 * grow / 2.0 + state.pan.x,
-                base_origin.y - self.reference.1 as f32 * grow / 2.0 + state.pan.y,
-            ),
-        }
+/// The shared projection of the reference frame into a canvas of `size`, at the
+/// given `zoom` and `pan`. Both the image layer and the overlay use it, so the
+/// screenshot and the guides never drift apart.
+fn mapping_for(reference: (f64, f64), size: Size, zoom: f32, pan: Point) -> Mapping {
+    let (base_scale, base_origin) = centered_mapping(reference, size);
+    let scale = (base_scale * zoom).max(0.0001);
+    let grow = scale - base_scale;
+    Mapping {
+        scale,
+        origin: Point::new(
+            base_origin.x - reference.0 as f32 * grow / 2.0 + pan.x,
+            base_origin.y - reference.1 as f32 * grow / 2.0 + pan.y,
+        ),
     }
+}
 
-    /// Zooms by `factor` while keeping the reference point under `local`
-    /// (canvas-local pixels) fixed.
-    fn zoom_at(&self, state: &mut EditorState, size: Size, local: Point, factor: f32) {
-        let before = self.mapping(size, state).unproject(local);
-        state.zoom = (state.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        let projected = self.mapping(size, state).project(before.0, before.1);
-        state.pan.x += local.x - projected.x;
-        state.pan.y += local.y - projected.y;
+/// Zooms by `factor` while keeping the reference point under `local`
+/// (canvas-local pixels) fixed. Returns the new `(zoom, pan)`.
+fn zoomed(
+    reference: (f64, f64),
+    size: Size,
+    zoom: f32,
+    pan: Point,
+    local: Point,
+    factor: f32,
+) -> (f32, Point) {
+    let before = mapping_for(reference, size, zoom, pan).unproject(local);
+    let next_zoom = (zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    let projected = mapping_for(reference, size, next_zoom, pan).project(before.0, before.1);
+    (
+        next_zoom,
+        Point::new(pan.x + local.x - projected.x, pan.y + local.y - projected.y),
+    )
+}
+
+impl RegionEditor {
+    fn mapping(&self, size: Size) -> Mapping {
+        mapping_for(self.reference, size, self.zoom, self.pan)
     }
 
     fn handle_at(&self, x: f64, y: f64, threshold: f64) -> Option<Corner> {
@@ -163,6 +178,12 @@ impl RegionEditor {
     }
 }
 
+impl RegionImage {
+    fn mapping(&self, size: Size) -> Mapping {
+        mapping_for(self.reference, size, self.zoom, self.pan)
+    }
+}
+
 fn corner_positions(src: [f64; 4]) -> [(Corner, [f64; 2]); 4] {
     let [x, y, w, h] = src;
     [
@@ -180,6 +201,88 @@ fn resize_interaction(corner: Corner) -> mouse::Interaction {
     }
 }
 
+/// A near-black halo drawn under every overlay so guides and the selection read
+/// clearly on both a bright reference screenshot and the dark canvas grid.
+fn overlay_halo() -> Color {
+    Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.72,
+    }
+}
+
+/// A translucent dark layer that tones down the screenshot behind the
+/// authoritative vector overlays without hiding the picture.
+fn scrim() -> Color {
+    Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.30,
+    }
+}
+
+/// A guide name on a small dark plate, readable over the screenshot.
+fn draw_guide_label(frame: &mut Frame, content: &str, top_left: Point, color: Color) {
+    let pad = 3.0;
+    let width = content.chars().count() as f32 * 6.0 + pad * 2.0;
+    let height = 13.0;
+    let plate = Point::new(top_left.x + 2.0, top_left.y - height - 1.0);
+    frame.fill_rectangle(
+        plate,
+        Size::new(width, height),
+        Color {
+            a: 0.72,
+            ..style::bg()
+        },
+    );
+    frame.fill_text(Text {
+        content: content.to_string(),
+        position: Point::new(plate.x + pad, plate.y + 1.5),
+        color,
+        size: Pixels(10.0),
+        ..Text::default()
+    });
+}
+
+/// The selection's size label, centred on a dark plate so it stays readable
+/// over both the screenshot and the accent-tinted fill.
+fn draw_selection_label(
+    frame: &mut Frame,
+    content: &str,
+    top_left: Point,
+    box_size: Size,
+    font: f32,
+) {
+    let width = content.chars().count() as f32 * font * 0.62 + 8.0;
+    let height = font + 6.0;
+    let plate = Point::new(
+        top_left.x + (box_size.width - width) / 2.0,
+        top_left.y + (box_size.height - height) / 2.0,
+    );
+    frame.fill_rectangle(
+        plate,
+        Size::new(width, height),
+        Color {
+            a: 0.66,
+            ..style::bg()
+        },
+    );
+    frame.fill_text(Text {
+        content: content.to_string(),
+        position: Point::new(
+            top_left.x + box_size.width / 2.0,
+            top_left.y + box_size.height / 2.0,
+        ),
+        color: style::text_color(),
+        size: Pixels(font),
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
+
 impl canvas::Program<Message> for RegionEditor {
     type State = EditorState;
 
@@ -190,7 +293,7 @@ impl canvas::Program<Message> for RegionEditor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
-        let mapping = self.mapping(bounds.size(), state);
+        let mapping = self.mapping(bounds.size());
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let local = cursor.position_in(bounds)?;
@@ -218,7 +321,7 @@ impl canvas::Program<Message> for RegionEditor {
                 state.drag = Some(DragState {
                     kind: DragKind::Pan {
                         screen_start: local,
-                        pan_start: state.pan,
+                        pan_start: self.pan,
                     },
                     start: (0.0, 0.0),
                     anchor: (0.0, 0.0),
@@ -238,8 +341,21 @@ impl canvas::Program<Message> for RegionEditor {
                 let local = cursor
                     .position_in(bounds)
                     .unwrap_or_else(|| Point::new(bounds.width / 2.0, bounds.height / 2.0));
-                self.zoom_at(state, bounds.size(), local, 1.1_f32.powf(dy));
-                Some(canvas::Action::request_redraw().and_capture())
+                let (zoom, pan) = zoomed(
+                    self.reference,
+                    bounds.size(),
+                    self.zoom,
+                    self.pan,
+                    local,
+                    1.1_f32.powf(dy),
+                );
+                Some(
+                    canvas::Action::publish(Message::RegionView {
+                        zoom,
+                        pan: pan.into(),
+                    })
+                    .and_capture(),
+                )
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(drag) = &state.drag else {
@@ -251,11 +367,17 @@ impl canvas::Program<Message> for RegionEditor {
                 } = drag.kind
                 {
                     let local = cursor.position_in(bounds)?;
-                    state.pan = Point::new(
+                    let pan = Point::new(
                         pan_start.x + (local.x - screen_start.x),
                         pan_start.y + (local.y - screen_start.y),
                     );
-                    return Some(canvas::Action::request_redraw().and_capture());
+                    return Some(
+                        canvas::Action::publish(Message::RegionView {
+                            zoom: self.zoom,
+                            pan: pan.into(),
+                        })
+                        .and_capture(),
+                    );
                 }
                 let Some(local) = cursor.position_in(bounds) else {
                     return Some(canvas::Action::capture());
@@ -285,54 +407,39 @@ impl canvas::Program<Message> for RegionEditor {
 
     fn draw(
         &self,
-        state: &Self::State,
+        _state: &Self::State,
         renderer: &iced::Renderer,
         _theme: &iced::Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let mapping = self.mapping(bounds.size(), state);
-
-        let origin = mapping.project(0.0, 0.0);
-        let size = mapping.size(self.reference.0, self.reference.1);
-        frame.fill_rectangle(origin, size, style::bg());
-        draw_grid(&mut frame, &mapping, self.reference);
-        if let Some(handle) = &self.image {
-            frame.draw_image(Rectangle::new(origin, size), Image::new(handle.clone()));
-        }
-        frame.stroke_rectangle(
-            origin,
-            size,
-            Stroke::default().with_color(style::border_strong()),
-        );
+        let mapping = self.mapping(bounds.size());
 
         for guide in &self.guides {
             let top_left = mapping.project(guide.rect[0], guide.rect[1]);
             let guide_size = mapping.size(guide.rect[2], guide.rect[3]);
-            let color = if guide.highlight {
-                style::accent_strong()
+            let (color, width) = if guide.highlight {
+                (style::accent_strong(), 2.5)
             } else {
-                Color {
-                    a: 0.55,
-                    ..style::text_color()
-                }
+                (style::text_color(), 1.5)
             };
+            // The dark halo keeps the outline visible over both the bright
+            // screenshot and the dark grid.
             frame.stroke_rectangle(
                 top_left,
                 guide_size,
                 Stroke::default()
-                    .with_color(color)
-                    .with_width(if guide.highlight { 2.0 } else { 1.0 }),
+                    .with_color(overlay_halo())
+                    .with_width(width + 2.0),
+            );
+            frame.stroke_rectangle(
+                top_left,
+                guide_size,
+                Stroke::default().with_color(color).with_width(width),
             );
             if guide_size.width >= 42.0 {
-                frame.fill_text(Text {
-                    content: guide.name.clone(),
-                    position: Point::new(top_left.x + 2.0, top_left.y - 2.0),
-                    color,
-                    size: Pixels(10.0),
-                    ..Text::default()
-                });
+                draw_guide_label(&mut frame, &guide.name, top_left, color);
             }
         }
 
@@ -343,9 +450,14 @@ impl canvas::Program<Message> for RegionEditor {
             top_left,
             box_size,
             Color {
-                a: 0.26,
+                a: 0.22,
                 ..style::accent()
             },
+        );
+        frame.stroke_rectangle(
+            top_left,
+            box_size,
+            Stroke::default().with_color(overlay_halo()).with_width(4.0),
         );
         frame.stroke_rectangle(
             top_left,
@@ -363,24 +475,13 @@ impl canvas::Program<Message> for RegionEditor {
             frame.stroke_rectangle(
                 corner,
                 Size::new(handle, handle),
-                Stroke::default().with_color(style::text_color()),
+                Stroke::default().with_color(overlay_halo()).with_width(1.5),
             );
         }
 
         if box_size.width.min(box_size.height) >= 14.0 {
             let font = (box_size.width.min(box_size.height) * 0.18).clamp(9.0, 15.0);
-            frame.fill_text(Text {
-                content: self.label.clone(),
-                position: Point::new(
-                    top_left.x + box_size.width / 2.0,
-                    top_left.y + box_size.height / 2.0,
-                ),
-                color: style::text_color(),
-                size: Pixels(font),
-                align_x: alignment::Horizontal::Center.into(),
-                align_y: alignment::Vertical::Center,
-                ..Text::default()
-            });
+            draw_selection_label(&mut frame, &self.label, top_left, box_size, font);
         }
 
         vec![frame.into_geometry()]
@@ -400,7 +501,7 @@ impl canvas::Program<Message> for RegionEditor {
                 DragKind::Pan { .. } => mouse::Interaction::Grabbing,
             };
         }
-        let mapping = self.mapping(bounds.size(), state);
+        let mapping = self.mapping(bounds.size());
         if let Some(point) = cursor.position_in(bounds) {
             let (x, y) = mapping.unproject(point);
             let threshold = (HANDLE_PX / mapping.scale.max(0.001) as f64).max(1.0);
@@ -413,6 +514,40 @@ impl canvas::Program<Message> for RegionEditor {
             return mouse::Interaction::Crosshair;
         }
         mouse::Interaction::default()
+    }
+}
+
+impl canvas::Program<Message> for RegionImage {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let mapping = self.mapping(bounds.size());
+
+        let origin = mapping.project(0.0, 0.0);
+        let size = mapping.size(self.reference.0, self.reference.1);
+        frame.fill_rectangle(origin, size, style::bg());
+        draw_grid(&mut frame, &mapping, self.reference);
+        if let Some(handle) = &self.image {
+            frame.draw_image(Rectangle::new(origin, size), Image::new(handle.clone()));
+            // Tone the screenshot down so the vector overlays drawn on the
+            // layer above read clearly on a bright scene (a daytime sky).
+            frame.fill_rectangle(origin, size, scrim());
+        }
+        frame.stroke_rectangle(
+            origin,
+            size,
+            Stroke::default().with_color(style::border_strong()),
+        );
+
+        vec![frame.into_geometry()]
     }
 }
 

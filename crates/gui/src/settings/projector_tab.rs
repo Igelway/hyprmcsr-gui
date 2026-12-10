@@ -8,12 +8,12 @@ use iced::widget::{
     Stack, button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, space,
     text, text_input, toggler,
 };
-use iced::{Alignment, Element, Length, Size, Task};
+use iced::{Alignment, Element, Length, Point, Size, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
 use crate::projector_editor::{self, ProjectorEditor, WidgetBox, resize_scale, scale_size};
-use crate::region_picker::{Guide, RegionEditor, RegionPreview};
+use crate::region_picker::{Guide, RegionEditor, RegionImage, RegionPreview};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, t_danger, t_muted, t_warn, tip};
@@ -797,6 +797,11 @@ pub struct Tab {
     region_snapshot: Option<(String, ModeDraft)>,
     region_widget: String,
     region_form: RegionForm,
+    /// Zoom and pan of the region canvas. They live here (not in the canvas
+    /// state) because the screenshot and the overlay are two stacked canvases
+    /// that must share the same projection.
+    region_zoom: f32,
+    region_pan: [f32; 2],
     /// Validation error shown inline in the region picker window.
     region_error: Option<String>,
     /// When set, Apply maps the reference selection into every mode that shows
@@ -840,6 +845,8 @@ impl Default for Tab {
             region_snapshot: None,
             region_widget: String::new(),
             region_form: RegionForm::default(),
+            region_zoom: 1.0,
+            region_pan: [0.0, 0.0],
             region_error: None,
             region_all_modes: false,
             client_options: ClientOptions::default(),
@@ -930,6 +937,11 @@ pub enum Message {
     RegionDrag {
         src: [i32; 4],
     },
+    /// A zoom/pan change on the region canvas, shared by the image and overlay.
+    RegionView {
+        zoom: f32,
+        pan: [f32; 2],
+    },
     RegionKey(iced::keyboard::Event),
     Revert,
     Save,
@@ -964,6 +976,8 @@ impl Tab {
         self.region_open = false;
         self.region_snapshot = None;
         self.region_form = RegionForm::default();
+        self.region_zoom = 1.0;
+        self.region_pan = [0.0, 0.0];
         self.region_widget.clear();
         self.region_error = None;
         self.region_all_modes = false;
@@ -1006,6 +1020,8 @@ impl Tab {
         self.region_snapshot = None;
         self.region_widget.clear();
         self.region_form = RegionForm::default();
+        self.region_zoom = 1.0;
+        self.region_pan = [0.0, 0.0];
         self.region_error = None;
         self.region_all_modes = false;
         if !editor_was_open {
@@ -1590,6 +1606,8 @@ impl Tab {
             return;
         }
         self.load_region_form(data, monitors, &selected);
+        self.region_zoom = 1.0;
+        self.region_pan = [0.0, 0.0];
         self.region_open = true;
         self.region_error = None;
         self.region_all_modes = false;
@@ -1603,6 +1621,8 @@ impl Tab {
         }
         self.region_open = false;
         self.region_form = RegionForm::default();
+        self.region_zoom = 1.0;
+        self.region_pan = [0.0, 0.0];
         self.region_error = None;
         self.region_all_modes = false;
     }
@@ -2651,6 +2671,11 @@ impl Tab {
                 self.region_form.src = rect_text(Some(src));
                 Task::none()
             }
+            Message::RegionView { zoom, pan } => {
+                self.region_zoom = zoom;
+                self.region_pan = pan;
+                Task::none()
+            }
             Message::RegionKey(event) => self.region_key(event, data, monitors),
             Message::Revert => {
                 self.revert_to_persisted(data);
@@ -2836,12 +2861,24 @@ impl Tab {
         ];
         let guides = self.reference_guides(data, monitors, &self.region_widget);
         let reference_image = self.editor_reference_image();
+        let zoom = self.region_zoom;
+        let pan = Point::new(self.region_pan[0], self.region_pan[1]);
+        // The screenshot lives in its own layer below the overlay: Iced draws a
+        // canvas image above its own shapes, so guides and the selection must be
+        // a second canvas to appear on top of the reference.
+        let image_layer = RegionImage {
+            reference,
+            image: reference_image.clone(),
+            zoom,
+            pan,
+        };
         let editor = RegionEditor {
             reference,
             src: src_f,
             label: format!("{}×{}", src[2], src[3]),
-            image: reference_image.clone(),
             guides,
+            zoom,
+            pan,
         };
         let preview = RegionPreview {
             reference,
@@ -2860,11 +2897,16 @@ impl Tab {
         let available_width = (window.width - panel_width - gap - padding * 4.0).max(280.0);
         let body_height = (window.height - chrome).max(220.0);
         let fitted = projector_editor::canvas_size(reference, (available_width, body_height), 1.0);
-        let reference_canvas = container(
+        let reference_canvas = container(Stack::with_children([
+            canvas(image_layer)
+                .width(Length::Fixed(fitted.width))
+                .height(Length::Fixed(fitted.height))
+                .into(),
             canvas(editor)
                 .width(Length::Fixed(fitted.width))
-                .height(Length::Fixed(fitted.height)),
-        )
+                .height(Length::Fixed(fitted.height))
+                .into(),
+        ]))
         .width(Length::Fill)
         .align_x(Alignment::Center);
         let preview = container(
