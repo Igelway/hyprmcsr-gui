@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use iced::keyboard;
 use iced::widget::image::Handle;
@@ -33,8 +34,15 @@ const REFERENCE_HEIGHT: u32 = 1080;
 const REFERENCE_GUI_SCALE: u32 = 3;
 const REFERENCE_PNG: &[u8] = include_bytes!("../../assets/reference_1080p.png");
 
+/// The reference image handle, built once per process. `Handle::from_bytes`
+/// mints a fresh id on every call, which would make Iced re-upload the texture
+/// on every view build (and blank the image for a frame on the 2 s tick).
+/// Caching the handle keeps one stable id, so repeated renders reuse the texture.
 fn reference_handle() -> Handle {
-    Handle::from_bytes(REFERENCE_PNG)
+    static HANDLE: OnceLock<Handle> = OnceLock::new();
+    HANDLE
+        .get_or_init(|| Handle::from_bytes(REFERENCE_PNG))
+        .clone()
 }
 
 fn widget(name: &str) -> ProjectorWidget {
@@ -2844,9 +2852,14 @@ impl Tab {
         let panel_width = 340.0;
         let padding = 18.0;
         let gap = 16.0;
+        // The scrolling body gets whatever is left after the window padding,
+        // the two header lines, the pinned footer and the column gaps. Deriving
+        // the canvas height from that (instead of one fixed `height - 280`)
+        // keeps the canvas sized to the real free space.
+        let chrome = padding * 2.0 + (26.0 + 14.0) + 34.0 + 12.0 * 3.0;
         let available_width = (window.width - panel_width - gap - padding * 4.0).max(280.0);
-        let viewport = (available_width, (window.height - 280.0).max(220.0));
-        let fitted = projector_editor::canvas_size(reference, viewport, 1.0);
+        let body_height = (window.height - chrome).max(220.0);
+        let fitted = projector_editor::canvas_size(reference, (available_width, body_height), 1.0);
         let reference_canvas = container(
             canvas(editor)
                 .width(Length::Fixed(fitted.width))
@@ -3119,8 +3132,9 @@ impl Tab {
             column![
                 text("Region picker").size(20),
                 t_muted(format!("Mode: {}", self.mode)).size(11),
-                row![left, right].spacing(gap),
-                space::vertical(),
+                // The body scrolls when the fields are taller than the window,
+                // so the Apply/Cancel footer below it always stays reachable.
+                scrollable(row![left, right].spacing(gap)).height(Length::Fill),
                 footer,
             ]
             .spacing(12),
@@ -4312,6 +4326,14 @@ mod tests {
     use super::*;
     use hyprmcsr_core::config::{ModeConfig, ModeSwitch};
 
+    #[test]
+    fn the_reference_handle_is_stable_across_calls() {
+        // A fresh `Handle::from_bytes` per view build changes the id and makes
+        // Iced re-upload the texture every render (the 2 s flicker). The cached
+        // handle must keep one id.
+        assert_eq!(reference_handle().id(), reference_handle().id());
+    }
+
     fn profile_with_modes(modes: &[(&str, ModeConfig)]) -> Profile {
         Profile {
             mode_switch: ModeSwitch {
@@ -4352,6 +4374,20 @@ mod tests {
         shared: &mut Shared,
     ) -> Task<app::Message> {
         tab.update(message, data, shared, &[])
+    }
+
+    fn named_key(named: keyboard::key::Named) -> keyboard::Event {
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(named),
+            modified_key: keyboard::Key::Named(named),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat: false,
+        }
     }
 
     fn save(tab: &mut Tab, data: &mut Data) -> Shared {
@@ -6530,6 +6566,67 @@ mod tests {
     }
 
     #[test]
+    fn escape_key_cancels_and_closes_the_region_picker() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("200, 200, 100, 100".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionKey(named_key(keyboard::key::Named::Escape)),
+            &mut data,
+            &mut shared,
+        );
+
+        assert!(!tab.is_region_picker_open());
+        let widget = tab.mode_drafts["boat"]
+            .widgets
+            .iter()
+            .find(|w| w.name == "clock")
+            .unwrap();
+        assert_eq!(widget.src, Some([0, 0, 50, 20]));
+    }
+
+    #[test]
+    fn enter_key_applies_and_closes_the_region_picker() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("10, 20, 30, 40".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionKey(named_key(keyboard::key::Named::Enter)),
+            &mut data,
+            &mut shared,
+        );
+
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let widget = tab.mode_drafts["boat"]
+            .widgets
+            .iter()
+            .find(|w| w.name == "clock")
+            .unwrap();
+        assert_eq!(widget.src, Some([10, 20, 30, 40]));
+    }
+
+    #[test]
     fn a_new_custom_widget_is_created_from_the_region_picker() {
         let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
         let mut tab = Tab::default();
@@ -6565,6 +6662,47 @@ mod tests {
                 .src,
             Some([100, 100, 40, 40])
         );
+    }
+
+    #[test]
+    fn the_reference_guides_stay_on_the_canvas_for_a_1080p_mode() {
+        // Regression guard for issue #151: the computed guides must land inside
+        // the reference frame, otherwise the canvas shows a selection but none
+        // of the widget outlines.
+        let widgets = hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS
+            .iter()
+            .map(|name| ProjectorWidget {
+                name: (*name).to_string(),
+                ..ProjectorWidget::default()
+            })
+            .collect();
+        let mode = ModeConfig {
+            size: Some("1920x1080".into()),
+            projector: Some(ModeProjector {
+                widgets,
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let data = data_with(profile_with_modes(&[("m", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+
+        let guides = tab.reference_guides(&data, &[], "pie");
+        assert!(!guides.is_empty(), "no guides were computed");
+        for guide in &guides {
+            let [x, y, w, h] = guide.rect;
+            assert!(
+                x >= 0.0 && y >= 0.0,
+                "{} starts off-canvas: {guide:?}",
+                guide.name
+            );
+            assert!(
+                x + w <= 1920.0 + 0.5 && y + h <= 1080.0 + 0.5,
+                "{} ends off-canvas: {guide:?}",
+                guide.name
+            );
+        }
     }
 
     #[test]
