@@ -15,7 +15,7 @@ use crate::projector_editor::{self, ProjectorEditor, WidgetBox, resize_scale, sc
 use crate::region_picker::{Guide, RegionEditor, RegionPreview};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_warn, tip};
+use crate::ui::{card, delete_button, t_danger, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
     CustomWidget, ModeConfig, ModeProjector, Monitors, Profile, ProjectorAnchor, ProjectorConfig,
     ProjectorLayout, ProjectorWidget, effective_virtual_output,
@@ -653,46 +653,18 @@ impl std::fmt::Display for SourceAnchorChoice {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct CustomWidgetForm {
-    pub original: Option<String>,
-    pub name: String,
-    pub src: String,
-    pub anchor: AnchorChoice,
-    pub offset: String,
-    pub zoom: String,
-    pub cursor: CursorChoice,
-    pub overlay_width: String,
-}
-
-impl Default for CustomWidgetForm {
-    fn default() -> Self {
-        Self {
-            original: None,
-            name: String::new(),
-            src: String::new(),
-            anchor: AnchorChoice::Center,
-            offset: String::new(),
-            zoom: String::new(),
-            cursor: CursorChoice::Auto,
-            overlay_width: String::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct WidgetDetailForm {
     pub src: String,
     pub anchor: AnchorChoice,
     pub offset: String,
     pub zoom: String,
-    pub cursor: CursorChoice,
-    pub overlay_width: String,
 }
 
-/// The region picker's form. It edits a widget's source crop (`src`) and its
-/// placement (`anchor`, `offset`, `zoom`/`size`) and, for a new widget, its
-/// name. Edits only reach the mode draft on Apply.
+/// The region picker's form. It edits a widget's source crop (`src`), its
+/// placement (`anchor`, `offset`, `zoom`/`size`) and its capture options
+/// (`cursor`, `overlay_width`) and, for a custom widget, its name. Edits only
+/// reach the mode draft on Apply.
 #[derive(Debug, Clone)]
 pub struct RegionForm {
     pub new: bool,
@@ -704,6 +676,10 @@ pub struct RegionForm {
     pub offset: String,
     pub zoom: String,
     pub size: String,
+    /// Include the compositor pointer in this widget's capture.
+    pub cursor: CursorChoice,
+    /// Labelled EyeZoom ruler columns per side (only used by the EyeZoom pane).
+    pub overlay_width: String,
 }
 
 impl Default for RegionForm {
@@ -717,6 +693,8 @@ impl Default for RegionForm {
             offset: String::new(),
             zoom: String::new(),
             size: String::new(),
+            cursor: CursorChoice::Auto,
+            overlay_width: String::new(),
         }
     }
 }
@@ -795,7 +773,6 @@ pub struct Tab {
     picker: Option<BackgroundPicker>,
     had_block: bool,
     global_extra: BTreeMap<String, Value>,
-    custom_form: CustomWidgetForm,
     detail_widget: String,
     detail_form: WidgetDetailForm,
     pub mode: String,
@@ -840,7 +817,6 @@ impl Default for Tab {
             picker: None,
             had_block: false,
             global_extra: BTreeMap::new(),
-            custom_form: CustomWidgetForm::default(),
             detail_widget: String::new(),
             detail_form: WidgetDetailForm::default(),
             mode: String::new(),
@@ -891,26 +867,14 @@ pub enum Message {
     ModeVirtualOutput(bool),
     PresetSelected(String),
     DuplicateAsCustom,
-    CustomNew,
-    CustomEdit(String),
-    CustomName(String),
-    CustomSrc(String),
-    CustomAnchor(AnchorChoice),
-    CustomOffset(String),
-    CustomZoom(String),
-    CustomCursor(CursorChoice),
-    CustomOverlayWidth(String),
-    CustomSave,
-    CustomDelete(String),
     DetailSelect(String),
     DetailSrc(String),
     DetailAnchor(AnchorChoice),
     DetailOffset(String),
     DetailZoom(String),
-    DetailCursor(CursorChoice),
-    DetailOverlayWidth(String),
     DetailSave,
     DetailReset,
+    GameCursor(CursorChoice),
     PreviewSelect(String),
     PreviewDrag {
         name: String,
@@ -951,13 +915,14 @@ pub enum Message {
     RegionOffset(String),
     RegionZoom(String),
     RegionSize(String),
+    RegionCursor(CursorChoice),
+    RegionOverlayWidth(String),
     RegionSourceAnchor(SourceAnchorChoice),
     RegionAllModes(bool),
     RegionDrag {
         src: [i32; 4],
     },
     RegionKey(iced::keyboard::Event),
-    CustomDuplicate(String),
     Revert,
     Save,
 }
@@ -1024,7 +989,6 @@ impl Tab {
             .unwrap_or_default();
         self.global_extra = settings.extra.clone();
         self.picker = None;
-        self.custom_form = CustomWidgetForm::default();
         self.detail_form = WidgetDetailForm::default();
         self.preview_selected = None;
         self.default_virtual_output = profile.mode_switch.default.virtual_output.unwrap_or(false);
@@ -1441,111 +1405,9 @@ impl Tab {
                 anchor: AnchorChoice::from_anchor(widget.anchor),
                 offset: pair_text(widget.offset),
                 zoom: zoom_text(widget.zoom),
-                cursor: CursorChoice::from_option(widget.cursor),
-                overlay_width: uint_text(widget.overlay_width),
             },
             None => WidgetDetailForm::default(),
         };
-    }
-
-    fn custom_widget_from_form(&self, draft: &ModeDraft) -> Result<CustomWidget, &'static str> {
-        let name = self.custom_form.name.trim().to_string();
-        if name.is_empty() {
-            return Err("The custom widget needs a name.");
-        }
-        if hyprmcsr_core::projector::BUILTIN_WIDGETS.contains(&name.as_str()) {
-            return Err("That name is already a built-in widget.");
-        }
-        let duplicate = draft.custom.iter().any(|custom| {
-            custom.name == name
-                && self.custom_form.original.as_deref() != Some(custom.name.as_str())
-        });
-        if duplicate {
-            return Err("A custom widget with that name already exists.");
-        }
-        let src = parse_i32_list::<4>(&self.custom_form.src, "Use x,y,w,h (four whole numbers).")?
-            .ok_or("The custom widget needs a source rect.")?;
-        if src[2] <= 0 || src[3] <= 0 {
-            return Err("The source rect needs a positive size.");
-        }
-        let anchor = self
-            .custom_form
-            .anchor
-            .anchor()
-            .ok_or("The custom widget needs an anchor.")?;
-        let offset = parse_i32_list::<2>(&self.custom_form.offset, "Use x,y (two whole numbers).")?;
-        let zoom = parse_u32_pair(&self.custom_form.zoom)?;
-        if let Some([x, y]) = zoom {
-            if x == 0 || y == 0 {
-                return Err("Zoom must be two integers >= 1.");
-            }
-        }
-        let overlay_width = parse_u32(&self.custom_form.overlay_width)?;
-        if overlay_width == Some(0) {
-            return Err("EyeZoom columns must be at least 1.");
-        }
-        let extra = self
-            .custom_form
-            .original
-            .as_ref()
-            .and_then(|original| {
-                draft
-                    .custom
-                    .iter()
-                    .find(|custom| &custom.name == original)
-                    .map(|custom| custom.extra.clone())
-            })
-            .unwrap_or_default();
-        Ok(CustomWidget {
-            name,
-            src,
-            anchor,
-            offset,
-            zoom,
-            cursor: self.custom_form.cursor.cursor(),
-            overlay_width,
-            extra,
-        })
-    }
-
-    fn replace_custom_widget(&mut self, widget: CustomWidget) {
-        let original = self.custom_form.original.clone();
-        self.edit_draft(|draft| {
-            if let Some(original) = original
-                .as_ref()
-                .filter(|original| **original != widget.name)
-            {
-                for known in &mut draft.widgets {
-                    if &known.name == original {
-                        known.name = widget.name.clone();
-                        known.size = None;
-                    }
-                }
-            }
-            match draft.custom.iter().position(|custom| {
-                Some(&custom.name) == original.as_ref() || custom.name == widget.name
-            }) {
-                Some(index) => draft.custom[index] = widget.clone(),
-                None => draft.custom.push(widget.clone()),
-            }
-            if !draft.widgets.iter().any(|known| known.name == widget.name) {
-                draft.widgets.push(ProjectorWidget {
-                    name: widget.name.clone(),
-                    src: Some(widget.src),
-                    anchor: Some(widget.anchor),
-                    offset: widget.offset,
-                    zoom: widget.zoom,
-                    size: None,
-                    overlay_width: widget.overlay_width,
-                    cursor: widget.cursor,
-                    extra: widget.extra.clone(),
-                });
-            }
-            let order = draft.available_widgets();
-            sort_widgets(&order, &mut draft.widgets);
-        });
-        self.custom_form = CustomWidgetForm::default();
-        self.select_first_widget();
     }
 
     fn delete_custom_widget(&mut self, name: &str) {
@@ -1555,9 +1417,6 @@ impl Tab {
         });
         if self.detail_widget == name {
             self.select_first_widget();
-        }
-        if self.custom_form.original.as_deref() == Some(name) {
-            self.custom_form = CustomWidgetForm::default();
         }
     }
 
@@ -1578,13 +1437,8 @@ impl Tab {
                 return Err("Zoom must be two integers >= 1.");
             }
         }
-        let overlay_width = parse_u32(&self.detail_form.overlay_width)?;
-        if overlay_width == Some(0) {
-            return Err("EyeZoom columns must be at least 1.");
-        }
         let name = self.detail_widget.clone();
         let anchor = self.detail_form.anchor.anchor();
-        let cursor = self.detail_form.cursor.cursor();
         self.edit_draft(|draft| {
             if let Some(widget) = draft.widgets.iter_mut().find(|widget| widget.name == name) {
                 widget.src = src;
@@ -1596,8 +1450,6 @@ impl Tab {
                 if zoom.is_some() {
                     widget.size = None;
                 }
-                widget.overlay_width = overlay_width;
-                widget.cursor = cursor;
             }
         });
         Ok(())
@@ -1674,6 +1526,8 @@ impl Tab {
             offset: pair_text(widget.offset),
             zoom: zoom_text(widget.zoom),
             size: zoom_text(widget.size),
+            cursor: CursorChoice::from_option(widget.cursor),
+            overlay_width: uint_text(widget.overlay_width),
         };
         self.region_widget = name.to_string();
     }
@@ -1692,6 +1546,8 @@ impl Tab {
             offset: String::new(),
             zoom: String::new(),
             size: String::new(),
+            cursor: CursorChoice::Auto,
+            overlay_width: String::new(),
         };
         self.region_widget.clear();
     }
@@ -1771,134 +1627,193 @@ impl Tab {
         }
         let selection = self.region_src_value()?;
 
-        let warning = if self.region_all_modes {
-            self.apply_region_all_modes(data, monitors, selection)?
-        } else {
-            let anchor = self.region_form.anchor.anchor();
-            let offset =
-                parse_i32_list::<2>(&self.region_form.offset, "Use x,y (two whole numbers).")?;
-            let zoom = parse_u32_pair(&self.region_form.zoom)?;
-            if let Some([x, y]) = zoom {
-                if x == 0 || y == 0 {
-                    return Err("Zoom must be two integers >= 1.".into());
+        let warning =
+            if self.region_all_modes {
+                self.apply_region_all_modes(data, monitors, selection)?
+            } else {
+                let anchor = self.region_form.anchor.anchor();
+                let offset =
+                    parse_i32_list::<2>(&self.region_form.offset, "Use x,y (two whole numbers).")?;
+                let zoom = parse_u32_pair(&self.region_form.zoom)?;
+                if let Some([x, y]) = zoom {
+                    if x == 0 || y == 0 {
+                        return Err("Zoom must be two integers >= 1.".into());
+                    }
                 }
-            }
-            let size = parse_u32_pair(&self.region_form.size)?;
-            if let Some([w, h]) = size {
-                if w == 0 || h == 0 {
-                    return Err("The output size must be at least 1×1.".into());
+                let size = parse_u32_pair(&self.region_form.size)?;
+                if let Some([w, h]) = size {
+                    if w == 0 || h == 0 {
+                        return Err("The output size must be at least 1×1.".into());
+                    }
                 }
-            }
-            let reference = self.reference_frame(data, monitors);
-            let (mode_w, mode_h) = self.preview_window(data, monitors);
-            let mode_scale = self.preview_gui_scale(data, monitors);
-            let mapped = projector::reference_to_mode(
-                [
-                    selection[0] as i64,
-                    selection[1] as i64,
-                    selection[2] as i64,
-                    selection[3] as i64,
-                ],
-                self.region_form.source_anchor.anchor(),
-                reference,
-                (mode_w, mode_h),
-                mode_scale,
-            );
-            let clipped = projector::clip_to_mode((mode_w, mode_h), mapped);
-            let warning = (clipped != mapped).then(|| {
-                format!(
-                    "The selection does not fit the {mode_w}×{mode_h} mode; it was clipped to \
+                let cursor = self.region_form.cursor.cursor();
+                let overlay_width = parse_u32(&self.region_form.overlay_width)?;
+                if overlay_width == Some(0) {
+                    return Err("EyeZoom columns must be at least 1.".into());
+                }
+                let reference = self.reference_frame(data, monitors);
+                let (mode_w, mode_h) = self.preview_window(data, monitors);
+                let mode_scale = self.preview_gui_scale(data, monitors);
+                let mapped = projector::reference_to_mode(
+                    [
+                        selection[0] as i64,
+                        selection[1] as i64,
+                        selection[2] as i64,
+                        selection[3] as i64,
+                    ],
+                    self.region_form.source_anchor.anchor(),
+                    reference,
+                    (mode_w, mode_h),
+                    mode_scale,
+                );
+                let clipped = projector::clip_to_mode((mode_w, mode_h), mapped);
+                let warning = (clipped != mapped).then(|| {
+                    format!(
+                        "The selection does not fit the {mode_w}×{mode_h} mode; it was clipped to \
                      {}×{} at ({}, {}).",
-                    clipped[2], clipped[3], clipped[0], clipped[1]
-                )
-            });
-            let src = [
-                clipped[0] as i32,
-                clipped[1] as i32,
-                clipped[2] as i32,
-                clipped[3] as i32,
-            ];
-
-            if self.region_form.new {
-                let name = self.region_form.name.trim().to_string();
-                if name.is_empty() {
-                    return Err("The new widget needs a name.".into());
-                }
-                if hyprmcsr_core::projector::BUILTIN_WIDGETS.contains(&name.as_str()) {
-                    return Err("That name is already a built-in widget.".into());
-                }
-                let taken = self.active_draft().is_some_and(|draft| {
-                    draft.custom.iter().any(|custom| custom.name == name)
-                        || draft.widgets.iter().any(|widget| widget.name == name)
+                        clipped[2], clipped[3], clipped[0], clipped[1]
+                    )
                 });
-                if taken {
-                    return Err("A widget with that name already exists in this mode.".into());
-                }
-                let custom = CustomWidget {
-                    name: name.clone(),
-                    src,
-                    anchor: anchor.unwrap_or(ProjectorAnchor::Center),
-                    offset,
-                    zoom,
-                    cursor: None,
-                    overlay_width: None,
-                    extra: BTreeMap::new(),
-                };
-                let order = self
-                    .active_draft()
-                    .map(ModeDraft::available_widgets)
-                    .unwrap_or_default();
-                self.edit_draft(|draft| {
-                    draft.custom.push(custom.clone());
-                    draft.widgets.push(ProjectorWidget {
+                let src = [
+                    clipped[0] as i32,
+                    clipped[1] as i32,
+                    clipped[2] as i32,
+                    clipped[3] as i32,
+                ];
+
+                if self.region_form.new {
+                    let name = self.region_form.name.trim().to_string();
+                    if name.is_empty() {
+                        return Err("The new widget needs a name.".into());
+                    }
+                    if hyprmcsr_core::projector::BUILTIN_WIDGETS.contains(&name.as_str()) {
+                        return Err("That name is already a built-in widget.".into());
+                    }
+                    let taken = self.active_draft().is_some_and(|draft| {
+                        draft.custom.iter().any(|custom| custom.name == name)
+                            || draft.widgets.iter().any(|widget| widget.name == name)
+                    });
+                    if taken {
+                        return Err("A widget with that name already exists in this mode.".into());
+                    }
+                    let custom = CustomWidget {
                         name: name.clone(),
-                        src: Some(src),
-                        anchor: Some(custom.anchor),
+                        src,
+                        anchor: anchor.unwrap_or(ProjectorAnchor::Center),
                         offset,
                         zoom,
-                        size,
-                        overlay_width: None,
-                        cursor: None,
+                        cursor,
+                        overlay_width,
                         extra: BTreeMap::new(),
+                    };
+                    let order = self
+                        .active_draft()
+                        .map(ModeDraft::available_widgets)
+                        .unwrap_or_default();
+                    self.edit_draft(|draft| {
+                        draft.custom.push(custom.clone());
+                        draft.widgets.push(ProjectorWidget {
+                            name: name.clone(),
+                            src: Some(src),
+                            anchor: Some(custom.anchor),
+                            offset,
+                            zoom,
+                            size,
+                            overlay_width,
+                            cursor,
+                            extra: BTreeMap::new(),
+                        });
+                        sort_widgets(&order, &mut draft.widgets);
                     });
-                    sort_widgets(&order, &mut draft.widgets);
-                });
-                self.region_widget = name.clone();
-                self.preview_selected = Some(name.clone());
-                self.detail_widget = name;
-                self.load_detail_form();
-            } else {
-                let name = self.region_widget.clone();
-                let is_custom = self
-                    .active_draft()
-                    .is_some_and(|draft| draft.custom.iter().any(|custom| custom.name == name));
-                self.edit_draft(|draft| {
-                    if let Some(widget) =
-                        draft.widgets.iter_mut().find(|widget| widget.name == name)
-                    {
-                        widget.src = Some(src);
-                        widget.anchor = anchor;
-                        widget.offset = offset;
-                        widget.zoom = zoom;
-                        widget.size = size;
-                    }
+                    self.region_widget = name.clone();
+                    self.preview_selected = Some(name.clone());
+                    self.detail_widget = name;
+                    self.load_detail_form();
+                } else {
+                    let original = self.region_widget.clone();
+                    let is_custom = self.active_draft().is_some_and(|draft| {
+                        draft.custom.iter().any(|custom| custom.name == original)
+                    });
+                    // A custom widget can be renamed here; a built-in keeps its
+                    // name. Check uniqueness before touching the draft.
+                    let mut name = original.clone();
                     if is_custom {
-                        if let Some(custom) =
-                            draft.custom.iter_mut().find(|custom| custom.name == name)
-                        {
-                            custom.src = src;
-                            custom.anchor = anchor.unwrap_or(ProjectorAnchor::Center);
-                            custom.offset = offset;
-                            custom.zoom = zoom;
+                        let typed = self.region_form.name.trim().to_string();
+                        if typed.is_empty() {
+                            return Err("The custom widget needs a name.".into());
+                        }
+                        if typed != original {
+                            if hyprmcsr_core::projector::BUILTIN_WIDGETS.contains(&typed.as_str()) {
+                                return Err("That name is already a built-in widget.".into());
+                            }
+                            let clash =
+                                self.active_draft().is_some_and(|draft| {
+                                    draft.custom.iter().any(|custom| {
+                                        custom.name == typed && custom.name != original
+                                    }) || draft.widgets.iter().any(|widget| {
+                                        widget.name == typed && widget.name != original
+                                    })
+                                });
+                            if clash {
+                                return Err(
+                                    "A widget with that name already exists in this mode.".into()
+                                );
+                            }
+                            name = typed;
                         }
                     }
-                });
-                if self.detail_widget == name {
-                    self.load_detail_form();
+                    self.edit_draft(|draft| {
+                        if name != original {
+                            if let Some(custom) = draft
+                                .custom
+                                .iter_mut()
+                                .find(|custom| custom.name == original)
+                            {
+                                custom.name = name.clone();
+                            }
+                            if let Some(widget) = draft
+                                .widgets
+                                .iter_mut()
+                                .find(|widget| widget.name == original)
+                            {
+                                widget.name = name.clone();
+                            }
+                        }
+                        if let Some(widget) =
+                            draft.widgets.iter_mut().find(|widget| widget.name == name)
+                        {
+                            widget.src = Some(src);
+                            widget.anchor = anchor;
+                            widget.offset = offset;
+                            widget.zoom = zoom;
+                            widget.size = size;
+                            widget.cursor = cursor;
+                            widget.overlay_width = overlay_width;
+                        }
+                        if is_custom {
+                            if let Some(custom) =
+                                draft.custom.iter_mut().find(|custom| custom.name == name)
+                            {
+                                custom.src = src;
+                                custom.anchor = anchor.unwrap_or(ProjectorAnchor::Center);
+                                custom.offset = offset;
+                                custom.zoom = zoom;
+                                custom.cursor = cursor;
+                                custom.overlay_width = overlay_width;
+                            }
+                        }
+                    });
+                    if name != original {
+                        self.region_widget = name.clone();
+                        self.preview_selected = Some(name.clone());
+                        self.detail_widget = name;
+                        self.load_detail_form();
+                    } else if self.detail_widget == name {
+                        self.load_detail_form();
+                    }
                 }
-            }
-            warning
-        };
+                warning
+            };
 
         self.refresh_editor_size_fields(data, monitors);
         self.region_open = false;
@@ -1944,6 +1859,22 @@ impl Tab {
         if let Some([w, h]) = size {
             if w == 0 || h == 0 {
                 return Err("The output size must be at least 1×1.".into());
+            }
+        }
+        let cursor = self.region_form.cursor.cursor();
+        let overlay_width = parse_u32(&self.region_form.overlay_width)?;
+        if overlay_width == Some(0) {
+            return Err("EyeZoom columns must be at least 1.".into());
+        }
+        // Renaming is a per-mode identity change and cannot be fanned out
+        // across the widgets that happen to share the name.
+        if !is_new {
+            let is_custom = self
+                .active_draft()
+                .is_some_and(|draft| draft.custom.iter().any(|custom| custom.name == name));
+            let typed = self.region_form.name.trim();
+            if is_custom && !typed.is_empty() && typed != name {
+                return Err("Untick \"Apply to all modes\" to rename a custom widget.".into());
             }
         }
 
@@ -2018,8 +1949,8 @@ impl Tab {
                     anchor: anchor.unwrap_or(ProjectorAnchor::Center),
                     offset,
                     zoom,
-                    cursor: None,
-                    overlay_width: None,
+                    cursor,
+                    overlay_width,
                     extra: BTreeMap::new(),
                 };
                 draft.custom.push(custom.clone());
@@ -2030,8 +1961,8 @@ impl Tab {
                     offset,
                     zoom,
                     size,
-                    overlay_width: None,
-                    cursor: None,
+                    overlay_width,
+                    cursor,
                     extra: BTreeMap::new(),
                 });
                 let order = draft.available_widgets();
@@ -2044,6 +1975,8 @@ impl Tab {
                     widget.offset = offset;
                     widget.zoom = zoom;
                     widget.size = size;
+                    widget.cursor = cursor;
+                    widget.overlay_width = overlay_width;
                 }
                 if is_custom {
                     if let Some(custom) = draft.custom.iter_mut().find(|custom| custom.name == name)
@@ -2052,6 +1985,8 @@ impl Tab {
                         custom.anchor = anchor.unwrap_or(ProjectorAnchor::Center);
                         custom.offset = offset;
                         custom.zoom = zoom;
+                        custom.cursor = cursor;
+                        custom.overlay_width = overlay_width;
                     }
                 }
             }
@@ -2355,98 +2290,46 @@ impl Tab {
                     return Task::none();
                 };
                 let default_virtual = self.default_virtual_output;
+                // A template is a deterministic starting point: rebuild every
+                // widget entry from the template defaults instead of reusing an
+                // existing entry with its arbitrary `src`/`anchor`/`offset`/
+                // `zoom`/`size` overrides. Same template => same fields, no
+                // matter what the mode looked like before (#159).
+                let selected = self
+                    .active_draft()
+                    .and_then(|draft| {
+                        draft
+                            .widgets
+                            .iter()
+                            .find(|widget| widget.name == self.detail_widget)
+                            .or_else(|| draft.widgets.first())
+                    })
+                    .map(|widget| widget.name.clone());
                 self.edit_draft(|draft| {
-                    let mut widgets = Vec::new();
-                    for name in preset.widgets {
-                        if let Some(existing) =
-                            draft.widgets.iter().find(|widget| widget.name == *name)
-                        {
-                            widgets.push(existing.clone());
-                        } else {
-                            widgets.push(widget(name));
-                        }
-                    }
-                    draft.widgets = widgets;
+                    draft.widgets = preset.widgets.iter().map(|name| widget(name)).collect();
                     draft.layout = preset.layout;
                     draft.virtual_output =
                         (preset.virtual_output != default_virtual).then_some(preset.virtual_output);
                     draft.base_preset = Some(preset.name.to_string());
                 });
-                self.select_first_widget();
+                let names = self
+                    .active_draft()
+                    .map(ModeDraft::widget_names)
+                    .unwrap_or_default();
+                // Keep the selection on a widget the new template still shows,
+                // otherwise fall back to the first one.
+                let pick = selected
+                    .filter(|name| names.contains(name))
+                    .or_else(|| names.first().cloned())
+                    .unwrap_or_default();
+                self.detail_widget = pick.clone();
+                self.preview_selected = (!pick.is_empty()).then_some(pick);
+                self.load_detail_form();
+                self.refresh_editor_size_fields(data, monitors);
                 Task::none()
             }
             Message::DuplicateAsCustom => {
                 self.edit_draft(|draft| draft.base_preset = None);
-                Task::none()
-            }
-            Message::CustomNew => {
-                self.custom_form = CustomWidgetForm::default();
-                Task::none()
-            }
-            Message::CustomEdit(name) => {
-                if let Some(custom) = self
-                    .active_draft()
-                    .and_then(|draft| draft.custom.iter().find(|custom| custom.name == name))
-                {
-                    self.custom_form = CustomWidgetForm {
-                        original: Some(custom.name.clone()),
-                        name: custom.name.clone(),
-                        src: rect_text(Some(custom.src)),
-                        anchor: AnchorChoice::from_anchor(Some(custom.anchor)),
-                        offset: pair_text(custom.offset),
-                        zoom: zoom_text(custom.zoom),
-                        cursor: CursorChoice::from_option(custom.cursor),
-                        overlay_width: uint_text(custom.overlay_width),
-                    };
-                }
-                Task::none()
-            }
-            Message::CustomName(value) => {
-                self.custom_form.name = value;
-                Task::none()
-            }
-            Message::CustomSrc(value) => {
-                self.custom_form.src = value;
-                Task::none()
-            }
-            Message::CustomAnchor(value) => {
-                self.custom_form.anchor = value;
-                Task::none()
-            }
-            Message::CustomOffset(value) => {
-                self.custom_form.offset = value;
-                Task::none()
-            }
-            Message::CustomZoom(value) => {
-                self.custom_form.zoom = value;
-                Task::none()
-            }
-            Message::CustomCursor(value) => {
-                self.custom_form.cursor = value;
-                Task::none()
-            }
-            Message::CustomOverlayWidth(value) => {
-                self.custom_form.overlay_width = value;
-                Task::none()
-            }
-            Message::CustomSave => {
-                let Some(draft) = self.active_draft() else {
-                    return Task::none();
-                };
-                match self.custom_widget_from_form(draft) {
-                    Ok(widget) => {
-                        self.replace_custom_widget(widget);
-                        self.refresh_editor_size_fields(data, monitors);
-                        Task::none()
-                    }
-                    Err(message) => {
-                        shared.fail_settings(SettingsTab::Projector, "projector.save", message)
-                    }
-                }
-            }
-            Message::CustomDelete(name) => {
-                self.delete_custom_widget(&name);
-                self.refresh_editor_size_fields(data, monitors);
                 Task::none()
             }
             Message::DetailSelect(name) => {
@@ -2471,12 +2354,19 @@ impl Tab {
                 self.detail_form.zoom = value;
                 Task::none()
             }
-            Message::DetailCursor(value) => {
-                self.detail_form.cursor = value;
-                Task::none()
-            }
-            Message::DetailOverlayWidth(value) => {
-                self.detail_form.overlay_width = value;
+            Message::GameCursor(value) => {
+                // `game` is blocked in the region picker, so its pointer stays
+                // an editor-only capture option. Every other widget's pointer
+                // and EyeZoom columns live in the region picker.
+                self.edit_draft(|draft| {
+                    if let Some(widget) = draft
+                        .widgets
+                        .iter_mut()
+                        .find(|widget| widget.name == "game")
+                    {
+                        widget.cursor = value.cursor();
+                    }
+                });
                 Task::none()
             }
             Message::DetailSave => {
@@ -2496,8 +2386,6 @@ impl Tab {
                         widget.anchor = None;
                         widget.offset = None;
                         widget.zoom = None;
-                        widget.overlay_width = None;
-                        widget.cursor = None;
                     }
                 });
                 self.load_detail_form();
@@ -2730,6 +2618,16 @@ impl Tab {
                 self.region_form.size = value;
                 Task::none()
             }
+            Message::RegionCursor(value) => {
+                self.region_error = None;
+                self.region_form.cursor = value;
+                Task::none()
+            }
+            Message::RegionOverlayWidth(value) => {
+                self.region_error = None;
+                self.region_form.overlay_width = value;
+                Task::none()
+            }
             Message::RegionSourceAnchor(value) => {
                 self.region_error = None;
                 self.region_form.source_anchor = value;
@@ -2746,11 +2644,6 @@ impl Tab {
                 Task::none()
             }
             Message::RegionKey(event) => self.region_key(event, data, monitors),
-            Message::CustomDuplicate(name) => {
-                self.duplicate_custom_widget(&name);
-                self.refresh_editor_size_fields(data, monitors);
-                Task::none()
-            }
             Message::Revert => {
                 self.revert_to_persisted(data);
                 Task::none()
@@ -3018,11 +2911,12 @@ impl Tab {
             );
         }
 
-        let name_field: Element<'_, Message> = if self.region_form.new {
+        let name_field: Element<'_, Message> = if self.region_form.new || is_custom {
             column![
                 t_muted("Widget name"),
                 text_input("Unique name (not a built-in)", &self.region_form.name)
                     .on_input(Message::RegionName),
+                t_muted("Renaming updates the widget list too.").size(11),
             ]
             .spacing(4)
             .into()
@@ -3035,6 +2929,7 @@ impl Tab {
                     self.region_widget.clone()
                 })
                 .size(14),
+                t_muted("Built-in widgets keep their name.").size(11),
             ]
             .spacing(4)
             .into()
@@ -3146,6 +3041,27 @@ impl Tab {
                 .spacing(4),
             ]
             .spacing(8),
+            row![
+                column![
+                    t_muted("Pointer"),
+                    pick_list(
+                        CursorChoice::ALL,
+                        Some(self.region_form.cursor),
+                        Message::RegionCursor,
+                    )
+                    .width(Length::Fill)
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                ]
+                .spacing(4),
+                column![
+                    t_muted("EyeZoom columns (optional)"),
+                    text_input("12", &self.region_form.overlay_width)
+                        .on_input(Message::RegionOverlayWidth),
+                ]
+                .spacing(4),
+            ]
+            .spacing(8),
             t_muted(format!(
                 "Placed output: {target}. Size wins over zoom; leave it empty to use the zoom."
             ))
@@ -3164,12 +3080,16 @@ impl Tab {
             custom_list,
             if is_custom {
                 t_muted(
-                    "Edit the name and crop above, then Apply. Delete or Duplicate from the list.",
+                    "Renaming, crop, placement, pointer and EyeZoom columns are edited here, \
+                     then Apply. Delete or Duplicate from the list.",
                 )
                 .size(11)
             } else {
-                t_muted("Custom widgets are fully editable here: source rect and placement.")
-                    .size(11)
+                t_muted(
+                    "Custom widgets are fully edited here: name, crop, placement, pointer and \
+                     EyeZoom columns.",
+                )
+                .size(11)
             },
         ]
         .spacing(8)
@@ -3405,7 +3325,6 @@ impl Tab {
             self.template_card(),
             row![left, right].spacing(gap),
             self.background_field(draft),
-            self.custom_card(draft),
             self.detail_card(),
             t_muted(
                 "Edits go into the active mode draft. Done or closing this window keeps them in \
@@ -3450,6 +3369,15 @@ impl Tab {
         .into()
     }
 
+    /// The `game` pane's pointer setting, shown in the editor because the
+    /// region picker blocks `game` (it is centred and not croppable).
+    fn game_cursor_choice(&self) -> CursorChoice {
+        self.active_draft()
+            .and_then(|draft| draft.widgets.iter().find(|widget| widget.name == "game"))
+            .map(|widget| CursorChoice::from_option(widget.cursor))
+            .unwrap_or(CursorChoice::Auto)
+    }
+
     fn editor_size_panel(&self, data: &Data, monitors: &[MonitorInfo]) -> Element<'_, Message> {
         let name = if self.detail_widget.is_empty() {
             self.preview_selected.clone().unwrap_or_default()
@@ -3486,6 +3414,27 @@ impl Tab {
                     size[1].round() as i64
                 ))
                 .size(11),
+            );
+            // `game` is centred and cannot be edited in the region picker, so
+            // its pointer stays an editor-only capture option.
+            content = content.push(
+                column![
+                    t_muted("Pointer in capture"),
+                    pick_list(
+                        CursorChoice::ALL,
+                        Some(self.game_cursor_choice()),
+                        Message::GameCursor,
+                    )
+                    .width(Length::Fill)
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                    t_muted(
+                        "The other widgets' pointer and EyeZoom columns are edited in the \
+                         region picker."
+                    )
+                    .size(10),
+                ]
+                .spacing(4),
             );
             return content.into();
         }
@@ -4145,139 +4094,6 @@ impl Tab {
         .into()
     }
 
-    fn custom_card(&self, draft: &ModeDraft) -> Element<'_, Message> {
-        let mut list = column![].spacing(6);
-        if draft.custom.is_empty() {
-            list = list.push(t_muted("No custom widgets for this mode yet."));
-        }
-        for custom in &draft.custom {
-            list = list.push(
-                row![
-                    column![
-                        text(custom.name.clone()).size(15),
-                        t_muted(format!(
-                            "src {} · anchor {}",
-                            rect_text(Some(custom.src)),
-                            AnchorChoice::from_anchor(Some(custom.anchor))
-                        ))
-                        .size(11),
-                    ]
-                    .spacing(1)
-                    .width(Length::Fill),
-                    tip(
-                        button(text("Duplicate"))
-                            .on_press(Message::CustomDuplicate(custom.name.clone()))
-                            .style(style::secondary_button),
-                        "Add a uniquely named copy of this custom widget to the mode.",
-                    ),
-                    edit_button(
-                        "Load this custom widget into the form.",
-                        Message::CustomEdit(custom.name.clone()),
-                    ),
-                    delete_button(
-                        "Remove this custom widget from the mode.",
-                        Message::CustomDelete(custom.name.clone()),
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
-
-        card(
-            column![
-                tip(
-                    text("Custom widgets").size(18).style(style::accent_text),
-                    "Your own widgets, kept apart from the template. Each has its own source \
-                     rect and placement in this mode; the templates stay untouched.",
-                ),
-                t_muted("Own widgets for this mode, separate from the template.").size(11),
-                list,
-                column![
-                    row![
-                        column![
-                            t_muted("Name"),
-                            text_input("Unique name (not a built-in)", &self.custom_form.name)
-                                .on_input(Message::CustomName)
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("Source rect (x,y,w,h)"),
-                            text_input("0, 0, 50, 20", &self.custom_form.src)
-                                .on_input(Message::CustomSrc)
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(10),
-                    row![
-                        column![
-                            t_muted("Anchor"),
-                            pick_list(
-                                AnchorChoice::ALL,
-                                Some(self.custom_form.anchor),
-                                Message::CustomAnchor,
-                            )
-                            .style(style::dropdown)
-                            .menu_style(style::dropdown_menu),
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("Offset (x,y, optional)"),
-                            text_input("10, 10", &self.custom_form.offset)
-                                .on_input(Message::CustomOffset)
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("Zoom (x,y, optional)"),
-                            text_input("4, 4", &self.custom_form.zoom)
-                                .on_input(Message::CustomZoom)
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(10),
-                    row![
-                        column![
-                            t_muted("EyeZoom columns (optional)"),
-                            text_input("12", &self.custom_form.overlay_width)
-                                .on_input(Message::CustomOverlayWidth)
-                        ]
-                        .spacing(4),
-                        column![
-                            t_muted("Pointer"),
-                            pick_list(
-                                CursorChoice::ALL,
-                                Some(self.custom_form.cursor),
-                                Message::CustomCursor,
-                            )
-                            .style(style::dropdown)
-                            .menu_style(style::dropdown_menu),
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(10),
-                    row![
-                        tip(
-                            button(text(if self.custom_form.original.is_some() {
-                                "Update widget"
-                            } else {
-                                "Add widget"
-                            }))
-                            .on_press(Message::CustomSave)
-                            .style(style::secondary_button),
-                            "Change the mode; the Save projector settings button writes it.",
-                        ),
-                        button(text("New widget"))
-                            .on_press(Message::CustomNew)
-                            .style(style::secondary_button),
-                    ]
-                    .spacing(8),
-                ]
-                .spacing(8),
-            ]
-            .spacing(10),
-        )
-    }
-
     fn detail_card(&self) -> Element<'_, Message> {
         let Some(draft) = self.active_draft() else {
             return card(text("Widget details").size(17));
@@ -4301,9 +4117,9 @@ impl Tab {
             column![
                 text("Widget details").size(17),
                 t_muted(
-                    "Exact per-widget fields for the selected mode: source crop, placement, \
-                     zoom, EyeZoom columns and pointer. Drag in the preview for the common \
-                     anchor/offset edits.",
+                    "Exact per-widget fields for the selected mode: source crop, placement and \
+                     zoom. Drag in the preview for the common anchor/offset edits. The pointer \
+                     and EyeZoom columns are edited in the region picker.",
                 )
                 .size(12),
                 column![
@@ -4345,26 +4161,9 @@ impl Tab {
                         text_input("1, 2", &self.detail_form.zoom).on_input(Message::DetailZoom)
                     ]
                     .spacing(4),
-                    column![
-                        t_muted("EyeZoom columns (optional)"),
-                        text_input("12", &self.detail_form.overlay_width)
-                            .on_input(Message::DetailOverlayWidth)
-                    ]
-                    .spacing(4),
                 ]
                 .spacing(10),
                 row![
-                    column![
-                        t_muted("Pointer"),
-                        pick_list(
-                            CursorChoice::ALL,
-                            Some(self.detail_form.cursor),
-                            Message::DetailCursor,
-                        )
-                        .style(style::dropdown)
-                        .menu_style(style::dropdown_menu),
-                    ]
-                    .spacing(4),
                     tip(
                         button(text("Apply details"))
                             .on_press(Message::DetailSave)
@@ -4953,6 +4752,125 @@ mod tests {
                 .is_some_and(|preset| {
                     preset.widgets == hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS
                 })
+        );
+    }
+
+    #[test]
+    fn the_same_template_yields_identical_widgets_from_different_drafts() {
+        let mode_a = ModeConfig {
+            projector: Some(ModeProjector {
+                widgets: vec![
+                    ProjectorWidget {
+                        name: "pie".into(),
+                        src: Some([1, 2, 3, 4]),
+                        anchor: Some(ProjectorAnchor::TopLeft),
+                        offset: Some([7, 8]),
+                        zoom: Some([9, 9]),
+                        size: Some([900, 300]),
+                        ..ProjectorWidget::default()
+                    },
+                    ProjectorWidget {
+                        name: "game".into(),
+                        offset: Some([50, 60]),
+                        ..ProjectorWidget::default()
+                    },
+                ],
+                custom: vec![custom_widget("tower")],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let mode_b = ModeConfig {
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "eyeZoom".into(),
+                    src: Some([10, 20, 30, 40]),
+                    size: Some([111, 222]),
+                    ..ProjectorWidget::default()
+                }],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let mut data = data_with(profile_with_modes(&[("a", mode_a), ("b", mode_b)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(
+            &mut tab,
+            Message::PresetSelected("Default".into()),
+            &mut data,
+            &mut shared,
+        );
+        let a_widgets = tab.mode_drafts["a"].widgets.clone();
+        let _ = update(
+            &mut tab,
+            Message::ModeSelected("b".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::PresetSelected("Default".into()),
+            &mut data,
+            &mut shared,
+        );
+        let b_widgets = tab.mode_drafts["b"].widgets.clone();
+
+        assert_eq!(a_widgets, b_widgets);
+        // A stale size/src/zoom/anchor/offset override must not survive.
+        for widget in &a_widgets {
+            assert_eq!(widget.size, None, "{}", widget.name);
+            assert_eq!(widget.zoom, None, "{}", widget.name);
+            assert_eq!(widget.src, None, "{}", widget.name);
+            assert_eq!(widget.anchor, None, "{}", widget.name);
+            assert_eq!(widget.offset, None, "{}", widget.name);
+        }
+        let expected: Vec<ProjectorWidget> = PROJECTOR_PRESETS
+            .iter()
+            .find(|preset| preset.name == "Default")
+            .unwrap()
+            .widgets
+            .iter()
+            .map(|name| super::widget(name))
+            .collect();
+        assert_eq!(a_widgets, expected);
+    }
+
+    #[test]
+    fn selecting_a_template_refreshes_the_preview_widget_list() {
+        let mut data = data_with(profile_with_modes(&[("flat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+        // The mode starts with only the custom "clock" widget.
+        assert_eq!(tab.preview_names(), ["clock"]);
+
+        let _ = update(
+            &mut tab,
+            Message::PresetSelected("Compact".into()),
+            &mut data,
+            &mut shared,
+        );
+
+        assert_eq!(tab.preview_names(), ["eCounter", "pie", "piePercent"]);
+        let editor = tab.preview_editor(&data, &[]);
+        // The preview is the core placement: a widget is either drawn or
+        // listed as not placed, but the old "clock" is gone either way.
+        let mut shown: Vec<String> = editor
+            .widgets
+            .iter()
+            .map(|box_| box_.name.clone())
+            .collect();
+        shown.extend(editor.not_placed.iter().cloned());
+        assert!(shown.iter().any(|name| name == "pie"), "{shown:?}");
+        assert!(!shown.iter().any(|name| name == "clock"), "{shown:?}");
+        assert!(
+            !tab.mode_drafts["flat"]
+                .widgets
+                .iter()
+                .any(|w| w.name == "clock")
         );
     }
 
@@ -6166,15 +6084,17 @@ mod tests {
         tab.sync(&data.config);
         let mut shared = Shared::default();
 
+        // Custom widgets are duplicated from the region picker now.
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
         let _ = update(
             &mut tab,
-            Message::CustomDuplicate("clock".into()),
+            Message::RegionDuplicate("clock".into()),
             &mut data,
             &mut shared,
         );
         let _ = update(
             &mut tab,
-            Message::CustomDuplicate("clock".into()),
+            Message::RegionDuplicate("clock".into()),
             &mut data,
             &mut shared,
         );
@@ -6644,6 +6564,100 @@ mod tests {
                 .unwrap()
                 .src,
             Some([100, 100, 40, 40])
+        );
+    }
+
+    #[test]
+    fn the_region_picker_edits_the_pointer_and_eyezoom_columns() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        for message in [
+            Message::RegionCursor(CursorChoice::Include),
+            Message::RegionOverlayWidth("6".into()),
+        ] {
+            let _ = update(&mut tab, message, &mut data, &mut shared);
+        }
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let draft = &tab.mode_drafts["boat"];
+        let widget = draft.widgets.iter().find(|w| w.name == "clock").unwrap();
+        assert_eq!(widget.cursor, Some(true));
+        assert_eq!(widget.overlay_width, Some(6));
+        let custom = draft.custom.iter().find(|c| c.name == "clock").unwrap();
+        assert_eq!(custom.cursor, Some(true));
+        assert_eq!(custom.overlay_width, Some(6));
+    }
+
+    #[test]
+    fn renaming_a_custom_widget_updates_the_custom_and_widget_lists() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionWidgetSelected("clock".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionName("stopwatch".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let draft = &tab.mode_drafts["boat"];
+        assert!(draft.custom.iter().any(|c| c.name == "stopwatch"));
+        assert!(!draft.custom.iter().any(|c| c.name == "clock"));
+        assert!(draft.widgets.iter().any(|w| w.name == "stopwatch"));
+        assert!(!draft.widgets.iter().any(|w| w.name == "clock"));
+        // The selection follows the renamed widget.
+        assert_eq!(tab.region_widget, "stopwatch");
+        assert_eq!(tab.detail_widget, "stopwatch");
+        assert_eq!(tab.preview_selected.as_deref(), Some("stopwatch"));
+    }
+
+    #[test]
+    fn renaming_a_custom_widget_rejects_a_builtin_or_duplicate_name() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionWidgetSelected("clock".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionName("pie".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+        assert!(tab.region_error.is_some());
+        // Nothing was renamed or removed.
+        assert!(
+            tab.mode_drafts["boat"]
+                .custom
+                .iter()
+                .any(|c| c.name == "clock")
         );
     }
 

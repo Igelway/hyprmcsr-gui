@@ -424,11 +424,24 @@ region picker**. They open two real, separate top-level windows (not a modal
 overlay over Settings): the projector editor for placement/output size and the
 region picker for the source crop, placement and custom widgets. The region
 picker is not reachable from inside the projector editor, so there is no second
-entry point. The tab itself shows no inline preview, no layout selector, no
-background field and no custom-widget form; those moved into the two windows to
-keep the tab short. `projectorLayout` still exists in the schema and is still
-edited in the projector editor. The **Save projector settings** action is a
-sticky footer so it stays visible while the page scrolls.
+entry point. The region picker is the **only** place to create, rename,
+duplicate or delete a custom widget and to edit its `src`, placement, `cursor`
+and `overlayWidth`; the projector editor keeps only widget selection, the
+template, placement/size and the per-widget `src`/`anchor`/`offset`/`zoom`
+details. `game` is centred and blocked in the picker, so its `cursor` stays an
+editor-only capture option. The tab itself shows no inline preview, no layout
+selector, no background field and no custom-widget form; those moved into the
+two windows to keep the tab short. `projectorLayout` still exists in the schema
+and is still edited in the projector editor. The **Save projector settings**
+action is a sticky footer so it stays visible while the page scrolls.
+
+Selecting a template is a deterministic starting point: it rebuilds the mode's
+`widgets` from the template defaults and discards any prior per-widget `src`,
+`anchor`, `offset`, `zoom` or `size` override, so the same template produces the
+same fields no matter what the mode held before. The editor preview and size
+fields refresh immediately. The mode's `custom` definitions are kept (they can
+be re-enabled from the checklist) while their widget entries leave the template
+selection.
 
 The **projector editor** opens on the **Open editor** button. It
 has its own title bar so it can be moved and resized on its own, and it is a
@@ -445,9 +458,11 @@ starting size, and a resize is stored as an explicit `size`/`zoom` that the core
 honours over the computed panel (the panel is not squared off by the resize).
 Without such an override an explicit `anchor`/`offset` only moves the computed
 panel, so it never falls back to the raw 30×1300 strip. The pie keeps its
-current 1:2 ratio. Custom
-widgets have a Duplicate action that creates a uniquely named copy. Every
-widget the core places is drawn at the exact `widget_specs` + `place` result
+current 1:2 ratio. Creating, renaming, duplicating and deleting custom widgets,
+and editing their `cursor`/`overlayWidth`, live in the region picker; the editor
+keeps custom widgets in its widget checklist and per-widget detail fields but
+offers no separate custom-widget form. Every widget the core places is drawn at
+the exact `widget_specs` + `place` result
 (same `dst`, target size and source size); the editor has no separate preview
 cascade and no built-in size table of its own. A widget the core drops (it does
 not fit) is listed as **not placed by the core** and is not drawn with a
@@ -706,7 +721,10 @@ A `custom` widget has a `name`, an explicit `src`, an `anchor`, an optional
 `offset`, `zoom`, `overlayWidth` and `cursor`. Unknown widget names, `zoom` or
 `size` values below 1 and empty `src` rects are configuration errors, reported
 like profile errors. `size` wins over `zoom` when both are present; the editor
-writes `size` for a fine resize and clears the entry's `zoom`.
+writes `size` for a fine resize and clears the entry's `zoom`. In the GUI,
+`overlayWidth` and `cursor` are edited in the region picker (the only custom
+widget editor); `game`'s `cursor` is edited in the projector editor because the
+picker does not touch `game`.
 
 The `eyeZoom` ruler is generated for the pane's target size: one box per
 magnified source column, alternating pink/light blue, labels 1..12 per side and
