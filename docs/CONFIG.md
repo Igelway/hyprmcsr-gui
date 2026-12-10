@@ -540,9 +540,59 @@ mode's picture), is skipped instead of being zoomed into a clamped 1×1 crop; th
 skipped modes are reported. If no mode can take the selection, the picker stays
 open with an error. Cancel restores the state from when the window opened,
 Enter applies and Esc cancels. The real geometry stays in
-`crates/core/src/projector.rs` (`reference_to_mode` / `mode_to_reference`);
-the window is pure configuration and only saves through the normal profile
-save.
+`crates/core/src/projector.rs` (`map_reference_region` /
+`mode_to_reference_region`); the window is pure configuration and only saves
+through the normal profile save.
+
+#### Reference selection and mapping policy
+
+Apply stores the picker selection **canonically**, together with a per-axis
+mapping policy, on the widget (and, for a custom widget, on its `custom`
+definition). `src` stays as the effective cache for this mode:
+
+```jsonc
+{ "name": "pie",
+  "reference": [1590, 680, 319, 169],          // 1920×1080 @ GUI scale 3 px
+  "referenceMapping": {
+    "kind": "axes",
+    "x": { "scale": "framebufferPixels", "anchor": "end" },
+    "y": { "scale": "framebufferPixels", "anchor": "end" },
+    "band": false
+  },
+  "src": [54, 15984, 319, 169]                  // effective cache for this mode
+}
+```
+
+`reference` is a selection on the one fixed 1920×1080 / GUI-scale-3 frame;
+`referenceMapping` is one of `axes` (per-axis `scale` ∈ `guiScale`,
+`framebufferPixels`, `modeFraction`; `anchor` ∈ `start`, `end`, `center`;
+optional `band` offset), `band` (`game`) or `centred` (`eyeZoom`). The core
+recomputes each mode's `src` from these on every `widget_specs` call, so a
+changed mode size, window size or `guiScale` in `options.txt` follows without
+re-applying.
+
+Default policies (`RegionMapping::for_widget`):
+
+| Widget | Class | x / y | band |
+|---|---|---|---|
+| `eCounter`, `cCounter`, `coords` | axes | `guiScale` / `start` | no |
+| `pie`, `piePercent` | axes | `framebufferPixels` / `end` | no |
+| `game` | band | — | — |
+| `eyeZoom` | centred | — | — |
+| custom | axes | `framebufferPixels` / `start` | yes |
+
+Compatibility: a widget **without** `reference` is unchanged (`src` or the
+computed default, no recompute). `reference` without `referenceMapping` uses
+the default policy; `referenceMapping` without `reference` is ignored. Old
+profiles load and round-trip unchanged; `src` remains the cache/fallback, the
+reference is authoritative when present.
+
+Visibility is decided in core: a mapped rect wholly outside the mode window
+(`W×H`) or the capture (`cw×ch`, after `origin`) is skipped and reported as
+`widget <name> skipped: <reason>`; a partly visible rect is kept and clipped;
+`centred` also needs a window at least 30 px wide; zero-sized geometry reports
+`open: geometry unavailable` instead of guessing. The exact F3 column layout
+beyond these geometric checks is a documented open point.
 
 Done or closing the editor window keeps the edits in the tab, Cancel restores
 the state from when the editor was opened, and Save writes the profile. Closing

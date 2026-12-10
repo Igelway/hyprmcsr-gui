@@ -11,7 +11,7 @@ note() { echo "check-canonical: $*" >&2; status=1; }
 
 grep_rs() { grep -rInE --include='*.rs' "$1" crates | grep -v '^crates/core/' || true; }
 
-helpers=(eye_zoom_rect scaled_offset anchored_dst reserved_game_rect effective_virtual_output)
+helpers=(eye_zoom_rect scaled_offset anchored_dst reserved_game_rect effective_virtual_output map_reference_region mode_to_reference_region)
 for name in "${helpers[@]}"; do
     hits=$(grep_rs "fn ${name}\b")
     if [[ -n "$hits" ]]; then

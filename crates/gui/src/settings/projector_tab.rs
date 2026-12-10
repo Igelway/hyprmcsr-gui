@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use iced::keyboard;
 use iced::widget::image::Handle;
@@ -7,18 +8,19 @@ use iced::widget::{
     Stack, button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, space,
     text, text_input, toggler,
 };
-use iced::{Alignment, Element, Length, Size, Task};
+use iced::{Alignment, Element, Length, Point, Size, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
 use crate::projector_editor::{self, ProjectorEditor, WidgetBox, resize_scale, scale_size};
-use crate::region_picker::{Guide, RegionEditor, RegionPreview};
+use crate::region_picker::{Guide, RegionEditor, RegionImage, RegionPreview};
 use crate::settings::{self, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, delete_button, t_danger, t_muted, t_warn, tip};
 use hyprmcsr_core::config::{
-    CustomWidget, ModeConfig, ModeProjector, Monitors, Profile, ProjectorAnchor, ProjectorConfig,
-    ProjectorLayout, ProjectorWidget, effective_virtual_output,
+    AxisAnchor, AxisScale, CustomWidget, ModeConfig, ModeProjector, Monitors, Profile,
+    ProjectorAnchor, ProjectorConfig, ProjectorLayout, ProjectorWidget, RegionMapping,
+    effective_virtual_output,
 };
 use hyprmcsr_core::projector::{self, ClientOptions, Geometry, SourceAnchor};
 use hyprmcsr_core::projector_process::{self, GAME_MONITOR, OTHER_MONITOR};
@@ -28,13 +30,19 @@ use hyprmcsr_core::protocol::MonitorInfo;
 /// scale 3 with the F3 profiler visible. The region picker always draws it as
 /// decoration behind the authoritative synthetic guides. Embedded so the
 /// binary is self-contained in `.deb`/AppImage builds with no runtime path.
-const REFERENCE_WIDTH: u32 = 1920;
-const REFERENCE_HEIGHT: u32 = 1080;
-const REFERENCE_GUI_SCALE: u32 = 3;
+/// The frame's width, height and scale come from
+/// [`projector::ReferenceFrame`].
 const REFERENCE_PNG: &[u8] = include_bytes!("../../assets/reference_1080p.png");
 
+/// The reference image handle, built once per process. `Handle::from_bytes`
+/// mints a fresh id on every call, which would make Iced re-upload the texture
+/// on every view build (and blank the image for a frame on the 2 s tick).
+/// Caching the handle keeps one stable id, so repeated renders reuse the texture.
 fn reference_handle() -> Handle {
-    Handle::from_bytes(REFERENCE_PNG)
+    static HANDLE: OnceLock<Handle> = OnceLock::new();
+    HANDLE
+        .get_or_init(|| Handle::from_bytes(REFERENCE_PNG))
+        .clone()
 }
 
 fn widget(name: &str) -> ProjectorWidget {
@@ -619,12 +627,17 @@ impl SourceAnchorChoice {
         SourceAnchorChoice::Centered,
     ];
 
-    fn for_widget(name: &str) -> Self {
-        match SourceAnchor::for_widget(name) {
-            SourceAnchor::Fixed => SourceAnchorChoice::Fixed,
-            SourceAnchor::Scale => SourceAnchorChoice::Scale,
-            SourceAnchor::RightBottom => SourceAnchorChoice::RightBottom,
-            SourceAnchor::Centered => SourceAnchorChoice::Centered,
+    /// The closest preset for a stored mapping; the exact mapping is kept in
+    /// the form, so a `ModeFraction` or mixed policy still round-trips.
+    fn nearest(mapping: RegionMapping) -> Self {
+        match mapping {
+            RegionMapping::Centred => SourceAnchorChoice::Centered,
+            RegionMapping::Band => SourceAnchorChoice::Fixed,
+            RegionMapping::Axes { x, .. } => match (x.scale, x.anchor) {
+                (AxisScale::GuiScale, _) => SourceAnchorChoice::Scale,
+                (_, AxisAnchor::End) => SourceAnchorChoice::RightBottom,
+                _ => SourceAnchorChoice::Fixed,
+            },
         }
     }
 
@@ -635,6 +648,11 @@ impl SourceAnchorChoice {
             SourceAnchorChoice::RightBottom => SourceAnchor::RightBottom,
             SourceAnchorChoice::Centered => SourceAnchor::Centered,
         }
+    }
+
+    /// The exact mapping a dropdown choice stores.
+    fn mapping(self) -> RegionMapping {
+        self.anchor().mapping()
     }
 
     fn label(self) -> &'static str {
@@ -670,8 +688,10 @@ pub struct RegionForm {
     pub new: bool,
     pub name: String,
     pub src: String,
-    /// How the reference-frame selection maps into the mode's `src`.
+    /// How the reference-frame selection maps into the mode's `src`. The
+    /// dropdown shows the nearest preset; `mapping` is the exact stored policy.
     pub source_anchor: SourceAnchorChoice,
+    pub mapping: RegionMapping,
     pub anchor: AnchorChoice,
     pub offset: String,
     pub zoom: String,
@@ -689,6 +709,7 @@ impl Default for RegionForm {
             name: String::new(),
             src: String::new(),
             source_anchor: SourceAnchorChoice::Fixed,
+            mapping: RegionMapping::for_widget(""),
             anchor: AnchorChoice::Center,
             offset: String::new(),
             zoom: String::new(),
@@ -789,6 +810,11 @@ pub struct Tab {
     region_snapshot: Option<(String, ModeDraft)>,
     region_widget: String,
     region_form: RegionForm,
+    /// Zoom and pan of the region canvas. They live here (not in the canvas
+    /// state) because the screenshot and the overlay are two stacked canvases
+    /// that must share the same projection.
+    region_zoom: f32,
+    region_pan: [f32; 2],
     /// Validation error shown inline in the region picker window.
     region_error: Option<String>,
     /// When set, Apply maps the reference selection into every mode that shows
@@ -832,6 +858,8 @@ impl Default for Tab {
             region_snapshot: None,
             region_widget: String::new(),
             region_form: RegionForm::default(),
+            region_zoom: 1.0,
+            region_pan: [0.0, 0.0],
             region_error: None,
             region_all_modes: false,
             client_options: ClientOptions::default(),
@@ -922,6 +950,11 @@ pub enum Message {
     RegionDrag {
         src: [i32; 4],
     },
+    /// A zoom/pan change on the region canvas, shared by the image and overlay.
+    RegionView {
+        zoom: f32,
+        pan: [f32; 2],
+    },
     RegionKey(iced::keyboard::Event),
     Revert,
     Save,
@@ -956,6 +989,8 @@ impl Tab {
         self.region_open = false;
         self.region_snapshot = None;
         self.region_form = RegionForm::default();
+        self.region_zoom = 1.0;
+        self.region_pan = [0.0, 0.0];
         self.region_widget.clear();
         self.region_error = None;
         self.region_all_modes = false;
@@ -998,6 +1033,8 @@ impl Tab {
         self.region_snapshot = None;
         self.region_widget.clear();
         self.region_form = RegionForm::default();
+        self.region_zoom = 1.0;
+        self.region_pan = [0.0, 0.0];
         self.region_error = None;
         self.region_all_modes = false;
         if !editor_was_open {
@@ -1243,12 +1280,7 @@ impl Tab {
     /// lands in the visible band of a tall/narrow mode (`[0, 0]` otherwise).
     fn reference_frame(&self, data: &Data, monitors: &[MonitorInfo]) -> projector::ReferenceFrame {
         let (geometry, _) = self.preview_geometry(data, monitors);
-        projector::ReferenceFrame {
-            width: REFERENCE_WIDTH,
-            height: REFERENCE_HEIGHT,
-            gui_scale: REFERENCE_GUI_SCALE,
-            band: projector::band_offset(&geometry),
-        }
+        projector::ReferenceFrame::canonical(&geometry)
     }
 
     /// The embedded reference drawn behind the guides. Always present; the
@@ -1270,24 +1302,38 @@ impl Tab {
         };
         let (geometry, gui_scale) = self.preview_geometry(data, monitors);
         let reference = self.reference_frame(data, monitors);
-        let mode = geometry.window;
         projector::widget_specs(&setup_selection(draft), &geometry, gui_scale)
             .iter()
             .filter(|spec| spec.name() != "game")
             .map(|spec| {
-                let [x, y, w, h] = spec.source_rect();
-                let anchor = SourceAnchorChoice::for_widget(spec.name()).anchor();
+                let name = spec.name();
+                let custom = draft.custom.iter().find(|custom| custom.name == name);
+                let widget = draft.widgets.iter().find(|widget| widget.name == name);
                 let rect =
-                    projector::mode_to_reference([x, y, w, h], anchor, reference, mode, gui_scale);
+                    match widget.and_then(|widget| projector::resolve_reference(widget, custom)) {
+                        // Draw the stored reference directly so the guide no
+                        // longer drifts after a geometry change.
+                        Some((reference_rect, _)) => reference_rect,
+                        None => {
+                            let mapping = RegionMapping::for_widget(name);
+                            projector::mode_to_reference_region(
+                                spec.source_rect(),
+                                mapping,
+                                reference,
+                                &geometry,
+                                gui_scale,
+                            )
+                        }
+                    };
                 Guide {
-                    name: spec.name().to_string(),
+                    name: name.to_string(),
                     rect: [
                         rect[0] as f64,
                         rect[1] as f64,
                         rect[2] as f64,
                         rect[3] as f64,
                     ],
-                    highlight: spec.name() == highlight,
+                    highlight: name == highlight,
                 }
             })
             .collect()
@@ -1358,15 +1404,10 @@ impl Tab {
         monitors: &[MonitorInfo],
         mode: &str,
         draft: &ModeDraft,
-    ) -> (projector::ReferenceFrame, (u32, u32), u32) {
+    ) -> (projector::ReferenceFrame, Geometry, u32) {
         let (geometry, gui_scale) = self.preview_geometry_for(data, monitors, mode, Some(draft));
-        let reference = projector::ReferenceFrame {
-            width: REFERENCE_WIDTH,
-            height: REFERENCE_HEIGHT,
-            gui_scale: REFERENCE_GUI_SCALE,
-            band: projector::band_offset(&geometry),
-        };
-        (reference, geometry.window, gui_scale)
+        let reference = projector::ReferenceFrame::canonical(&geometry);
+        (reference, geometry, gui_scale)
     }
 
     fn active_draft(&self) -> Option<&ModeDraft> {
@@ -1439,6 +1480,13 @@ impl Tab {
         }
         let name = self.detail_widget.clone();
         let anchor = self.detail_form.anchor.anchor();
+        // A hand-edited `src` is an explicit legacy override: it drops the
+        // canonical reference so the typed pixels stay authoritative.
+        let clear_reference = self
+            .active_draft()
+            .and_then(|draft| draft.widgets.iter().find(|widget| widget.name == name))
+            .map(|widget| widget.src != src)
+            .unwrap_or(false);
         self.edit_draft(|draft| {
             if let Some(widget) = draft.widgets.iter_mut().find(|widget| widget.name == name) {
                 widget.src = src;
@@ -1449,6 +1497,16 @@ impl Tab {
                 // an empty zoom keeps the size.
                 if zoom.is_some() {
                     widget.size = None;
+                }
+                if clear_reference {
+                    widget.reference = None;
+                    widget.reference_mapping = None;
+                }
+            }
+            if clear_reference {
+                if let Some(custom) = draft.custom.iter_mut().find(|custom| custom.name == name) {
+                    custom.reference = None;
+                    custom.reference_mapping = None;
                 }
             }
         });
@@ -1490,25 +1548,36 @@ impl Tab {
             self.region_form = RegionForm::default();
             return;
         };
-        let mode_src = self
-            .region_source_rect(data, monitors, name)
-            .unwrap_or([0, 0, 100, 100]);
-        let source_anchor = SourceAnchorChoice::for_widget(name);
+        let custom = draft.custom.iter().find(|custom| custom.name == name);
+        let resolved = projector::resolve_reference(widget, custom);
+        let mapping = resolved
+            .map(|(_, mapping)| mapping)
+            .unwrap_or_else(|| RegionMapping::for_widget(name));
+        let source_anchor = SourceAnchorChoice::nearest(mapping);
         let reference = self.reference_frame(data, monitors);
-        let (mode_w, mode_h) = self.preview_window(data, monitors);
-        let mode_scale = self.preview_gui_scale(data, monitors);
-        let reference_rect = projector::mode_to_reference(
-            [
-                mode_src[0] as i64,
-                mode_src[1] as i64,
-                mode_src[2] as i64,
-                mode_src[3] as i64,
-            ],
-            source_anchor.anchor(),
-            reference,
-            (mode_w, mode_h),
-            mode_scale,
-        );
+        // A stored reference is shown verbatim; a legacy widget is mapped back
+        // from its effective `src` with its default policy.
+        let reference_rect = match resolved {
+            Some((reference_rect, _)) => reference_rect,
+            None => {
+                let mode_src = self
+                    .region_source_rect(data, monitors, name)
+                    .unwrap_or([0, 0, 100, 100]);
+                let (geometry, gui_scale) = self.preview_geometry(data, monitors);
+                projector::mode_to_reference_region(
+                    [
+                        mode_src[0] as i64,
+                        mode_src[1] as i64,
+                        mode_src[2] as i64,
+                        mode_src[3] as i64,
+                    ],
+                    mapping,
+                    reference,
+                    &geometry,
+                    gui_scale,
+                )
+            }
+        };
         let reference_rect =
             projector::clip_to_mode((reference.width, reference.height), reference_rect);
         let src = [
@@ -1522,6 +1591,7 @@ impl Tab {
             name: name.to_string(),
             src: rect_text(Some(src)),
             source_anchor,
+            mapping,
             anchor: AnchorChoice::from_anchor(widget.anchor),
             offset: pair_text(widget.offset),
             zoom: zoom_text(widget.zoom),
@@ -1542,6 +1612,7 @@ impl Tab {
             name: String::new(),
             src: rect_text(Some(src)),
             source_anchor: SourceAnchorChoice::Fixed,
+            mapping: RegionMapping::for_widget(""),
             anchor: AnchorChoice::Center,
             offset: String::new(),
             zoom: String::new(),
@@ -1582,6 +1653,8 @@ impl Tab {
             return;
         }
         self.load_region_form(data, monitors, &selected);
+        self.region_zoom = 1.0;
+        self.region_pan = [0.0, 0.0];
         self.region_open = true;
         self.region_error = None;
         self.region_all_modes = false;
@@ -1595,6 +1668,8 @@ impl Tab {
         }
         self.region_open = false;
         self.region_form = RegionForm::default();
+        self.region_zoom = 1.0;
+        self.region_pan = [0.0, 0.0];
         self.region_error = None;
         self.region_all_modes = false;
     }
@@ -1651,23 +1726,31 @@ impl Tab {
                 if overlay_width == Some(0) {
                     return Err("EyeZoom columns must be at least 1.".into());
                 }
-                let reference = self.reference_frame(data, monitors);
-                let (mode_w, mode_h) = self.preview_window(data, monitors);
-                let mode_scale = self.preview_gui_scale(data, monitors);
-                let mapped = projector::reference_to_mode(
-                    [
-                        selection[0] as i64,
-                        selection[1] as i64,
-                        selection[2] as i64,
-                        selection[3] as i64,
-                    ],
-                    self.region_form.source_anchor.anchor(),
+                let (geometry, mode_scale) = self.preview_geometry(data, monitors);
+                let reference = projector::ReferenceFrame::canonical(&geometry);
+                let mapping = self.region_form.mapping;
+                let reference_selection = [
+                    selection[0] as i64,
+                    selection[1] as i64,
+                    selection[2] as i64,
+                    selection[3] as i64,
+                ];
+                let mapped = projector::map_reference_region(
+                    reference_selection,
+                    mapping,
                     reference,
-                    (mode_w, mode_h),
+                    &geometry,
                     mode_scale,
                 );
-                let clipped = projector::clip_to_mode((mode_w, mode_h), mapped);
-                let warning = (clipped != mapped).then(|| {
+                if !mapped.visible {
+                    return Err(format!(
+                        "The selection is not visible in this mode: {}.",
+                        mapped.reason.unwrap_or_default()
+                    ));
+                }
+                let (mode_w, mode_h) = geometry.window;
+                let clipped = projector::clip_to_mode((mode_w, mode_h), mapped.rect);
+                let warning = (clipped != mapped.rect).then(|| {
                     format!(
                         "The selection does not fit the {mode_w}×{mode_h} mode; it was clipped to \
                      {}×{} at ({}, {}).",
@@ -1704,6 +1787,8 @@ impl Tab {
                         zoom,
                         cursor,
                         overlay_width,
+                        reference: Some(reference_selection),
+                        reference_mapping: Some(mapping),
                         extra: BTreeMap::new(),
                     };
                     let order = self
@@ -1721,6 +1806,8 @@ impl Tab {
                             size,
                             overlay_width,
                             cursor,
+                            reference: Some(reference_selection),
+                            reference_mapping: Some(mapping),
                             extra: BTreeMap::new(),
                         });
                         sort_widgets(&order, &mut draft.widgets);
@@ -1789,6 +1876,8 @@ impl Tab {
                             widget.size = size;
                             widget.cursor = cursor;
                             widget.overlay_width = overlay_width;
+                            widget.reference = Some(reference_selection);
+                            widget.reference_mapping = Some(mapping);
                         }
                         if is_custom {
                             if let Some(custom) =
@@ -1800,6 +1889,8 @@ impl Tab {
                                 custom.zoom = zoom;
                                 custom.cursor = cursor;
                                 custom.overlay_width = overlay_width;
+                                custom.reference = Some(reference_selection);
+                                custom.reference_mapping = Some(mapping);
                             }
                         }
                     });
@@ -1846,7 +1937,13 @@ impl Tab {
         } else {
             self.region_widget.clone()
         };
-        let source_anchor = self.region_form.source_anchor.anchor();
+        let mapping = self.region_form.mapping;
+        let reference_selection = [
+            selection[0] as i64,
+            selection[1] as i64,
+            selection[2] as i64,
+            selection[3] as i64,
+        ];
         let anchor = self.region_form.anchor.anchor();
         let offset = parse_i32_list::<2>(&self.region_form.offset, "Use x,y (two whole numbers).")?;
         let zoom = parse_u32_pair(&self.region_form.zoom)?;
@@ -1895,28 +1992,23 @@ impl Tab {
                 skipped.push(format!("{mode} (widget not shown)"));
                 continue;
             }
-            let (reference, window, scale) = self.mode_reference(data, monitors, mode, draft);
-            let mapped = projector::reference_to_mode(
-                [
-                    selection[0] as i64,
-                    selection[1] as i64,
-                    selection[2] as i64,
-                    selection[3] as i64,
-                ],
-                source_anchor,
+            let (reference, geometry, scale) = self.mode_reference(data, monitors, mode, draft);
+            let mapped = projector::map_reference_region(
+                reference_selection,
+                mapping,
                 reference,
-                window,
+                &geometry,
                 scale,
             );
-            if !rect_overlaps_window(mapped, window) {
+            if !mapped.visible {
                 skipped.push(format!(
-                    "{mode} (region not visible in {}×{})",
-                    window.0, window.1
+                    "{mode} ({})",
+                    mapped.reason.unwrap_or_else(|| "not visible".to_string())
                 ));
                 continue;
             }
-            let clipped_rect = projector::clip_to_mode(window, mapped);
-            if clipped_rect != mapped {
+            let clipped_rect = projector::clip_to_mode(geometry.window, mapped.rect);
+            if clipped_rect != mapped.rect {
                 clipped.push(mode.clone());
             }
             planned.push((
@@ -1951,6 +2043,8 @@ impl Tab {
                     zoom,
                     cursor,
                     overlay_width,
+                    reference: Some(reference_selection),
+                    reference_mapping: Some(mapping),
                     extra: BTreeMap::new(),
                 };
                 draft.custom.push(custom.clone());
@@ -1963,6 +2057,8 @@ impl Tab {
                     size,
                     overlay_width,
                     cursor,
+                    reference: Some(reference_selection),
+                    reference_mapping: Some(mapping),
                     extra: BTreeMap::new(),
                 });
                 let order = draft.available_widgets();
@@ -1977,6 +2073,8 @@ impl Tab {
                     widget.size = size;
                     widget.cursor = cursor;
                     widget.overlay_width = overlay_width;
+                    widget.reference = Some(reference_selection);
+                    widget.reference_mapping = Some(mapping);
                 }
                 if is_custom {
                     if let Some(custom) = draft.custom.iter_mut().find(|custom| custom.name == name)
@@ -1987,6 +2085,8 @@ impl Tab {
                         custom.zoom = zoom;
                         custom.cursor = cursor;
                         custom.overlay_width = overlay_width;
+                        custom.reference = Some(reference_selection);
+                        custom.reference_mapping = Some(mapping);
                     }
                 }
             }
@@ -2386,6 +2486,8 @@ impl Tab {
                         widget.anchor = None;
                         widget.offset = None;
                         widget.zoom = None;
+                        widget.reference = None;
+                        widget.reference_mapping = None;
                     }
                 });
                 self.load_detail_form();
@@ -2631,6 +2733,7 @@ impl Tab {
             Message::RegionSourceAnchor(value) => {
                 self.region_error = None;
                 self.region_form.source_anchor = value;
+                self.region_form.mapping = value.mapping();
                 Task::none()
             }
             Message::RegionAllModes(value) => {
@@ -2641,6 +2744,11 @@ impl Tab {
             Message::RegionDrag { src } => {
                 self.region_error = None;
                 self.region_form.src = rect_text(Some(src));
+                Task::none()
+            }
+            Message::RegionView { zoom, pan } => {
+                self.region_zoom = zoom;
+                self.region_pan = pan;
                 Task::none()
             }
             Message::RegionKey(event) => self.region_key(event, data, monitors),
@@ -2828,12 +2936,24 @@ impl Tab {
         ];
         let guides = self.reference_guides(data, monitors, &self.region_widget);
         let reference_image = self.editor_reference_image();
+        let zoom = self.region_zoom;
+        let pan = Point::new(self.region_pan[0], self.region_pan[1]);
+        // The screenshot lives in its own layer below the overlay: Iced draws a
+        // canvas image above its own shapes, so guides and the selection must be
+        // a second canvas to appear on top of the reference.
+        let image_layer = RegionImage {
+            reference,
+            image: reference_image.clone(),
+            zoom,
+            pan,
+        };
         let editor = RegionEditor {
             reference,
             src: src_f,
             label: format!("{}×{}", src[2], src[3]),
-            image: reference_image.clone(),
             guides,
+            zoom,
+            pan,
         };
         let preview = RegionPreview {
             reference,
@@ -2844,14 +2964,24 @@ impl Tab {
         let panel_width = 340.0;
         let padding = 18.0;
         let gap = 16.0;
+        // The scrolling body gets whatever is left after the window padding,
+        // the two header lines, the pinned footer and the column gaps. Deriving
+        // the canvas height from that (instead of one fixed `height - 280`)
+        // keeps the canvas sized to the real free space.
+        let chrome = padding * 2.0 + (26.0 + 14.0) + 34.0 + 12.0 * 3.0;
         let available_width = (window.width - panel_width - gap - padding * 4.0).max(280.0);
-        let viewport = (available_width, (window.height - 280.0).max(220.0));
-        let fitted = projector_editor::canvas_size(reference, viewport, 1.0);
-        let reference_canvas = container(
+        let body_height = (window.height - chrome).max(220.0);
+        let fitted = projector_editor::canvas_size(reference, (available_width, body_height), 1.0);
+        let reference_canvas = container(Stack::with_children([
+            canvas(image_layer)
+                .width(Length::Fixed(fitted.width))
+                .height(Length::Fixed(fitted.height))
+                .into(),
             canvas(editor)
                 .width(Length::Fixed(fitted.width))
-                .height(Length::Fixed(fitted.height)),
-        )
+                .height(Length::Fixed(fitted.height))
+                .into(),
+        ]))
         .width(Length::Fill)
         .align_x(Alignment::Center);
         let preview = container(
@@ -3119,8 +3249,9 @@ impl Tab {
             column![
                 text("Region picker").size(20),
                 t_muted(format!("Mode: {}", self.mode)).size(11),
-                row![left, right].spacing(gap),
-                space::vertical(),
+                // The body scrolls when the fields are taller than the window,
+                // so the Apply/Cancel footer below it always stays reachable.
+                scrollable(row![left, right].spacing(gap)).height(Length::Fill),
                 footer,
             ]
             .spacing(12),
@@ -3997,6 +4128,8 @@ impl Tab {
                     size: None,
                     overlay_width: copy.overlay_width,
                     cursor: copy.cursor,
+                    reference: copy.reference,
+                    reference_mapping: copy.reference_mapping,
                     extra: copy.extra.clone(),
                 }),
             }
@@ -4199,19 +4332,6 @@ fn setup_selection(draft: &ModeDraft) -> ModeProjector {
     }
 }
 
-/// Whether a mapped source rect still overlaps the mode window at all. A
-/// selection that maps completely outside the window is content that mode does
-/// not show, so the bulk region apply skips it instead of storing a clamped
-/// 1×1 crop.
-fn rect_overlaps_window(rect: [i64; 4], window: (u32, u32)) -> bool {
-    rect[2] > 0
-        && rect[3] > 0
-        && rect[0] < window.0 as i64
-        && rect[1] < window.1 as i64
-        && rect[0] + rect[2] > 0
-        && rect[1] + rect[3] > 0
-}
-
 fn modal_layer<'a>(content: Element<'a, Message>, close: Message) -> Element<'a, Message> {
     let scrim: Element<'a, Message> = button(text(""))
         .width(Length::Fill)
@@ -4312,6 +4432,14 @@ mod tests {
     use super::*;
     use hyprmcsr_core::config::{ModeConfig, ModeSwitch};
 
+    #[test]
+    fn the_reference_handle_is_stable_across_calls() {
+        // A fresh `Handle::from_bytes` per view build changes the id and makes
+        // Iced re-upload the texture every render (the 2 s flicker). The cached
+        // handle must keep one id.
+        assert_eq!(reference_handle().id(), reference_handle().id());
+    }
+
     fn profile_with_modes(modes: &[(&str, ModeConfig)]) -> Profile {
         Profile {
             mode_switch: ModeSwitch {
@@ -4341,6 +4469,8 @@ mod tests {
             zoom: None,
             cursor: None,
             overlay_width: None,
+            reference: None,
+            reference_mapping: None,
             extra: BTreeMap::new(),
         }
     }
@@ -4352,6 +4482,20 @@ mod tests {
         shared: &mut Shared,
     ) -> Task<app::Message> {
         tab.update(message, data, shared, &[])
+    }
+
+    fn named_key(named: keyboard::key::Named) -> keyboard::Event {
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(named),
+            modified_key: keyboard::Key::Named(named),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat: false,
+        }
     }
 
     fn save(tab: &mut Tab, data: &mut Data) -> Shared {
@@ -6003,6 +6147,8 @@ mod tests {
             zoom: Some([4, 4]),
             cursor: None,
             overlay_width: None,
+            reference: None,
+            reference_mapping: None,
             extra: BTreeMap::new(),
         };
         let mode = ModeConfig {
@@ -6147,6 +6293,9 @@ mod tests {
     fn tall_region_mode() -> ModeConfig {
         ModeConfig {
             size: Some("384x16384".into()),
+            // Boat-Eye is normally captured on a virtual output, so the whole
+            // tall framebuffer is capturable.
+            virtual_output: Some(true),
             projector: Some(ModeProjector {
                 widgets: vec![ProjectorWidget {
                     name: "clock".into(),
@@ -6419,7 +6568,11 @@ mod tests {
         let frame = tab.reference_frame(&data, &[]);
         assert_eq!(
             (frame.width, frame.height, frame.gui_scale),
-            (REFERENCE_WIDTH, REFERENCE_HEIGHT, REFERENCE_GUI_SCALE)
+            (
+                projector::ReferenceFrame::WIDTH,
+                projector::ReferenceFrame::HEIGHT,
+                projector::ReferenceFrame::GUI_SCALE,
+            )
         );
         assert_eq!(
             (frame.width, frame.height, frame.gui_scale),
@@ -6450,7 +6603,13 @@ mod tests {
         assert_eq!(&REFERENCE_PNG[12..16], b"IHDR");
         let width = u32::from_be_bytes(REFERENCE_PNG[16..20].try_into().unwrap());
         let height = u32::from_be_bytes(REFERENCE_PNG[20..24].try_into().unwrap());
-        assert_eq!((width, height), (REFERENCE_WIDTH, REFERENCE_HEIGHT));
+        assert_eq!(
+            (width, height),
+            (
+                projector::ReferenceFrame::WIDTH,
+                projector::ReferenceFrame::HEIGHT
+            )
+        );
     }
 
     #[test]
@@ -6530,6 +6689,67 @@ mod tests {
     }
 
     #[test]
+    fn escape_key_cancels_and_closes_the_region_picker() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("200, 200, 100, 100".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionKey(named_key(keyboard::key::Named::Escape)),
+            &mut data,
+            &mut shared,
+        );
+
+        assert!(!tab.is_region_picker_open());
+        let widget = tab.mode_drafts["boat"]
+            .widgets
+            .iter()
+            .find(|w| w.name == "clock")
+            .unwrap();
+        assert_eq!(widget.src, Some([0, 0, 50, 20]));
+    }
+
+    #[test]
+    fn enter_key_applies_and_closes_the_region_picker() {
+        let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("10, 20, 30, 40".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionKey(named_key(keyboard::key::Named::Enter)),
+            &mut data,
+            &mut shared,
+        );
+
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let widget = tab.mode_drafts["boat"]
+            .widgets
+            .iter()
+            .find(|w| w.name == "clock")
+            .unwrap();
+        assert_eq!(widget.src, Some([10, 20, 30, 40]));
+    }
+
+    #[test]
     fn a_new_custom_widget_is_created_from_the_region_picker() {
         let mut data = data_with(profile_with_modes(&[("boat", region_mode())]));
         let mut tab = Tab::default();
@@ -6565,6 +6785,47 @@ mod tests {
                 .src,
             Some([100, 100, 40, 40])
         );
+    }
+
+    #[test]
+    fn the_reference_guides_stay_on_the_canvas_for_a_1080p_mode() {
+        // Regression guard for issue #151: the computed guides must land inside
+        // the reference frame, otherwise the canvas shows a selection but none
+        // of the widget outlines.
+        let widgets = hyprmcsr_core::config::DEFAULT_PROJECTOR_WIDGETS
+            .iter()
+            .map(|name| ProjectorWidget {
+                name: (*name).to_string(),
+                ..ProjectorWidget::default()
+            })
+            .collect();
+        let mode = ModeConfig {
+            size: Some("1920x1080".into()),
+            projector: Some(ModeProjector {
+                widgets,
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let data = data_with(profile_with_modes(&[("m", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+
+        let guides = tab.reference_guides(&data, &[], "pie");
+        assert!(!guides.is_empty(), "no guides were computed");
+        for guide in &guides {
+            let [x, y, w, h] = guide.rect;
+            assert!(
+                x >= 0.0 && y >= 0.0,
+                "{} starts off-canvas: {guide:?}",
+                guide.name
+            );
+            assert!(
+                x + w <= 1920.0 + 0.5 && y + h <= 1080.0 + 0.5,
+                "{} ends off-canvas: {guide:?}",
+                guide.name
+            );
+        }
     }
 
     #[test]
@@ -6692,10 +6953,9 @@ mod tests {
 
     #[test]
     fn a_reference_selection_maps_back_to_the_mode_src() {
-        let mut data = data_with(profile_with_modes(&[(
-            "boat",
-            sized_mode("384x16384", "eCounter"),
-        )]));
+        let mut mode = sized_mode("384x16384", "eCounter");
+        mode.virtual_output = Some(true);
+        let mut data = data_with(profile_with_modes(&[("boat", mode)]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
@@ -6765,5 +7025,132 @@ mod tests {
         let src = widget.src.unwrap();
         assert_eq!(src[0], 0, "{src:?}");
         assert!(src[0] + src[2] <= 300, "{src:?}");
+    }
+    #[test]
+    fn applying_a_region_stores_reference_mapping_and_effective_src() {
+        let mut data = data_with(profile_with_modes(&[("flat", region_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("100, 120, 40, 40".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let widget = tab.mode_drafts["flat"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "clock")
+            .unwrap();
+        assert_eq!(widget.reference, Some([100, 120, 40, 40]));
+        assert_eq!(
+            widget.reference_mapping,
+            Some(RegionMapping::for_widget("clock"))
+        );
+        assert_eq!(widget.src, Some([100, 120, 40, 40]));
+        let custom = tab.mode_drafts["flat"]
+            .custom
+            .iter()
+            .find(|custom| custom.name == "clock")
+            .unwrap();
+        assert_eq!(custom.reference, Some([100, 120, 40, 40]));
+        assert_eq!(
+            custom.reference_mapping,
+            Some(RegionMapping::for_widget("clock"))
+        );
+    }
+
+    #[test]
+    fn applying_a_region_to_all_modes_fans_out_the_same_reference() {
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", tall_region_mode()),
+            ("flat", region_mode()),
+            ("pie-only", sized_mode("1920x1080", "pie")),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionAllModes(true),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionSrc("100, 200, 40, 40".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert!(
+            shared.notice_text().contains("pie-only (widget not shown)"),
+            "{}",
+            shared.notice_text()
+        );
+
+        let widget = |mode: &str| {
+            tab.mode_drafts[mode]
+                .widgets
+                .iter()
+                .find(|widget| widget.name == "clock")
+                .unwrap()
+                .clone()
+        };
+        let boat = widget("boat");
+        let flat = widget("flat");
+        // Same reference and policy, per-mode effective src (boat band offset).
+        assert_eq!(boat.reference, Some([100, 200, 40, 40]));
+        assert_eq!(flat.reference, Some([100, 200, 40, 40]));
+        assert_eq!(boat.reference_mapping, flat.reference_mapping);
+        assert_eq!(boat.src, Some([100, 7_852, 40, 40]));
+        assert_eq!(flat.src, Some([100, 200, 40, 40]));
+        // The skipped mode is untouched.
+        assert!(
+            tab.mode_drafts["pie-only"]
+                .widgets
+                .iter()
+                .all(|widget| widget.name != "clock")
+        );
+    }
+
+    #[test]
+    fn the_picker_seeds_from_the_stored_reference_not_the_cached_src() {
+        let mut data = data_with(profile_with_modes(&[("flat", region_mode())]));
+        if let Some(mode) = data
+            .config
+            .as_mut()
+            .and_then(|profile| profile.mode_switch.modes.get_mut("flat"))
+        {
+            if let Some(setup) = mode.projector.as_mut() {
+                let widget = setup
+                    .widgets
+                    .iter_mut()
+                    .find(|widget| widget.name == "clock")
+                    .unwrap();
+                widget.reference = Some([10, 20, 30, 40]);
+                widget.reference_mapping = Some(RegionMapping::for_widget("clock"));
+                // A stale cache that must not win.
+                widget.src = Some([999, 999, 30, 40]);
+            }
+        }
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+        assert_eq!(tab.region_form.src, "10, 20, 30, 40");
     }
 }
