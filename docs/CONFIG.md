@@ -418,15 +418,17 @@ A mode with no `projector` object, or with an empty `widgets` list, shows
 nothing. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
-widget preset, widget selection and virtual output. The **Open editor** and
-**Open region picker** buttons live above the mode section and open two real,
-separate top-level windows (not a modal overlay over Settings): the projector
-editor for placement/output size and the region picker for the source crop,
-placement and custom widgets. The tab itself shows no inline preview, no layout
-selector, no background field and no custom-widget form; those moved into the
-two windows to keep the tab short. `projectorLayout` still exists in the schema
-and is still edited in the projector editor. The **Save projector settings**
-action is a sticky footer so it stays visible while the page scrolls.
+widget preset, widget selection and virtual output. The tab's **Placement
+editors** card holds the only two entry points, **Open editor** and **Open
+region picker**. They open two real, separate top-level windows (not a modal
+overlay over Settings): the projector editor for placement/output size and the
+region picker for the source crop, placement and custom widgets. The region
+picker is not reachable from inside the projector editor, so there is no second
+entry point. The tab itself shows no inline preview, no layout selector, no
+background field and no custom-widget form; those moved into the two windows to
+keep the tab short. `projectorLayout` still exists in the schema and is still
+edited in the projector editor. The **Save projector settings** action is a
+sticky footer so it stays visible while the page scrolls.
 
 The **projector editor** opens on the **Open editor** button. It
 has its own title bar so it can be moved and resized on its own, and it is a
@@ -437,11 +439,13 @@ widget's current width:height ratio: one axis drives the other, so a box is
 never stretched. It never edits `src` (the crop); it only changes the output
 size, which is stored as an explicit `size` in 1-pixel steps (the viewer can
 draw fractional magnification). `game` is shown as a fixed, centred widget and
-cannot be moved or resized; its size follows the mode geometry. `eyeZoom` keeps
-its computed compressed panel and is not resized from the preview (the Advanced
-zoom fields can still override it); an explicit `anchor`/`offset` moves that
-panel without changing its computed size, so it never falls back to the raw
-30×1300 strip. The pie keeps its current 1:2 ratio. Custom
+cannot be moved or resized; its size follows the mode geometry. Every other
+widget can be resized, `eyeZoom` included: its computed compressed panel is the
+starting size, and a resize is stored as an explicit `size`/`zoom` that the core
+honours over the computed panel (the panel is not squared off by the resize).
+Without such an override an explicit `anchor`/`offset` only moves the computed
+panel, so it never falls back to the raw 30×1300 strip. The pie keeps its
+current 1:2 ratio. Custom
 widgets have a Duplicate action that creates a uniquely named copy. Every
 widget the core places is drawn at the exact `widget_specs` + `place` result
 (same `dst`, target size and source size); the editor has no separate preview
@@ -474,8 +478,8 @@ mode. The background
 `zenity`/`qarma`/`matedialog` when present) and falls back to the in-app
 picker, which stays inside the editor window.
 
-The **region picker** is a second top-level window, opened from the **Open
-region picker** button (also reachable inside the projector editor). Its
+The **region picker** is a second top-level window, opened only from the tab's
+**Placement editors** card. Its
 working surface is a **reference frame**: by default the synthetic session
 frame, or an optional user-supplied PNG screenshot (a 1920×1080 capture at GUI
 scale 3 is the default) chosen with **Choose image…**. The screenshot is
@@ -510,7 +514,16 @@ rect and placement); the mode's custom widgets can also be created, duplicated
 and deleted there. Apply converts the reference selection into the mode draft's
 `src` (creating a named custom widget when needed); a right/bottom selection
 that would fall outside a narrow mode (e.g. a pie in a < 330 px window) is
-warned and clipped. Cancel restores the state from when the window opened,
+warned and clipped.
+
+With **Apply to all modes** ticked, the same reference selection is converted
+into every mode that shows the widget. Each mode computes its own `src`
+individually (including that mode's visible-band offset), so one selection
+covers all modes without repeating it. A mode that does not show the widget, or
+whose window cannot contain the selected region (the content is not in that
+mode's picture), is skipped instead of being zoomed into a clamped 1×1 crop; the
+skipped modes are reported. If no mode can take the selection, the picker stays
+open with an error. Cancel restores the state from when the window opened,
 Enter applies and Esc cancels. The real geometry stays in
 `crates/core/src/projector.rs` (`reference_to_mode` / `mode_to_reference`);
 the window is pure configuration and only saves through the normal profile

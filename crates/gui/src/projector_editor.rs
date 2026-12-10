@@ -39,8 +39,9 @@ pub struct WidgetBox {
     pub source_size: [f64; 2],
     /// The widget's configured anchor, when it already has one.
     pub anchor: Option<ProjectorAnchor>,
-    /// `game` is centred automatically and cannot be moved or resized; the
-    /// computed EyeZoom panel is fixed in the same way.
+    /// `game` is centred automatically and cannot be moved or resized. Every
+    /// other widget, EyeZoom included, can be moved and resized; a resize is
+    /// stored as an explicit output size in the mode draft.
     pub movable: bool,
     pub resizable: bool,
 }
