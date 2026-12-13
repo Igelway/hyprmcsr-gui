@@ -42,6 +42,14 @@ struct Running {
     #[allow(dead_code)]
     targets: Vec<Sender<Target>>,
     acks: Vec<Sender<()>>,
+    /// Per region: a frame was uploaded and its buffer is still held; the ack
+    /// goes out at `next[region]`.
+    pending: Vec<bool>,
+    /// Per region: the next capture slot, on a fixed raster.
+    next: Vec<Instant>,
+    /// Per region: an upload is waiting for the next draw. Only feeds the
+    /// `superseded` counter; cleared on every draw.
+    uploaded: Vec<bool>,
 }
 
 /// The last valid control file and the captures it asked for.
@@ -68,10 +76,12 @@ struct App {
     projector: Option<Projector>,
     control_error: Option<String>,
     last: Instant,
-    frames: u32,
-    accepted: u32,
-    dropped: u32,
-    t_frame: Instant,
+    draws: u32,
+    captures: u32,
+    uploads: u32,
+    superseded: u32,
+    /// Global draw slot. Uploads are never dropped, only the redraw is paced.
+    next_draw: Instant,
     needs_draw: bool,
 }
 
@@ -166,6 +176,8 @@ impl App {
         };
         self.generation += 1;
         let generation = self.generation;
+        let now = Instant::now();
+        let region_count = regions.len();
         let mut targets = Vec::new();
         let mut acks = Vec::new();
         for (index, region) in regions.iter().enumerate() {
@@ -190,8 +202,13 @@ impl App {
                 regions,
                 targets,
                 acks,
+                pending: vec![false; region_count],
+                // The first capture may start immediately.
+                next: vec![now; region_count],
+                uploaded: vec![false; region_count],
             });
         }
+        self.next_draw = now;
     }
 
     fn ack(&self, region: usize) -> Option<Sender<()>> {
@@ -229,34 +246,69 @@ impl App {
             })
             .collect()
     }
+
+    /// Requests a redraw if the global draw slot is due and schedules the next
+    /// one. The draw clock is independent of how many frames were uploaded.
+    fn request_draw_if_due(&mut self, now: Instant, min: Duration) {
+        if now < self.next_draw {
+            return;
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        self.next_draw = next_slot(self.next_draw, min, now);
+    }
+
+    /// Marks every region's uploaded texture as drawn, for the `superseded`
+    /// counter.
+    fn clear_uploaded(&mut self) {
+        if let Some(running) = self
+            .projector
+            .as_mut()
+            .and_then(|projector| projector.running.as_mut())
+        {
+            running.uploaded.fill(false);
+        }
+    }
 }
 
-/// What one captured frame does to the draw clock. Only an accepted frame
-/// advances `last_accept`; a frame dropped under the cap must not push the next
-/// accepted frame further out.
+/// The next slot on a fixed raster. A frame arrives slightly after its slot;
+/// as long as it is early enough, the next slot stays `slot + min`, so the
+/// per-region rate is exactly the cap and small delays do not accumulate. A
+/// late or idle region starts a fresh slot from `now` instead of bursting to
+/// catch up.
+fn next_slot(slot: Instant, min: Duration, now: Instant) -> Instant {
+    if slot + min <= now {
+        now + min
+    } else {
+        slot + min
+    }
+}
+
+/// What one captured frame does in the current state.
 #[derive(Debug, PartialEq, Eq)]
-struct FrameStep {
-    /// Upload the texture (and, being visible, draw it).
-    accept: bool,
-    /// Redraw now. A dropped frame never redraws.
-    draw: bool,
-    /// The clock to keep; unchanged unless the frame was accepted.
-    last_accept: Instant,
+enum FrameAction {
+    /// A frame of a replaced capture set: no upload, no ack.
+    Stale,
+    /// Not drawn (hidden): release the capture thread immediately.
+    Release,
+    /// Uncapped and visible: upload and redraw immediately, exactly as before.
+    Direct,
+    /// Capped and visible: upload, but hold the ack until the region's slot.
+    Paced,
 }
 
-fn frame_step(
-    now: Instant,
-    last_accept: Instant,
-    min_frame: Option<Duration>,
-    current: bool,
-    visible: bool,
-) -> FrameStep {
-    let capped = min_frame.is_some_and(|min| now.duration_since(last_accept) < min);
-    let accept = current && !capped && visible;
-    FrameStep {
-        accept,
-        draw: accept,
-        last_accept: if accept { now } else { last_accept },
+fn frame_action(current: bool, visible: bool, capped: bool) -> FrameAction {
+    if !current {
+        return FrameAction::Stale;
+    }
+    if !visible {
+        return FrameAction::Release;
+    }
+    if capped {
+        FrameAction::Paced
+    } else {
+        FrameAction::Direct
     }
 }
 
@@ -325,49 +377,120 @@ impl ApplicationHandler<Frame> for App {
     }
 
     fn user_event(&mut self, _el: &ActiveEventLoop, frame: Frame) {
-        let current = frame.generation == self.generation;
-        let step = frame_step(
-            Instant::now(),
-            self.t_frame,
-            self.min_frame,
-            current,
+        let now = Instant::now();
+        let action = frame_action(
+            frame.generation == self.generation,
             self.visible,
+            self.min_frame.is_some(),
         );
-        if step.accept {
-            if let Some(gfx) = self.gfx.as_mut() {
-                gfx.upload(&frame);
-            }
-            self.needs_draw = true;
-            self.accepted += 1;
-        } else if current {
-            self.dropped += 1;
+        if action == FrameAction::Stale {
+            // A frame of a replaced capture set: its thread already saw the
+            // senders drop, so it needs neither an upload nor an ack.
+            return;
         }
-        self.t_frame = step.last_accept;
-        // Release the frame's buffer (or let a stale thread notice that its
-        // acknowledgement channel is gone) before any redraw.
-        let ack = if current {
-            self.ack(frame.region)
-        } else {
-            None
-        };
-        drop(frame);
-        if let Some(ack) = ack {
-            let _ = ack.send(());
-        }
-        if step.draw {
-            if let Some(window) = &self.window {
-                window.request_redraw();
+        self.captures += 1;
+        let region = frame.region;
+        match action {
+            FrameAction::Release => {
+                let ack = self.ack(region);
+                drop(frame);
+                if let Some(ack) = ack {
+                    let _ = ack.send(());
+                }
             }
+            FrameAction::Direct => {
+                // Uncapped: upload and draw immediately, as before.
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.upload(&frame);
+                }
+                self.uploads += 1;
+                self.needs_draw = true;
+                let ack = self.ack(region);
+                drop(frame);
+                if let Some(ack) = ack {
+                    let _ = ack.send(());
+                }
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            FrameAction::Paced => {
+                let min = self.min_frame.expect("a paced frame implies an fps cap");
+                // Always upload a visible frame; only the ack and the draw are
+                // paced, so the capture thread waits in `recv()` instead of
+                // producing frames that would be discarded.
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.upload(&frame);
+                }
+                self.uploads += 1;
+                self.needs_draw = true;
+                if let Some(running) = self
+                    .projector
+                    .as_mut()
+                    .and_then(|projector| projector.running.as_mut())
+                {
+                    running.next[region] = next_slot(running.next[region], min, now);
+                    running.pending[region] = true;
+                    if running.uploaded[region] {
+                        self.superseded += 1;
+                    } else {
+                        running.uploaded[region] = true;
+                    }
+                }
+                drop(frame);
+                self.request_draw_if_due(now, min);
+            }
+            FrameAction::Stale => unreachable!(),
         }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.poll_control();
-        // Cheap wake-up to pick up the control file; frames themselves are
-        // damage-driven.
-        el.set_control_flow(ControlFlow::WaitUntil(
-            Instant::now() + Duration::from_millis(16),
-        ));
+        let now = Instant::now();
+        // Release every held ack whose region slot is due: this is what paces
+        // the capture threads.
+        if let Some(running) = self
+            .projector
+            .as_mut()
+            .and_then(|projector| projector.running.as_mut())
+        {
+            for (region, pending) in running.pending.iter_mut().enumerate() {
+                if *pending && now >= running.next[region] {
+                    let _ = running.acks[region].send(());
+                    *pending = false;
+                }
+            }
+        }
+        let Some(min) = self.min_frame else {
+            // Cheap wake-up to pick up the control file; uncapped frames
+            // themselves are damage-driven and draw immediately.
+            el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+            return;
+        };
+        if self.needs_draw && now >= self.next_draw {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            self.next_draw = next_slot(self.next_draw, min, now);
+        }
+        // Wake at the earliest due region ack or draw slot, but at least every
+        // 16 ms to poll the control file.
+        let mut wake = now + Duration::from_millis(16);
+        if let Some(running) = self
+            .projector
+            .as_ref()
+            .and_then(|projector| projector.running.as_ref())
+        {
+            for (region, pending) in running.pending.iter().enumerate() {
+                if *pending && running.next[region] < wake {
+                    wake = running.next[region];
+                }
+            }
+        }
+        if self.needs_draw && self.next_draw < wake {
+            wake = self.next_draw;
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
@@ -393,6 +516,7 @@ impl ApplicationHandler<Frame> for App {
                 if !self.visible {
                     gfx.draw_black(win);
                     self.needs_draw = false;
+                    self.clear_uploaded();
                     return;
                 }
                 if !self.needs_draw {
@@ -411,17 +535,20 @@ impl ApplicationHandler<Frame> for App {
                 if let Some(gfx) = self.gfx.as_ref() {
                     gfx.draw(win, &panes, background);
                 }
-                self.frames += 1;
+                self.clear_uploaded();
+                self.draws += 1;
                 if self.last.elapsed().as_secs() >= 2 {
                     eprintln!(
-                        "{:.0} fps ({} accepted, {} dropped)",
-                        self.frames as f32 / self.last.elapsed().as_secs_f32(),
-                        self.accepted,
-                        self.dropped
+                        "{:.0} fps ({} captures, {} uploads, {} superseded)",
+                        self.draws as f32 / self.last.elapsed().as_secs_f32(),
+                        self.captures,
+                        self.uploads,
+                        self.superseded
                     );
-                    self.frames = 0;
-                    self.accepted = 0;
-                    self.dropped = 0;
+                    self.draws = 0;
+                    self.captures = 0;
+                    self.uploads = 0;
+                    self.superseded = 0;
                     self.last = Instant::now();
                 }
             }
@@ -454,7 +581,7 @@ fn parse_args() -> Options {
             }
             "--fps" => {
                 let fps: u32 = args[i + 1].parse().unwrap();
-                min_frame = Some(Duration::from_micros(1_000_000 / fps.max(1) as u64));
+                min_frame = Some(Duration::from_secs_f64(1.0 / fps.max(1) as f64));
                 i += 1
             }
             "--control" => {
@@ -501,10 +628,11 @@ fn main() {
         projector: None,
         control_error: None,
         last: Instant::now(),
-        frames: 0,
-        accepted: 0,
-        dropped: 0,
-        t_frame: Instant::now(),
+        draws: 0,
+        captures: 0,
+        uploads: 0,
+        superseded: 0,
+        next_draw: Instant::now(),
         needs_draw: false,
     };
     el.run_app(&mut app).unwrap();
@@ -515,72 +643,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_frame_before_the_cap_is_dropped_and_the_next_one_at_it_is_accepted() {
+    fn next_slot_stays_on_the_grid_when_a_frame_arrives_early() {
         let base = Instant::now();
         let min = Duration::from_millis(33);
-        let early = frame_step(
-            base + Duration::from_millis(20),
-            base,
-            Some(min),
-            true,
-            true,
-        );
-        assert!(!early.accept);
-        assert!(!early.draw);
-        let due = frame_step(base + min, base, Some(min), true, true);
-        assert!(due.accept);
-        assert!(due.draw);
-        assert_eq!(due.last_accept, base + min);
+        let now = base + Duration::from_millis(3);
+        assert_eq!(next_slot(base, min, now), base + min);
     }
 
     #[test]
-    fn a_dropped_frame_does_not_advance_the_clock() {
+    fn next_slot_does_not_burst_after_a_late_or_idle_region() {
         let base = Instant::now();
         let min = Duration::from_millis(33);
-        let dropped = frame_step(
-            base + Duration::from_millis(10),
-            base,
-            Some(min),
-            true,
-            true,
-        );
-        assert_eq!(dropped.last_accept, base);
-        // The next frame still waits from `base`, not from the dropped frame.
-        let still_early = frame_step(
-            base + Duration::from_millis(30),
-            dropped.last_accept,
-            Some(min),
-            true,
-            true,
-        );
-        assert!(!still_early.accept);
-        let due = frame_step(base + min, dropped.last_accept, Some(min), true, true);
-        assert!(due.accept);
+        // Exactly at the slot: start a fresh slot from now, not one from the
+        // old raster that would fire immediately.
+        assert_eq!(next_slot(base, min, base + min), base + min + min);
+        // A long idle region starts from now instead of replaying stale slots.
+        let now = base + Duration::from_secs(1);
+        assert_eq!(next_slot(base, min, now), now + min);
     }
 
     #[test]
-    fn an_uncapped_frame_is_accepted_immediately() {
+    fn next_slot_does_not_drift_over_sixty_slots() {
         let base = Instant::now();
-        let step = frame_step(base, base, None, true, true);
-        assert!(step.accept);
-        assert!(step.draw);
+        let min = Duration::from_micros(16_667); // 60 fps
+        let mut slot = base;
+        for step in 1..=60u32 {
+            // Each frame arrives a little after its slot, well within `min`.
+            let now = slot + Duration::from_micros(2_000);
+            slot = next_slot(slot, min, now);
+            assert_eq!(slot, base + min * step);
+        }
     }
 
     #[test]
-    fn a_hidden_frame_is_neither_uploaded_nor_drawn() {
-        let base = Instant::now();
-        let hidden = frame_step(base + Duration::from_secs(1), base, None, true, false);
-        assert!(!hidden.accept);
-        assert!(!hidden.draw);
-        assert_eq!(hidden.last_accept, base);
+    fn an_uncapped_visible_frame_is_uploaded_and_acked_immediately() {
+        assert_eq!(frame_action(true, true, false), FrameAction::Direct);
     }
 
     #[test]
-    fn a_stale_generation_frame_is_ignored() {
-        let base = Instant::now();
-        let stale = frame_step(base + Duration::from_secs(1), base, None, false, true);
-        assert!(!stale.accept);
-        assert!(!stale.draw);
-        assert_eq!(stale.last_accept, base);
+    fn a_hidden_frame_is_released_without_upload_or_pacing() {
+        assert_eq!(frame_action(true, false, false), FrameAction::Release);
+        assert_eq!(frame_action(true, false, true), FrameAction::Release);
+    }
+
+    #[test]
+    fn a_stale_generation_frame_is_ignored_completely() {
+        assert_eq!(frame_action(false, true, false), FrameAction::Stale);
+        assert_eq!(frame_action(false, true, true), FrameAction::Stale);
+    }
+
+    #[test]
+    fn a_capped_visible_frame_is_paced() {
+        assert_eq!(frame_action(true, true, true), FrameAction::Paced);
     }
 }
