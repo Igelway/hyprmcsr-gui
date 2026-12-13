@@ -69,6 +69,8 @@ struct App {
     control_error: Option<String>,
     last: Instant,
     frames: u32,
+    accepted: u32,
+    dropped: u32,
     t_frame: Instant,
     needs_draw: bool,
 }
@@ -229,6 +231,35 @@ impl App {
     }
 }
 
+/// What one captured frame does to the draw clock. Only an accepted frame
+/// advances `last_accept`; a frame dropped under the cap must not push the next
+/// accepted frame further out.
+#[derive(Debug, PartialEq, Eq)]
+struct FrameStep {
+    /// Upload the texture (and, being visible, draw it).
+    accept: bool,
+    /// Redraw now. A dropped frame never redraws.
+    draw: bool,
+    /// The clock to keep; unchanged unless the frame was accepted.
+    last_accept: Instant,
+}
+
+fn frame_step(
+    now: Instant,
+    last_accept: Instant,
+    min_frame: Option<Duration>,
+    current: bool,
+    visible: bool,
+) -> FrameStep {
+    let capped = min_frame.is_some_and(|min| now.duration_since(last_accept) < min);
+    let accept = current && !capped && visible;
+    FrameStep {
+        accept,
+        draw: accept,
+        last_accept: if accept { now } else { last_accept },
+    }
+}
+
 impl ApplicationHandler<Frame> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -295,13 +326,23 @@ impl ApplicationHandler<Frame> for App {
 
     fn user_event(&mut self, _el: &ActiveEventLoop, frame: Frame) {
         let current = frame.generation == self.generation;
-        let capped = self.min_frame.is_some_and(|d| self.t_frame.elapsed() < d);
-        if current && !capped {
+        let step = frame_step(
+            Instant::now(),
+            self.t_frame,
+            self.min_frame,
+            current,
+            self.visible,
+        );
+        if step.accept {
             if let Some(gfx) = self.gfx.as_mut() {
                 gfx.upload(&frame);
             }
-            self.needs_draw = self.visible;
+            self.needs_draw = true;
+            self.accepted += 1;
+        } else if current {
+            self.dropped += 1;
         }
+        self.t_frame = step.last_accept;
         // Release the frame's buffer (or let a stale thread notice that its
         // acknowledgement channel is gone) before any redraw.
         let ack = if current {
@@ -313,8 +354,7 @@ impl ApplicationHandler<Frame> for App {
         if let Some(ack) = ack {
             let _ = ack.send(());
         }
-        if self.needs_draw {
-            self.t_frame = Instant::now();
+        if step.draw {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -374,10 +414,14 @@ impl ApplicationHandler<Frame> for App {
                 self.frames += 1;
                 if self.last.elapsed().as_secs() >= 2 {
                     eprintln!(
-                        "{:.0} fps",
-                        self.frames as f32 / self.last.elapsed().as_secs_f32()
+                        "{:.0} fps ({} accepted, {} dropped)",
+                        self.frames as f32 / self.last.elapsed().as_secs_f32(),
+                        self.accepted,
+                        self.dropped
                     );
                     self.frames = 0;
+                    self.accepted = 0;
+                    self.dropped = 0;
                     self.last = Instant::now();
                 }
             }
@@ -458,8 +502,85 @@ fn main() {
         control_error: None,
         last: Instant::now(),
         frames: 0,
+        accepted: 0,
+        dropped: 0,
         t_frame: Instant::now(),
         needs_draw: false,
     };
     el.run_app(&mut app).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_before_the_cap_is_dropped_and_the_next_one_at_it_is_accepted() {
+        let base = Instant::now();
+        let min = Duration::from_millis(33);
+        let early = frame_step(
+            base + Duration::from_millis(20),
+            base,
+            Some(min),
+            true,
+            true,
+        );
+        assert!(!early.accept);
+        assert!(!early.draw);
+        let due = frame_step(base + min, base, Some(min), true, true);
+        assert!(due.accept);
+        assert!(due.draw);
+        assert_eq!(due.last_accept, base + min);
+    }
+
+    #[test]
+    fn a_dropped_frame_does_not_advance_the_clock() {
+        let base = Instant::now();
+        let min = Duration::from_millis(33);
+        let dropped = frame_step(
+            base + Duration::from_millis(10),
+            base,
+            Some(min),
+            true,
+            true,
+        );
+        assert_eq!(dropped.last_accept, base);
+        // The next frame still waits from `base`, not from the dropped frame.
+        let still_early = frame_step(
+            base + Duration::from_millis(30),
+            dropped.last_accept,
+            Some(min),
+            true,
+            true,
+        );
+        assert!(!still_early.accept);
+        let due = frame_step(base + min, dropped.last_accept, Some(min), true, true);
+        assert!(due.accept);
+    }
+
+    #[test]
+    fn an_uncapped_frame_is_accepted_immediately() {
+        let base = Instant::now();
+        let step = frame_step(base, base, None, true, true);
+        assert!(step.accept);
+        assert!(step.draw);
+    }
+
+    #[test]
+    fn a_hidden_frame_is_neither_uploaded_nor_drawn() {
+        let base = Instant::now();
+        let hidden = frame_step(base + Duration::from_secs(1), base, None, true, false);
+        assert!(!hidden.accept);
+        assert!(!hidden.draw);
+        assert_eq!(hidden.last_accept, base);
+    }
+
+    #[test]
+    fn a_stale_generation_frame_is_ignored() {
+        let base = Instant::now();
+        let stale = frame_step(base + Duration::from_secs(1), base, None, false, true);
+        assert!(!stale.accept);
+        assert!(!stale.draw);
+        assert_eq!(stale.last_accept, base);
+    }
 }
