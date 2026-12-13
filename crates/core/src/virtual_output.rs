@@ -47,6 +47,12 @@ pub fn ensure(
 
     if let Some(name) = configured_name(store)? {
         if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == name) {
+            // Reconfiguring an output that already has the requested mode
+            // rebuilds the compositor layout for nothing; skip it so repeated
+            // switches into the same virtual mode do no `apply_monitor`.
+            if mode_matches(monitor, width, height, refresh) {
+                return Ok(name);
+            }
             configure(hypr, &name, width, height, refresh, monitor.x)?;
             return Ok(name);
         }
@@ -108,22 +114,47 @@ fn size_matches(hypr: &Hyprland, name: &str, width: u32, height: u32) -> Result<
         }))
 }
 
+/// Whether a monitor is already at the requested mode. Rates compare with a
+/// small tolerance because Hyprland reports crystal-derived values (143.98,
+/// 59.94) for a nominal 144/60 request.
+fn mode_matches(monitor: &Monitor, width: u32, height: u32, refresh: f64) -> bool {
+    monitor.width.round() as u32 == width
+        && monitor.height.round() as u32 == height
+        && (monitor.scale - 1.0).abs() < 1e-6
+        && (monitor.refresh_rate - refresh).abs() <= 0.5
+}
+
 /// The recorded physical monitor as a name, resolved from the id in the state
 /// file (Hyprland's Lua dispatcher and `movewindow mon:` want a name).
 pub fn last_monitor_name(hypr: &Hyprland, store: &StateStore) -> Result<Option<String>> {
+    let Some(id) = recorded_last_monitor(store)? else {
+        return Ok(None);
+    };
+    Ok(resolve_last_monitor(&hypr.monitors()?, &id))
+}
+
+/// Like [`last_monitor_name`], but against an already-fetched monitor list.
+pub fn last_monitor_name_in(monitors: &[Monitor], store: &StateStore) -> Result<Option<String>> {
+    let Some(id) = recorded_last_monitor(store)? else {
+        return Ok(None);
+    };
+    Ok(resolve_last_monitor(monitors, &id))
+}
+
+fn recorded_last_monitor(store: &StateStore) -> Result<Option<String>> {
     let Some(id) = store.read(state::LAST_MONITOR)? else {
         return Ok(None);
     };
-    let id = id.trim();
-    if id.is_empty() {
-        return Ok(None);
-    }
+    let id = id.trim().to_string();
+    Ok((!id.is_empty()).then_some(id))
+}
+
+fn resolve_last_monitor(monitors: &[Monitor], id: &str) -> Option<String> {
     // A stored headless output is never a place to return the game to; older
     // state files may still carry one.
-    Ok(hypr
-        .monitor_by_id_or_name(id)?
+    crate::hyprland::monitor_in(monitors, id)
         .filter(|monitor| !crate::projector_process::is_headless(&monitor.name))
-        .map(|monitor| monitor.name))
+        .map(|monitor| monitor.name.clone())
 }
 
 /// Moves the game window off the virtual output and removes it. Used on session
@@ -181,8 +212,9 @@ pub fn next_position(monitors: &[Monitor]) -> f64 {
 }
 
 /// Refresh rate for the virtual output: the monitor the game was on, else 60.
-pub fn refresh_for(hypr: &Hyprland, origin: Option<&str>) -> f64 {
-    let monitors = hypr.monitors().unwrap_or_default();
+/// Takes an already-fetched monitor list so the caller can reuse one query for
+/// the origin lookup and the refresh.
+pub fn refresh_for(monitors: &[Monitor], origin: Option<&str>) -> f64 {
     for name in [origin].into_iter().flatten() {
         if let Some(monitor) = monitors.iter().find(|monitor| monitor.name == name) {
             if monitor.refresh_rate > 1.0 {
@@ -293,9 +325,84 @@ mod tests {
             }
         }
         let hypr = Hyprland::with_runner(crate::hyprland::IpcMode::Lua, Box::new(Fake));
-        assert_eq!(refresh_for(&hypr, Some("DP-2")), 60.0);
-        assert_eq!(refresh_for(&hypr, Some("DP-9")), 144.0);
-        assert_eq!(refresh_for(&hypr, Some("missing")), 60.0);
-        assert_eq!(refresh_for(&hypr, None), 60.0);
+        let monitors = hypr.monitors().unwrap();
+        assert_eq!(refresh_for(&monitors, Some("DP-2")), 60.0);
+        assert_eq!(refresh_for(&monitors, Some("DP-9")), 144.0);
+        assert_eq!(refresh_for(&monitors, Some("missing")), 60.0);
+        assert_eq!(refresh_for(&monitors, None), 60.0);
+    }
+
+    #[test]
+    fn an_output_with_the_requested_mode_is_not_reconfigured() {
+        use std::sync::{Arc, Mutex};
+
+        struct Fake(Arc<Mutex<Vec<String>>>);
+        impl crate::hyprland::HyprctlRunner for Fake {
+            fn run(&self, args: &[String]) -> Result<String> {
+                self.0.lock().unwrap().push(args.join(" "));
+                Ok(r#"[
+                    {"id":0,"name":"DP-2","x":0,"y":0,"width":1920,"height":1080,"scale":1,"refreshRate":60},
+                    {"id":3,"name":"HEADLESS-1","x":3000,"y":0,"width":384,"height":16384,"scale":1,"refreshRate":144.006}
+                ]"#
+                .to_string())
+            }
+        }
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let hypr =
+            Hyprland::with_runner(crate::hyprland::IpcMode::Lua, Box::new(Fake(calls.clone())));
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::state::StateStore::new(dir.path());
+        store.write(state::VIRTUAL_OUTPUT, "HEADLESS-1").unwrap();
+
+        // Already 384x16384 at a nominal 144 Hz: reuse it without an
+        // `apply_monitor` (which would rebuild the layout).
+        assert_eq!(
+            ensure(&hypr, &store, 384, 16384, 144.0).unwrap(),
+            "HEADLESS-1"
+        );
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|call| !call.contains("hl.monitor")),
+            "{:?}",
+            calls.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_size_or_rate_change_reconfigures_the_output() {
+        use std::sync::{Arc, Mutex};
+
+        struct Fake(Arc<Mutex<Vec<String>>>);
+        impl crate::hyprland::HyprctlRunner for Fake {
+            fn run(&self, args: &[String]) -> Result<String> {
+                self.0.lock().unwrap().push(args.join(" "));
+                Ok(r#"[
+                    {"id":0,"name":"DP-2","x":0,"y":0,"width":1920,"height":1080,"scale":1,"refreshRate":60},
+                    {"id":3,"name":"HEADLESS-1","x":3000,"y":0,"width":384,"height":16384,"scale":1,"refreshRate":60}
+                ]"#
+                .to_string())
+            }
+        }
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let hypr =
+            Hyprland::with_runner(crate::hyprland::IpcMode::Lua, Box::new(Fake(calls.clone())));
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::state::StateStore::new(dir.path());
+        store.write(state::VIRTUAL_OUTPUT, "HEADLESS-1").unwrap();
+
+        // A different requested rate must still reconfigure.
+        ensure(&hypr, &store, 384, 16384, 144.0).unwrap();
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.contains("hl.monitor")),
+            "{:?}",
+            calls.lock().unwrap()
+        );
     }
 }
