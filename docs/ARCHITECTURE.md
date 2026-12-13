@@ -28,7 +28,7 @@ Same table as `AGENTS.md`, with the details that are easy to get wrong:
 | Offset / anchor placement | `projector::scaled_offset`, `projector::anchored_dst` | Offset is 1080p pixels scaled by `monitorH/1080`. The GUI’s only inverse is `offset_for_anchor` / `to_1080p` in `projector_editor.rs`. |
 | Game-reserve policy | `projector::reserved_game_rect` (via `game_rect`) | Virtual mode reserves the band only when `game` is shown; on the game’s own monitor the window rect; else nothing. |
 | Projector monitor target | `projector_process::resolve_projector_monitor_name` | The one resolver for `game`, `other` and explicit names/indices; the daemon and the GUI preview both call it. Never returns a headless output; `other` is `None` when there is no second enabled output. |
-| virtualOutput inheritance | `config::effective_virtual_output` | Mode value wins, else profile default, else off — shared by runtime, validation and GUI. |
+| virtualOutput inheritance | `config::effective_virtual_output` + `Profile::virtual_output` | Mode value wins, else profile default, else off (`effective_virtual_output`). `Profile::virtual_output` additionally gates the result on the global projector switch: with `projector.enabled = false` it returns `false`, while the raw per-mode `virtualOutput` values stay in the profile. Runtime, validation and the GUI all use this resolver. |
 | GUI scale / client options | `projector::effective_gui_scale`, `max_gui_scale`, `ClientOptions` | `0`/auto starts at the window maximum then clamps down; `forceUnicodeFont` raises an odd scale to even. |
 | Geometry calculator/report | `projector_calc::calculate` | Composes only `effective_gui_scale`, `reserved_game_rect`, `widget_specs`, `place`, `control` and `free_regions`; it reports their result, it is no second formula. |
 
@@ -45,6 +45,10 @@ re-deriving it in a second place is the bug. `scripts/check-canonical.sh` fails
   helper instead of re-deriving the placement.
 - **Game-reserve `if`/`else` copied** (#138) → `reserved_game_rect`.
 - **virtualOutput inheritance copied** (#137) → `effective_virtual_output`.
+- **Global projector switch ignored by virtualOutput** (#164) → call
+  `Profile::virtual_output`, which returns `false` while the projector is off;
+  do not read `modeSwitch.*.virtualOutput` directly for the runtime or the GUI
+  preview.
 - **Reference ↔ mode mapping re-derived** → one `map_reference_region` (and
   `mode_to_reference_region` for guides/seeding); the GUI stores `reference` +
   `RegionMapping` and only draws the result. `scripts/check-canonical.sh`
