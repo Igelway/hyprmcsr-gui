@@ -218,8 +218,13 @@ impl Profile {
     }
 
     /// Whether a mode moves the game to the headless output, with or without a
-    /// viewer window.
+    /// viewer window. The global projector switch gates this: while it is off
+    /// no mode uses a virtual output, but the raw per-mode values stay in the
+    /// profile so turning the projector back on restores them.
     pub fn virtual_output(&self, mode: &str) -> bool {
+        if !self.projector_settings().enabled() {
+            return false;
+        }
         let mode_value = self
             .mode_switch
             .modes
@@ -1452,6 +1457,11 @@ pub fn validate_profile(profile: &Profile) -> Result<Vec<String>> {
 /// cannot see what OBS records; it only warns (Rules v8 §A.2 needs the run
 /// itself).
 fn virtual_output_warning(profile: &Profile) -> Option<String> {
+    // The global projector switch gates virtual outputs, so an off projector
+    // cannot move the game off a physical monitor and needs no recording hint.
+    if !profile.projector_settings().enabled() {
+        return None;
+    }
     let default = profile.mode_switch.default.virtual_output;
     let virtual_output = default == Some(true)
         || profile
@@ -2510,6 +2520,19 @@ mod tests {
                 .any(|warning| warning.contains("obs-gamecapture"))
         );
 
+        // A disabled projector gates the virtual output, so no hint either.
+        let mut profile = virtual_mode();
+        profile.projector = Some(ProjectorConfig {
+            enabled: Some(false),
+            ..ProjectorConfig::default()
+        });
+        assert!(
+            !validate_profile(&profile)
+                .unwrap()
+                .iter()
+                .any(|warning| warning.contains("obs-gamecapture"))
+        );
+
         // No managed wrapper: hyprmcsr cannot know what the launcher starts.
         let warnings = validate_profile(&virtual_mode()).unwrap();
         assert!(
@@ -2828,6 +2851,70 @@ mod tests {
         // A mode without a setup shows nothing; the default virtual output does
         // not invent widgets.
         assert!(profile.projector_setup("boat").is_none());
+    }
+
+    #[test]
+    fn the_global_projector_switch_gates_a_mode_virtual_output() {
+        let mut profile = Profile {
+            mode_switch: ModeSwitch {
+                modes: BTreeMap::from([(
+                    "boat-eye".to_string(),
+                    ModeConfig {
+                        size: Some("384x16384".into()),
+                        virtual_output: Some(true),
+                        ..ModeConfig::default()
+                    },
+                )]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        };
+        // An absent projector block means on.
+        assert!(profile.virtual_output("boat-eye"));
+
+        profile.projector = Some(ProjectorConfig {
+            enabled: Some(false),
+            ..ProjectorConfig::default()
+        });
+        assert!(!profile.virtual_output("boat-eye"));
+        // The raw per-mode value is untouched; re-enabling restores the mode.
+        assert_eq!(
+            profile.mode_switch.modes["boat-eye"].virtual_output,
+            Some(true)
+        );
+
+        profile.projector = Some(ProjectorConfig::default());
+        assert!(profile.virtual_output("boat-eye"));
+    }
+
+    #[test]
+    fn the_global_projector_switch_gates_the_default_virtual_output() {
+        let mut profile = Profile {
+            mode_switch: ModeSwitch {
+                default: ModeConfig {
+                    virtual_output: Some(true),
+                    ..ModeConfig::default()
+                },
+                modes: BTreeMap::from([(
+                    "boat".to_string(),
+                    ModeConfig {
+                        size: Some("384x16384".into()),
+                        ..ModeConfig::default()
+                    },
+                )]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        };
+        assert!(profile.virtual_output("boat"));
+
+        profile.projector = Some(ProjectorConfig {
+            enabled: Some(false),
+            ..ProjectorConfig::default()
+        });
+        assert!(!profile.virtual_output("boat"));
+        // The default value survives the switch.
+        assert_eq!(profile.mode_switch.default.virtual_output, Some(true));
     }
 
     #[test]

@@ -1027,6 +1027,8 @@ impl Tab {
         self.detail_form = WidgetDetailForm::default();
         self.preview_selected = None;
         self.default_virtual_output = profile.mode_switch.default.virtual_output.unwrap_or(false);
+        // Set the switch before rebuilding drafts: effective_virtual reads it.
+        self.enabled = settings.enabled();
         self.editor_open = false;
         self.editor_snapshot = None;
         self.region_open = false;
@@ -1059,7 +1061,6 @@ impl Tab {
         if !self.mode_drafts.contains_key(&self.mode) {
             self.mode = self.mode_drafts.keys().next().cloned().unwrap_or_default();
         }
-        self.enabled = profile.projector_settings().enabled();
 
         if editor_was_open && self.mode_drafts.contains_key(&self.mode) {
             // The editor window is still on screen after the reload. Keep it
@@ -1090,7 +1091,11 @@ impl Tab {
     }
 
     fn effective_virtual(&self, draft: &ModeDraft) -> bool {
-        effective_virtual_output(draft.virtual_output, Some(self.default_virtual_output))
+        // The global switch gates the effective value at runtime, so the preview
+        // and validation must treat every mode as using a physical monitor while
+        // the projector is off. The draft's raw value is left untouched.
+        self.enabled
+            && effective_virtual_output(draft.virtual_output, Some(self.default_virtual_output))
     }
 
     /// Read `guiScale`/`forceUnicodeFont` from the profile's Minecraft root so
@@ -4890,6 +4895,37 @@ mod tests {
             data.config.as_ref().unwrap().mode_switch.modes["boat"].virtual_output,
             None
         );
+    }
+
+    #[test]
+    fn the_global_switch_gates_the_previewed_virtual_output() {
+        let data_profile = Profile {
+            mode_switch: ModeSwitch {
+                modes: BTreeMap::from([(
+                    "boat".to_string(),
+                    ModeConfig {
+                        size: Some("384x16384".into()),
+                        virtual_output: Some(true),
+                        ..ModeConfig::default()
+                    },
+                )]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        };
+        let mut data = data_with(data_profile);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        assert!(tab.effective_virtual(&tab.mode_drafts["boat"]));
+
+        let mut shared = Shared::default();
+        let _ = update(&mut tab, Message::Toggle(false), &mut data, &mut shared);
+        assert!(!tab.effective_virtual(&tab.mode_drafts["boat"]));
+        // The draft's raw value survives toggling the global switch off.
+        assert_eq!(tab.mode_drafts["boat"].virtual_output, Some(true));
+
+        let _ = update(&mut tab, Message::Toggle(true), &mut data, &mut shared);
+        assert!(tab.effective_virtual(&tab.mode_drafts["boat"]));
     }
 
     #[test]
