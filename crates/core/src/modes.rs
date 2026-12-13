@@ -1,4 +1,5 @@
-use std::time::SystemTime;
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime};
 
 use tracing::{info, warn};
 
@@ -15,6 +16,39 @@ use crate::virtual_output;
 /// GL max texture size. Minecraft renders into a framebuffer of the window
 /// size in physical pixels, so a mode that needs more than this crashes.
 const MAX_PHYSICAL_SIZE: f64 = 16384.0;
+
+/// Opt-in timing for the mode-switch path, enabled with
+/// `HYPRMCSR_SWITCH_TRACE=1`. When off it records one `Instant` and formats
+/// nothing: every `mark` is a single boolean check.
+struct SwitchTrace {
+    start: Instant,
+    enabled: bool,
+}
+
+impl SwitchTrace {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            enabled: switch_trace_enabled(),
+        }
+    }
+
+    /// Monotonic milliseconds since the switch started, emitted as one line per
+    /// step so a caller can see where the time went. Plain stderr (not `tracing`)
+    /// so the opt-in trace also works from a bare example without a subscriber;
+    /// the daemon's stderr is already redirected to `daemon.log`.
+    fn mark(&self, step: &'static str) {
+        if self.enabled {
+            let elapsed_ms = self.start.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("hyprmcsr switch trace: {step} at {elapsed_ms:.3} ms");
+        }
+    }
+}
+
+fn switch_trace_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| matches!(std::env::var("HYPRMCSR_SWITCH_TRACE").as_deref(), Ok("1")))
+}
 
 /// A mode that puts the game on the headless output (`virtualOutput`).
 fn is_virtual(profile: &Profile, mode: &str) -> bool {
@@ -46,6 +80,29 @@ fn remember_last_physical_monitor(
     if projector_process::is_headless(&monitor.name) {
         return Ok(());
     }
+    store_last_monitor(store, id, &monitor)
+}
+
+/// Like [`remember_last_physical_monitor`], but against an already-fetched
+/// monitor list. A failed lookup is not an error here either.
+fn remember_last_physical_monitor_in(
+    monitors: &[Monitor],
+    store: &StateStore,
+    monitor_id: Option<&str>,
+) -> Result<()> {
+    let Some(id) = monitor_id.filter(|id| !id.trim().is_empty()) else {
+        return Ok(());
+    };
+    let Some(monitor) = crate::hyprland::monitor_in(monitors, id) else {
+        return Ok(());
+    };
+    if projector_process::is_headless(&monitor.name) {
+        return Ok(());
+    }
+    store_last_monitor(store, id, monitor)
+}
+
+fn store_last_monitor(store: &StateStore, id: &str, monitor: &Monitor) -> Result<()> {
     let stored = if monitor.id.is_empty() {
         id
     } else {
@@ -122,6 +179,8 @@ fn switch_impl(
     env_base: &ChildEnv,
     exact: bool,
 ) -> Result<ModeOutcome> {
+    let trace = SwitchTrace::new();
+    trace.mark("start");
     if !force {
         let snapshot = store.snapshot()?;
         let live = read_live(snapshot.minecraft_root.as_deref().map(std::path::Path::new));
@@ -146,9 +205,9 @@ fn switch_impl(
         .window_address()?
         .filter(|value| !value.is_empty())
         .ok_or(Error::WindowNotFound)?;
-    if !hypr.window_exists(&window_address)? {
-        return Err(Error::WindowNotFound);
-    }
+    let client = hypr.window(&window_address)?.ok_or(Error::WindowNotFound)?;
+    trace.mark("window_resolved");
+    let origin_monitor = client.monitor.clone();
 
     let previous = store.current_mode()?;
     let next = if exact {
@@ -175,9 +234,6 @@ fn switch_impl(
         })?;
     validate_size(size)?;
 
-    let client = hypr.window(&window_address)?.ok_or(Error::WindowNotFound)?;
-    let origin_monitor = client.monitor.clone();
-
     // A virtual viewer puts the game on a headless output the size of the mode.
     // Move first, then measure: the resize and its scale must use the monitor
     // the window ends up on, not the one it came from.
@@ -192,18 +248,26 @@ fn switch_impl(
 
     let mut moved_to_output = None;
     if let Some((w, h)) = virtual_size {
+        // One monitor query for the origin name and the refresh it carries;
+        // `ensure` still fetches its own list because it may have to create an
+        // output first.
+        let origin_monitors = hypr.monitors()?;
         let origin_name = origin_monitor
             .as_deref()
-            .and_then(|id| hypr.monitor_by_id_or_name(id).ok().flatten())
-            .map(|monitor| monitor.name);
-        let refresh = virtual_output::refresh_for(hypr, origin_name.as_deref());
+            .and_then(|id| crate::hyprland::monitor_in(&origin_monitors, id))
+            .map(|monitor| monitor.name.clone());
+        let refresh = virtual_output::refresh_for(&origin_monitors, origin_name.as_deref());
         let output = virtual_output::ensure(hypr, store, w, h, refresh)?;
+        trace.mark("virtual_output.ensure");
         // Remember the physical monitor on the switch *into* the virtual mode:
         // once the window is there, its monitor is the headless output. On a
         // virtual→virtual switch the origin is already headless and is ignored,
-        // keeping the earlier physical monitor.
-        remember_last_physical_monitor(hypr, store, origin_monitor.as_deref())?;
+        // keeping the earlier physical monitor. The pre-`ensure` list is still
+        // valid: creating the headless output does not move a physical monitor.
+        remember_last_physical_monitor_in(&origin_monitors, store, origin_monitor.as_deref())?;
+        trace.mark("remember_monitor");
         hypr.move_window_to_monitor(&window_address, &output)?;
+        trace.mark("move_window");
         info!(output = %output, "game window moved to the virtual output");
         moved_to_output = Some(output);
     } else if previous_virtual {
@@ -218,6 +282,7 @@ fn switch_impl(
             Ok(None) => warn!("no physical monitor recorded to leave the virtual output"),
             Err(err) => warn!(%err, "could not resolve the physical monitor"),
         }
+        trace.mark("leave_virtual");
     }
 
     let client = hypr.window(&window_address)?.ok_or(Error::WindowNotFound)?;
@@ -227,6 +292,7 @@ fn switch_impl(
     let monitor = hypr
         .monitor_by_id_or_name(monitor_id)?
         .ok_or_else(|| Error::Mode(format!("monitor {monitor_id:?} not found")))?;
+    trace.mark("monitor.query");
     let placement;
     let (width, height) = if size == "fullscreen" {
         let (w, h) = monitor.logical_size();
@@ -283,10 +349,13 @@ fn switch_impl(
         let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
         log_failures("onExit", &results);
     }
+    trace.mark("hooks.exit");
 
     store.set_current_mode(&next)?;
+    trace.mark("mode.persisted");
 
     hypr.focus_window(&window_address)?;
+    trace.mark("focus");
     if let Err(err) = hypr.resize_and_place(&window_address, width, height, placement) {
         // The window is already on the virtual output; do not leave it there
         // where the user cannot see it.
@@ -297,10 +366,13 @@ fn switch_impl(
         }
         return Err(err);
     }
+    trace.mark("resize_and_place");
     if let Some(value) = &sensitivity {
         hypr.set_sensitivity(value)?;
+        trace.mark("sensitivity");
     }
     hypr.focus_window(&window_address)?;
+    trace.mark("focus_restored");
 
     // On the virtual output the window's monitor is the headless output; the
     // last physical monitor was recorded when the mode was entered.
@@ -311,17 +383,20 @@ fn switch_impl(
     // The projector window was mapped once at session start and is never
     // touched here: entering a mode only rewrites its control file.
     {
+        trace.mark("update_projector.start");
+        // One monitor query serves the game-monitor lookup, the projector
+        // target resolution and the projector monitor itself.
+        let monitors = hypr.monitors().unwrap_or_default();
         let game_monitor = if target_virtual {
-            virtual_output::last_monitor_name(hypr, store)
+            virtual_output::last_monitor_name_in(&monitors, store)
                 .ok()
                 .flatten()
         } else {
-            client.monitor.as_deref().and_then(|monitor_id| {
-                hypr.monitor_by_id_or_name(monitor_id)
-                    .ok()
-                    .flatten()
-                    .map(|monitor| monitor.name)
-            })
+            client
+                .monitor
+                .as_deref()
+                .and_then(|monitor_id| crate::hyprland::monitor_in(&monitors, monitor_id))
+                .map(|monitor| monitor.name.clone())
         };
         // Where the window really is: Hyprland centres it in the usable area,
         // so a bar (waybar) shifts it away from the monitor centre.
@@ -333,7 +408,7 @@ fn switch_impl(
         update_projector(
             profile,
             &next,
-            hypr,
+            &monitors,
             store,
             size,
             target_virtual,
@@ -341,12 +416,15 @@ fn switch_impl(
             &monitor,
             window_at,
         );
+        trace.mark("update_projector.done");
     }
+    trace.mark("control_written");
 
     hook_env.insert("CURRENT_MODE", &next);
     let commands = hooks(profile, &next, true);
     let results = run_commands(&commands, &hook_env, None, None, RunMode::Detached);
     log_failures("onEnter", &results);
+    trace.mark("hooks.enter");
     // `width`/`height` are the requested logical window size; `size` stays the
     // configured game pixel size that hooks and the GUI know.
     info!(
@@ -358,6 +436,7 @@ fn switch_impl(
         exact,
         "mode applied"
     );
+    trace.mark("end");
     Ok(ModeOutcome {
         changed: previous != next,
         previous,
@@ -480,7 +559,7 @@ pub fn hooks(profile: &Profile, mode: &str, entering: bool) -> Vec<crate::config
 fn update_projector(
     profile: &Profile,
     mode: &str,
-    hypr: &Hyprland,
+    monitors: &[Monitor],
     store: &StateStore,
     size: &str,
     virtual_mode: bool,
@@ -516,13 +595,20 @@ fn update_projector(
         );
     }
     let settings = profile.projector_settings();
-    let Some(monitor_name) =
-        projector_process::resolve_projector_monitor(&settings, profile, hypr, game_monitor)
-    else {
+    let configured_game_monitor = profile
+        .monitors
+        .as_ref()
+        .and_then(|monitors| monitors.game_monitor());
+    let Some(monitor_name) = projector_process::resolve_projector_monitor_name(
+        settings.monitor(),
+        monitors,
+        configured_game_monitor,
+        game_monitor,
+    ) else {
         warn!(mode, "no monitor to show the projector on");
         return;
     };
-    let Some(monitor) = hypr.monitor_by_id_or_name(&monitor_name).ok().flatten() else {
+    let Some(monitor) = crate::hyprland::monitor_in(monitors, &monitor_name) else {
         warn!(monitor = %monitor_name, "projector monitor not found");
         return;
     };

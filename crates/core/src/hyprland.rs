@@ -392,10 +392,7 @@ impl Hyprland {
     }
 
     pub fn monitor_by_id_or_name(&self, id_or_name: &str) -> Result<Option<Monitor>> {
-        Ok(self
-            .monitors()?
-            .into_iter()
-            .find(|monitor| monitor.id == id_or_name || monitor.name == id_or_name))
+        Ok(monitor_in(&self.monitors()?, id_or_name).cloned())
     }
 
     pub fn monitor_for_window(&self, address: &str) -> Result<Option<Monitor>> {
@@ -895,6 +892,14 @@ fn format_number(value: f64) -> String {
     } else {
         value.to_string()
     }
+}
+
+/// Finds a monitor by its numeric id or its output name in an already-fetched
+/// list. Callers that need several lookups fetch `monitors -j` once.
+pub fn monitor_in<'a>(monitors: &'a [Monitor], id_or_name: &str) -> Option<&'a Monitor> {
+    monitors
+        .iter()
+        .find(|monitor| monitor.id == id_or_name || monitor.name == id_or_name)
 }
 
 pub fn parse_clients(raw: &str) -> Result<Vec<Client>> {
