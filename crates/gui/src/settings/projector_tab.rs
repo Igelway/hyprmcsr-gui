@@ -1539,17 +1539,53 @@ impl Tab {
         })
     }
 
+    /// The widgets the region picker can edit and delete: every widget the mode
+    /// shows (except the fixed `game`) plus every custom definition, even one
+    /// that is currently not in the mode's widget list.
+    fn region_widget_choices(&self) -> Vec<String> {
+        let Some(draft) = self.active_draft() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = Vec::new();
+        for widget in &draft.widgets {
+            if widget.name != "game" && !names.contains(&widget.name) {
+                names.push(widget.name.clone());
+            }
+        }
+        for custom in &draft.custom {
+            let name = custom.name.trim();
+            if !name.is_empty() && name != "game" && !names.iter().any(|known| known == name) {
+                names.push(name.to_string());
+            }
+        }
+        names
+    }
+
     fn load_region_form(&mut self, data: &Data, monitors: &[MonitorInfo], name: &str) {
         let Some(draft) = self.active_draft() else {
             self.region_form = RegionForm::default();
             return;
         };
-        let Some(widget) = draft.widgets.iter().find(|widget| widget.name == name) else {
+        let widget = draft.widgets.iter().find(|widget| widget.name == name);
+        let custom = draft.custom.iter().find(|custom| custom.name == name);
+        if widget.is_none() && custom.is_none() {
             self.region_form = RegionForm::default();
             return;
+        }
+        // A custom definition may exist without being in the mode's widget
+        // list (unchecked). It is still editable/deletable here; the reference
+        // and placement then come from the definition.
+        let resolved = match widget {
+            Some(widget) => projector::resolve_reference(widget, custom),
+            None => custom.and_then(|custom| {
+                custom.reference.map(|reference| {
+                    let mapping = custom
+                        .reference_mapping
+                        .unwrap_or_else(|| RegionMapping::for_widget(name));
+                    (reference, mapping)
+                })
+            }),
         };
-        let custom = draft.custom.iter().find(|custom| custom.name == name);
-        let resolved = projector::resolve_reference(widget, custom);
         let mapping = resolved
             .map(|(_, mapping)| mapping)
             .unwrap_or_else(|| RegionMapping::for_widget(name));
@@ -1560,9 +1596,12 @@ impl Tab {
         let reference_rect = match resolved {
             Some((reference_rect, _)) => reference_rect,
             None => {
-                let mode_src = self
-                    .region_source_rect(data, monitors, name)
-                    .unwrap_or([0, 0, 100, 100]);
+                let mode_src = if widget.is_some() {
+                    self.region_source_rect(data, monitors, name)
+                } else {
+                    custom.map(|custom| custom.src)
+                }
+                .unwrap_or([0, 0, 100, 100]);
                 let (geometry, gui_scale) = self.preview_geometry(data, monitors);
                 projector::mode_to_reference_region(
                     [
@@ -1586,18 +1625,34 @@ impl Tab {
             reference_rect[2] as i32,
             reference_rect[3] as i32,
         ];
+        let anchor = widget
+            .and_then(|widget| widget.anchor)
+            .or_else(|| custom.map(|custom| custom.anchor));
+        let offset = widget
+            .and_then(|widget| widget.offset)
+            .or_else(|| custom.and_then(|custom| custom.offset));
+        let zoom = widget
+            .and_then(|widget| widget.zoom)
+            .or_else(|| custom.and_then(|custom| custom.zoom));
+        let size = widget.and_then(|widget| widget.size);
+        let cursor = widget
+            .and_then(|widget| widget.cursor)
+            .or_else(|| custom.and_then(|custom| custom.cursor));
+        let overlay_width = widget
+            .and_then(|widget| widget.overlay_width)
+            .or_else(|| custom.and_then(|custom| custom.overlay_width));
         self.region_form = RegionForm {
             new: false,
             name: name.to_string(),
             src: rect_text(Some(src)),
             source_anchor,
             mapping,
-            anchor: AnchorChoice::from_anchor(widget.anchor),
-            offset: pair_text(widget.offset),
-            zoom: zoom_text(widget.zoom),
-            size: zoom_text(widget.size),
-            cursor: CursorChoice::from_option(widget.cursor),
-            overlay_width: uint_text(widget.overlay_width),
+            anchor: AnchorChoice::from_anchor(anchor),
+            offset: pair_text(offset),
+            zoom: zoom_text(zoom),
+            size: zoom_text(size),
+            cursor: CursorChoice::from_option(cursor),
+            overlay_width: uint_text(overlay_width),
         };
         self.region_widget = name.to_string();
     }
@@ -2666,19 +2721,25 @@ impl Tab {
                 Task::none()
             }
             Message::RegionDelete(name) => {
+                if hyprmcsr_core::projector::BUILTIN_WIDGETS.contains(&name.as_str()) {
+                    self.region_error = Some(
+                        "Built-in preset widgets cannot be deleted here; turn them off in the \
+                         projector editor instead."
+                            .into(),
+                    );
+                    return Task::none();
+                }
                 self.region_error = None;
                 self.delete_custom_widget(&name);
-                if self.region_widget == name {
-                    self.region_widget.clear();
+                if self.preview_selected.as_deref() == Some(name.as_str()) {
+                    self.preview_selected = None;
                 }
-                if let Some(first) = self
-                    .active_draft()
-                    .and_then(|draft| draft.widgets.first())
-                    .map(|widget| widget.name.clone())
-                {
-                    self.load_region_form(data, monitors, &first);
-                } else {
-                    self.region_form = RegionForm::default();
+                match self.region_widget_choices().into_iter().next() {
+                    Some(next) => self.load_region_form(data, monitors, &next),
+                    None => {
+                        self.region_widget.clear();
+                        self.region_form = RegionForm::default();
+                    }
                 }
                 Task::none()
             }
@@ -2992,11 +3053,7 @@ impl Tab {
         .padding(6)
         .style(style::inset);
 
-        let names: Vec<String> = draft
-            .widget_names()
-            .into_iter()
-            .filter(|name| name != "game")
-            .collect();
+        let names = self.region_widget_choices();
         let current = if names.iter().any(|name| name == &self.region_widget) {
             Some(self.region_widget.clone())
         } else {
@@ -3097,30 +3154,47 @@ impl Tab {
             .spacing(10)
             .width(Length::Fill);
 
-        let mut right = column![
-            row![
-                column![
-                    t_muted("Edit widget"),
-                    pick_list(
-                        names.clone(),
-                        current.clone(),
-                        Message::RegionWidgetSelected
-                    )
-                    .width(Length::Fill)
-                    .style(style::dropdown)
-                    .menu_style(style::dropdown_menu),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
+        let mut widget_actions = row![
+            column![
+                t_muted("Edit widget"),
+                pick_list(
+                    names.clone(),
+                    current.clone(),
+                    Message::RegionWidgetSelected
+                )
+                .width(Length::Fill)
+                .style(style::dropdown)
+                .menu_style(style::dropdown_menu),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                t_muted(" "),
+                button(text("New custom"))
+                    .on_press(Message::RegionNew)
+                    .style(style::primary_button),
+            ]
+            .spacing(4),
+        ]
+        .spacing(8);
+        // Only custom widgets can be removed here; the preset/built-in
+        // widgets stay part of the mode and are toggled in the projector
+        // editor instead.
+        if !self.region_form.new && is_custom {
+            widget_actions = widget_actions.push(
                 column![
                     t_muted(" "),
-                    button(text("New custom"))
-                        .on_press(Message::RegionNew)
-                        .style(style::primary_button),
+                    delete_button(
+                        "Remove this widget from the mode.",
+                        Message::RegionDelete(self.region_widget.clone()),
+                    ),
                 ]
                 .spacing(4),
-            ]
-            .spacing(8),
+            );
+        }
+
+        let mut right = column![
+            widget_actions,
             name_field,
             column![
                 t_muted("Source rect (x,y,w,h) in reference pixels"),
@@ -7152,5 +7226,108 @@ mod tests {
         let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
         assert!(tab.is_region_picker_open());
         assert_eq!(tab.region_form.src, "10, 20, 30, 40");
+    }
+    fn mode_with_hidden_custom() -> ModeConfig {
+        ModeConfig {
+            size: Some("1920x1080".into()),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "pie".into(),
+                    ..ProjectorWidget::default()
+                }],
+                custom: vec![custom_widget("clock")],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_picker_dropdown_lists_hidden_custom_widgets_too() {
+        let mut data = data_with(profile_with_modes(&[("flat", mode_with_hidden_custom())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let choices = tab.region_widget_choices();
+        // The shown built-in and the unused custom definition are both listed;
+        // the fixed `game` widget is not.
+        assert!(choices.contains(&"pie".to_string()), "{choices:?}");
+        assert!(choices.contains(&"clock".to_string()), "{choices:?}");
+        assert!(!choices.contains(&"game".to_string()), "{choices:?}");
+
+        // A hidden custom definition can be loaded and edited, seeded from its
+        // own `src` while it is not in the widget list.
+        let _ = update(
+            &mut tab,
+            Message::RegionWidgetSelected("clock".into()),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.region_widget, "clock");
+        assert_eq!(tab.region_form.src, "0, 0, 50, 20");
+        assert!(
+            tab.mode_drafts["flat"]
+                .custom
+                .iter()
+                .any(|c| c.name == "clock")
+        );
+    }
+
+    #[test]
+    fn a_builtin_preset_widget_cannot_be_deleted_from_the_picker() {
+        let mut data = data_with(profile_with_modes(&[(
+            "flat",
+            sized_mode("1920x1080", "pie"),
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert_eq!(tab.region_widget, "pie");
+        let _ = update(
+            &mut tab,
+            Message::RegionDelete("pie".into()),
+            &mut data,
+            &mut shared,
+        );
+        // The built-in stays part of the mode; the picker reports why.
+        assert_eq!(tab.mode_drafts["flat"].widget_names(), ["pie"]);
+        assert!(tab.region_widget_choices().contains(&"pie".to_string()));
+        assert!(
+            tab.region_error
+                .as_deref()
+                .is_some_and(|error| error.contains("cannot be deleted")),
+            "{:?}",
+            tab.region_error
+        );
+        assert!(tab.is_region_picker_open());
+    }
+
+    #[test]
+    fn a_hidden_custom_widget_can_be_deleted_from_the_picker() {
+        let mut data = data_with(profile_with_modes(&[("flat", mode_with_hidden_custom())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionDelete("clock".into()),
+            &mut data,
+            &mut shared,
+        );
+        assert!(
+            tab.mode_drafts["flat"]
+                .custom
+                .iter()
+                .all(|custom| custom.name != "clock")
+        );
+        // The shown pie widget is untouched.
+        assert_eq!(tab.mode_drafts["flat"].widget_names(), ["pie"]);
+        assert!(!tab.region_widget_choices().contains(&"clock".to_string()));
     }
 }

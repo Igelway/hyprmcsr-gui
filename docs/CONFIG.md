@@ -426,9 +426,13 @@ region picker for the source crop, placement and custom widgets. The region
 picker is not reachable from inside the projector editor, so there is no second
 entry point. The region picker is the **only** place to create, rename,
 duplicate or delete a custom widget and to edit its `src`, placement, `cursor`
-and `overlayWidth`; the projector editor keeps only widget selection, the
-template, placement/size and the per-widget `src`/`anchor`/`offset`/`zoom`
-details. `game` is centred and blocked in the picker, so its `cursor` stays an
+and `overlayWidth`, and it can remove a custom widget from the mode. Built-in
+preset widgets cannot be deleted there; toggle them in the projector editor's
+widget selection instead. Its **Edit widget** dropdown lists every shown widget
+plus every custom definition, including one that is currently unchecked and
+therefore not in the mode's widget list; `game` stays fixed. The projector
+editor keeps only widget selection, the template, placement/size and the
+per-widget `src`/`anchor`/`offset`/`zoom` details. `game` is centred and blocked in the picker, so its `cursor` stays an
 editor-only capture option. The tab itself shows no inline preview, no layout
 selector, no background field and no custom-widget form; those moved into the
 two windows to keep the tab short. `projectorLayout` still exists in the schema
