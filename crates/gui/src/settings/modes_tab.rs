@@ -174,6 +174,82 @@ impl Tab {
         self.binds = Some(binds);
     }
 
+    /// Whether any of the three Modes editors holds an unsaved draft. An open
+    /// editor that still matches the profile is not dirty.
+    pub fn has_unsaved_changes(&self, data: &Data) -> bool {
+        self.mode_form_dirty(data) || self.custom_form_dirty(data) || self.toggle_key_dirty(data)
+    }
+
+    pub(crate) fn mode_form_dirty(&self, data: &Data) -> bool {
+        let Some(original) = self.mode_form.original.as_deref() else {
+            return !self.mode_form.name.is_empty()
+                || !self.mode_form.size.is_empty()
+                || !self.mode_form.sensitivity.is_empty()
+                || !self.mode_form.hotkey.is_empty();
+        };
+        let Some(profile) = data.config.as_ref() else {
+            return true;
+        };
+        let Some(mode) = profile.mode_switch.modes.get(original) else {
+            return true;
+        };
+        let saved_hotkey = self
+            .binds
+            .as_ref()
+            .and_then(|binds| binds.mode_switch.get(original))
+            .cloned()
+            .unwrap_or_default();
+        self.mode_form.name != original
+            || self.mode_form.size != mode.size.clone().unwrap_or_default()
+            || self.mode_form.sensitivity != sensitivity_text(mode.sensitivity.as_ref())
+            || self.mode_form.hotkey != saved_hotkey
+    }
+
+    pub(crate) fn custom_form_dirty(&self, data: &Data) -> bool {
+        let Some(original) = self.custom_form.original.as_deref() else {
+            return !self.custom_form.key.is_empty()
+                || !self.custom_form.commands.text().trim().is_empty();
+        };
+        let Some(profile) = data.config.as_ref() else {
+            return true;
+        };
+        let Some(commands) = profile.binds.custom.get(original) else {
+            return true;
+        };
+        self.custom_form.key != original
+            || self.custom_form.commands.text() != commands_text(commands)
+    }
+
+    pub(crate) fn toggle_key_dirty(&self, data: &Data) -> bool {
+        let saved = self
+            .binds
+            .as_ref()
+            .and_then(|binds| binds.toggle_binds.clone())
+            .or_else(|| {
+                data.config
+                    .as_ref()
+                    .and_then(|profile| profile.binds.toggle_binds.clone())
+            })
+            .unwrap_or_default();
+        self.toggle_key.trim() != saved.trim()
+    }
+
+    /// Reset the editors to the saved profile without writing anything.
+    pub fn discard(&mut self, data: &Data) {
+        self.mode_form = ModeForm::default();
+        self.custom_form = CustomBindForm::default();
+        self.toggle_key = self
+            .binds
+            .as_ref()
+            .and_then(|binds| binds.toggle_binds.clone())
+            .or_else(|| {
+                data.config
+                    .as_ref()
+                    .and_then(|profile| profile.binds.toggle_binds.clone())
+            })
+            .unwrap_or_default();
+    }
+
     pub fn rows(&self, data: &Data) -> Vec<ModeRow> {
         let mut rows = Vec::new();
         let Some(profile) = &data.config else {

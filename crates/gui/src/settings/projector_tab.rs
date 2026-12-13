@@ -2242,10 +2242,15 @@ impl Tab {
     }
 
     /// Whether pressing Save would write anything: the global on/off toggle, a
-    /// changed monitor/FPS, or an edited per-mode draft. Drives the disabled
-    /// Save button so an unchanged page cannot be saved by accident.
-    fn has_unsaved_changes(&self, data: &Data) -> bool {
-        if self.toggle_unsaved(data) || self.mode_drafts.values().any(|draft| draft.dirty) {
+    /// changed monitor/FPS, an edited per-mode draft, or an open editor /
+    /// region picker whose edits belong to this tab. Drives the disabled Save
+    /// button and the Settings close prompt.
+    pub fn has_unsaved_changes(&self, data: &Data) -> bool {
+        if self.editor_open
+            || self.region_open
+            || self.toggle_unsaved(data)
+            || self.mode_drafts.values().any(|draft| draft.dirty)
+        {
             return true;
         }
         self.global_output_dirty(data)
@@ -2307,6 +2312,15 @@ impl Tab {
             self.editor_snapshot = self.active_draft().cloned().map(|draft| (mode, draft));
         }
         self.select_first_widget();
+    }
+
+    /// Drop every unsaved projector edit back to the saved profile.
+    pub fn discard(&mut self, data: &Data) {
+        if data.config.is_none() {
+            self.reset();
+            return;
+        }
+        self.revert_to_persisted(data);
     }
 
     pub fn update(

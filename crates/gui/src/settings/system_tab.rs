@@ -8,6 +8,9 @@ use crate::ui::{card, t_muted, t_ok, tip};
 use hyprmcsr_core::config::{Profile, WorldCleanup};
 use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport, Request, VersionReport};
 
+pub(crate) const DEFAULT_WORLD_REGEX: &str = "^Random Speedrun ";
+pub(crate) const DEFAULT_WORLD_KEEP: &str = "50";
+
 #[derive(Default)]
 pub struct Tab {
     pub audio: Option<AudioStatusReport>,
@@ -66,13 +69,38 @@ impl Tab {
         let Some(profile) = config else {
             return;
         };
-        let Some(cleanup) = profile.effective_world_cleanup() else {
-            self.world_cleanup_enabled = false;
-            return;
+        match profile.effective_world_cleanup() {
+            Some(cleanup) => {
+                self.world_cleanup_enabled = cleanup.enabled();
+                self.world_regex = cleanup.regex().to_string();
+                self.world_keep = cleanup.keep().to_string();
+            }
+            None => {
+                self.world_cleanup_enabled = false;
+                self.world_regex = DEFAULT_WORLD_REGEX.to_string();
+                self.world_keep = DEFAULT_WORLD_KEEP.to_string();
+            }
+        }
+    }
+
+    pub fn has_unsaved_changes(&self, data: &Data) -> bool {
+        let Some(profile) = data.config.as_ref() else {
+            return false;
         };
-        self.world_cleanup_enabled = cleanup.enabled();
-        self.world_regex = cleanup.regex().to_string();
-        self.world_keep = cleanup.keep().to_string();
+        let Some(cleanup) = profile.effective_world_cleanup() else {
+            if self.world_cleanup_enabled {
+                return true;
+            }
+            // An empty field is still the untouched default for a profile
+            // without a cleanup block.
+            let regex_default =
+                self.world_regex.is_empty() || self.world_regex == DEFAULT_WORLD_REGEX;
+            let keep_default = self.world_keep.is_empty() || self.world_keep == DEFAULT_WORLD_KEEP;
+            return !regex_default || !keep_default;
+        };
+        self.world_cleanup_enabled != cleanup.enabled()
+            || self.world_regex != cleanup.regex()
+            || self.world_keep != cleanup.keep().to_string()
     }
 
     pub fn update(

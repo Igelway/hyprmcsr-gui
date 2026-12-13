@@ -96,6 +96,8 @@ pub struct Tab {
     pub config: Monitors,
     pub editor: Editor,
     pub json: text_editor::Content,
+    /// The config as last loaded/saved, used for dirty detection and Discard.
+    baseline: Option<Value>,
 }
 
 impl Default for Tab {
@@ -105,6 +107,7 @@ impl Default for Tab {
             config: Monitors::defaults(),
             editor: Editor::default(),
             json: text_editor::Content::new(),
+            baseline: None,
         }
     }
 }
@@ -338,6 +341,33 @@ impl Tab {
         *self = Self::default();
     }
 
+    pub fn has_unsaved_changes(&self) -> bool {
+        let Some(baseline) = &self.baseline else {
+            return false;
+        };
+        serde_json::to_value(&self.config).ok().as_ref() != Some(baseline)
+    }
+
+    /// Restore the editor to the config captured at the last load/save.
+    pub fn discard(&mut self) {
+        let Some(baseline) = self.baseline.clone() else {
+            return;
+        };
+        let Ok(config) = serde_json::from_value::<Monitors>(baseline) else {
+            return;
+        };
+        self.config = config;
+        self.editor.start = outputs_from_config_layout(self.config.start_layout.as_ref());
+        self.editor.restore = outputs_from_config_layout(self.config.restore_layout.as_ref());
+        if let Some(data) = self.data.as_ref() {
+            ensure_connected(&mut self.editor.start, &data.monitors);
+            ensure_connected(&mut self.editor.restore, &data.monitors);
+        }
+        self.editor.message.clear();
+        self.sync_monitor_json();
+        self.refresh_selected_inputs();
+    }
+
     pub fn load(&mut self, data: MonitorData) {
         let saved = data.config.is_some();
         // Merge the saved override onto the defaults at the transport boundary,
@@ -370,6 +400,7 @@ impl Tab {
 
         self.config = config;
         self.sync_monitor_layouts();
+        self.baseline = serde_json::to_value(&self.config).ok();
         self.editor.message = data
             .error
             .clone()

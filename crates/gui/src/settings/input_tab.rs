@@ -375,6 +375,24 @@ fn settings_message(message: Message) -> app::Message {
 }
 
 impl Tab {
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.dirty
+    }
+
+    /// Drop the editor draft. The shared Kanata config is re-read from the
+    /// daemon on the next status load.
+    pub fn discard(&mut self) {
+        self.editor = None;
+        self.picker = None;
+        self.pending_import = None;
+        self.message = None;
+        self.import_status = None;
+        self.import_error = false;
+        self.check = None;
+        self.initialized = false;
+        self.dirty = false;
+    }
+
     /// The profile changed. The Kanata config itself is shared by every profile,
     /// so unsaved editor changes are kept instead of being dropped silently.
     /// Without unsaved changes the tab is reloaded from the shared file and the
