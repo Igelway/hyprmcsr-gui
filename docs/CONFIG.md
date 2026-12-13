@@ -310,6 +310,12 @@ In the GUI this per-mode switch lives on the Projector tab, next to that mode's
 widgets and layout. The Modes tab edits only size, sensitivity and hotkey and
 leaves an existing `virtualOutput` untouched, also when a mode is renamed.
 
+The global projector switch (`projector.enabled`, below) also gates the virtual
+output: while it is off no mode uses a virtual output, so the game stays on the
+physical monitor even in a mode whose `virtualOutput` is `true`. The raw value
+stays in the profile, so turning the projector back on restores the behaviour
+without re-editing the modes.
+
 - One output is reused for all virtual modes; a mode with a different size
   reconfigures it. It is placed to the right of every enabled output, with a gap
   so the pointer cannot walk onto it. Scale is always 1, so a mode size is
@@ -369,7 +375,9 @@ Only an explicit `false` is persisted; turning the projector back on removes the
 key again. While it is `false`, no projector window starts and every mode's
 setup looks absent to the runtime, but nothing is rewritten: widgets, positions,
 `background` and `custom` widgets of every mode stay in the profile exactly as
-they were.
+they were. The same switch also disables every mode's effective virtual output
+(see §Virtual output above): the game stays on the physical monitor even where
+`virtualOutput` is `true`, and those raw values stay in the profile.
 
 A mode owns its complete projector state with
 `modeSwitch.modes.<mode>.projector`:
