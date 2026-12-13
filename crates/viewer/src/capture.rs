@@ -3,14 +3,14 @@
 //! region per pane group; both go through [`Target`].
 
 use std::ffi::CString;
-use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::time::{Duration, Instant};
 
 use memmap2::MmapMut;
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1;
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use winit::event_loop::EventLoopProxy;
@@ -36,6 +36,88 @@ pub struct Frame {
 pub struct Target {
     pub rect: Rect,
     pub cursor: bool,
+}
+
+/// Bounds for the wait between output checks while a capture output does not
+/// exist yet. Fine-grained enough to pick up a just-created headless output
+/// promptly, but not a busy loop.
+const OUTPUT_WAIT_FLOOR_MS: u64 = 2;
+const OUTPUT_WAIT_CAP_MS: u64 = 20;
+
+/// What the output wait loop does after a check.
+#[derive(Debug, PartialEq, Eq)]
+enum OutputWait {
+    /// The output is present: leave the wait loop.
+    Proceed,
+    /// Not there yet: block this long before checking again.
+    Retry(Duration),
+}
+
+/// Backs off from 2 ms to at most 20 ms between output checks, so an output
+/// that appears late is picked up quickly instead of at 250 ms granularity.
+fn next_output_wait(found: bool, attempt: u32) -> OutputWait {
+    if found {
+        return OutputWait::Proceed;
+    }
+    let millis = (1u64 << attempt.min(5)).clamp(OUTPUT_WAIT_FLOOR_MS, OUTPUT_WAIT_CAP_MS);
+    OutputWait::Retry(Duration::from_millis(millis))
+}
+
+/// How long the frame wait may block before it re-checks the target channel.
+/// A retarget or a dropped sender is therefore noticed within one tick instead
+/// of waiting for the next damage event. Frames themselves stay damage-driven.
+const WAIT_TICK_MS: i32 = 16;
+
+/// What [`wait_frame`] observed while waiting for a frame.
+enum Wait {
+    /// Keep waiting; an event may have been dispatched.
+    Continue,
+    /// The viewer sent a different target: abandon this frame.
+    Retarget(Target),
+    /// The viewer dropped the target channel: the thread is done.
+    Closed,
+}
+
+/// Waits up to one tick for Wayland events, dispatching pending ones first.
+/// Checking `targets` each tick is what lets a retarget interrupt a
+/// `copy_with_damage` wait that has no damage to complete it.
+fn wait_frame(
+    queue: &mut EventQueue<CaptureState>,
+    state: &mut CaptureState,
+    conn: &Connection,
+    targets: &Receiver<Target>,
+) -> Result<Wait, ()> {
+    if queue.dispatch_pending(state).map_err(|_| ())? > 0 {
+        return Ok(Wait::Continue);
+    }
+    match targets.try_recv() {
+        Ok(next) => return Ok(Wait::Retarget(next)),
+        Err(TryRecvError::Disconnected) => return Ok(Wait::Closed),
+        Err(TryRecvError::Empty) => {}
+    }
+    // The copy request must reach the compositor before we wait for its
+    // answer; `blocking_dispatch` used to flush for us.
+    conn.flush().map_err(|_| ())?;
+    let Some(guard) = queue.prepare_read() else {
+        // Events were queued by another reader; dispatch them next round.
+        return Ok(Wait::Continue);
+    };
+    let mut poll_fd = libc::pollfd {
+        fd: guard.connection_fd().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut poll_fd, 1, WAIT_TICK_MS) };
+    if ready < 0 {
+        return Err(());
+    }
+    if ready == 0 {
+        // Timed out: drop the guard (cancels the prepared read) and let the
+        // caller re-check the target channel.
+        return Ok(Wait::Continue);
+    }
+    guard.read().map_err(|_| ())?;
+    Ok(Wait::Continue)
 }
 
 /// The capture rectangle on an output of `output` pixels, clamped to it.
@@ -257,6 +339,7 @@ fn make_buffer(
 /// steady state uses `copy_with_damage`, so frames arrive only when the content
 /// changes. A capture output that does not exist yet (the headless output is
 /// created on the first Boat Eye switch) is retried instead of exiting.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     proxy: EventLoopProxy<Frame>,
     output_name: String,
@@ -264,6 +347,8 @@ pub fn run(
     region: usize,
     targets: Receiver<Target>,
     ack_rx: Receiver<()>,
+    trace: bool,
+    t0: Instant,
 ) {
     let mut target = match targets.recv() {
         Ok(target) => target,
@@ -276,6 +361,13 @@ pub fn run(
             std::process::exit(1);
         }
     };
+    if trace {
+        crate::trace::log(
+            t0,
+            "connect done",
+            format_args!("region {region} output {output_name:?}"),
+        );
+    }
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let mut state = CaptureState::new();
@@ -301,6 +393,7 @@ pub fn run(
         }
     };
     let mut announced_missing = false;
+    let mut attempt = 0u32;
     while state.output_by_name(&output_name).is_none() {
         if !announced_missing {
             eprintln!(
@@ -314,16 +407,27 @@ pub fn run(
             eprintln!("Wayland roundtrip failed while waiting for {output_name:?}");
             return;
         }
-        if state.output_by_name(&output_name).is_some() {
-            break;
-        }
-        match targets.recv_timeout(Duration::from_millis(250)) {
-            Ok(next) => target = next,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+        match next_output_wait(state.output_by_name(&output_name).is_some(), attempt) {
+            OutputWait::Proceed => break,
+            OutputWait::Retry(delay) => match targets.recv_timeout(delay) {
+                Ok(next) => {
+                    target = next;
+                    attempt = 0;
+                }
+                Err(RecvTimeoutError::Timeout) => attempt += 1,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
         }
     }
     let output = state.output_by_name(&output_name).cloned().unwrap();
+    if trace {
+        let (w, h) = output.size.unwrap_or((0, 0));
+        crate::trace::log(
+            t0,
+            "output found",
+            format_args!("region {region} {output_name:?} {w}x{h}"),
+        );
+    }
     if output.scale != 1 {
         eprintln!(
             "warning: capture output {} has scale {}; the capture region assumes scale 1",
@@ -334,7 +438,7 @@ pub fn run(
 
     let mut buffer: Option<Buffer> = None;
     let mut first_of_region = true;
-    loop {
+    'capture: loop {
         if let Ok(next) = targets.try_recv() {
             if next != target {
                 target = next;
@@ -397,9 +501,21 @@ pub fn run(
             frame.copy_with_damage(&buffer.wl);
         }
         while !state.ready && !state.failed {
-            if queue.blocking_dispatch(&mut state).is_err() {
-                eprintln!("Wayland dispatch failed");
-                return;
+            match wait_frame(&mut queue, &mut state, &conn, &targets) {
+                Ok(Wait::Continue) => {}
+                Ok(Wait::Retarget(next)) => {
+                    // The region changed while this copy was waiting for
+                    // damage. Cancel it and start over with the new target.
+                    frame.destroy();
+                    target = next;
+                    first_of_region = true;
+                    continue 'capture;
+                }
+                Ok(Wait::Closed) => return,
+                Err(()) => {
+                    eprintln!("Wayland dispatch failed");
+                    return;
+                }
             }
         }
         frame.destroy();
@@ -407,6 +523,13 @@ pub fn run(
             eprintln!("capture frame failed (copy); retrying");
             std::thread::sleep(Duration::from_millis(100));
             continue;
+        }
+        if first_of_region && trace {
+            crate::trace::log(
+                t0,
+                "first frame copied",
+                format_args!("region {region} {}x{}", buffer.w, buffer.h),
+            );
         }
         first_of_region = false;
 
@@ -433,6 +556,37 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn a_found_output_proceeds_immediately() {
+        assert_eq!(next_output_wait(true, 0), OutputWait::Proceed);
+        assert_eq!(next_output_wait(true, 9), OutputWait::Proceed);
+    }
+
+    #[test]
+    fn a_missing_output_retries_with_a_bounded_fine_grained_delay() {
+        let delays: Vec<Duration> = (0..8)
+            .map(|attempt| match next_output_wait(false, attempt) {
+                OutputWait::Retry(delay) => delay,
+                OutputWait::Proceed => panic!("a missing output must retry"),
+            })
+            .collect();
+        assert!(
+            delays
+                .iter()
+                .all(|delay| *delay >= Duration::from_millis(OUTPUT_WAIT_FLOOR_MS))
+        );
+        assert!(
+            delays
+                .iter()
+                .all(|delay| *delay <= Duration::from_millis(OUTPUT_WAIT_CAP_MS))
+        );
+        assert!(delays.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(
+            delays.last(),
+            Some(&Duration::from_millis(OUTPUT_WAIT_CAP_MS))
+        );
     }
 
     #[test]
