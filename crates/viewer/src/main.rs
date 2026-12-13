@@ -9,6 +9,7 @@ mod capture;
 mod control;
 mod eyezoom;
 mod gfx;
+mod trace;
 
 use std::ffi::CString;
 use std::num::NonZeroU32;
@@ -50,6 +51,8 @@ struct Running {
     /// Per region: an upload is waiting for the next draw. Only feeds the
     /// `superseded` counter; cleared on every draw.
     uploaded: Vec<bool>,
+    /// Trace only: no frame of this set has been uploaded yet.
+    first_upload: bool,
 }
 
 /// The last valid control file and the captures it asked for.
@@ -58,6 +61,48 @@ struct Projector {
     control: Control,
     plan: Plan,
     running: Option<Running>,
+}
+
+/// The capture inputs that decide whether the running threads can be reused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CaptureKey {
+    output: String,
+    size: Option<[u32; 2]>,
+    regions: Vec<Region>,
+}
+
+/// What `ensure_captures` must do to make the threads match the control file.
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureUpdate {
+    /// Already matches: same output, size and regions.
+    Keep,
+    /// Same output and size with the same region count: send new targets to the
+    /// running threads instead of reconnecting them.
+    Retarget,
+    /// Different output, size or region count: replace the whole set.
+    Rebuild,
+    /// Nothing to capture: stop the threads.
+    Stop,
+}
+
+/// The capture-set transition this control change needs. Only a region change
+/// on the same output and size can reuse the connections; everything else
+/// (first start, output change, size change, region count change) rebuilds.
+fn capture_update(current: Option<&CaptureKey>, desired: Option<&CaptureKey>) -> CaptureUpdate {
+    match (current, desired) {
+        (None, None) => CaptureUpdate::Keep,
+        (Some(_), None) => CaptureUpdate::Stop,
+        (None, Some(_)) => CaptureUpdate::Rebuild,
+        (Some(current), Some(desired)) if current == desired => CaptureUpdate::Keep,
+        (Some(current), Some(desired))
+            if current.output == desired.output
+                && current.size == desired.size
+                && current.regions.len() == desired.regions.len() =>
+        {
+            CaptureUpdate::Retarget
+        }
+        (Some(_), Some(_)) => CaptureUpdate::Rebuild,
+    }
 }
 
 struct App {
@@ -83,6 +128,11 @@ struct App {
     /// Global draw slot. Uploads are never dropped, only the redraw is paced.
     next_draw: Instant,
     needs_draw: bool,
+    /// Monotonic process start, for the opt-in trace.
+    t0: Instant,
+    trace: bool,
+    /// Trace only: the first draw after a capture-set change is still pending.
+    await_first_draw: bool,
 }
 
 impl App {
@@ -95,6 +145,13 @@ impl App {
         };
         if self.projector.as_ref().is_some_and(|p| p.text == text) {
             return;
+        }
+        if self.trace {
+            trace::log(
+                self.t0,
+                "control change",
+                format_args!("{} bytes", text.len()),
+            );
         }
         match Control::parse(&text) {
             Ok(control) => {
@@ -140,44 +197,115 @@ impl App {
         }
     }
 
-    /// Starts, restarts or stops the capture threads so that they match the
-    /// current control file. Nothing is captured while the projector is hidden.
+    /// Starts, restarts, retargets or stops the capture threads so that they
+    /// match the current control file. Nothing is captured while the projector
+    /// is hidden.
     fn ensure_captures(&mut self) {
         let Some(projector) = self.projector.as_ref() else {
             return;
         };
-        let desired = if projector.control.wants_capture() {
-            Some((
-                projector.control.capture.clone().unwrap_or_default(),
-                projector.control.capture_size,
-                projector.plan.regions.clone(),
-            ))
-        } else {
-            None
-        };
-        let same = match (&projector.running, &desired) {
-            (None, None) => true,
-            (Some(running), Some((capture, size, regions))) => {
-                &running.capture == capture
-                    && &running.capture_size == size
-                    && &running.regions == regions
+        let current = projector.running.as_ref().map(|running| CaptureKey {
+            output: running.capture.clone(),
+            size: running.capture_size,
+            regions: running.regions.clone(),
+        });
+        let desired = projector.control.wants_capture().then(|| CaptureKey {
+            output: projector.control.capture.clone().unwrap_or_default(),
+            size: projector.control.capture_size,
+            regions: projector.plan.regions.clone(),
+        });
+        match capture_update(current.as_ref(), desired.as_ref()) {
+            CaptureUpdate::Keep => {}
+            CaptureUpdate::Stop => {
+                // Dropping the senders ends the running threads.
+                if let Some(projector) = self.projector.as_mut() {
+                    projector.running = None;
+                }
+                if self.trace {
+                    trace::log(
+                        self.t0,
+                        "capture stop",
+                        format_args!("projector hidden or no panes"),
+                    );
+                }
             }
-            _ => false,
-        };
-        if same {
-            return;
+            CaptureUpdate::Retarget => {
+                self.retarget_captures(desired.expect("retarget implies a desired set"))
+            }
+            CaptureUpdate::Rebuild => {
+                self.rebuild_captures(desired.expect("rebuild implies a desired set"))
+            }
         }
-        // Dropping the senders ends the running threads.
+    }
+
+    /// Same capture output and size with the same number of regions: keep the
+    /// Wayland connections and only send new targets. `capture::run` resets
+    /// `first_of_region`, so the next capture is a plain `copy` and the new
+    /// region shows up without a reconnect or a roundtrip.
+    fn retarget_captures(&mut self, desired: CaptureKey) {
+        let now = Instant::now();
+        let region_count = desired.regions.len();
+        if self.trace {
+            trace::log(
+                self.t0,
+                "capture retarget",
+                format_args!("{region_count} regions on {:?}", desired.output),
+            );
+        }
+        let Some(running) = self
+            .projector
+            .as_mut()
+            .and_then(|projector| projector.running.as_mut())
+        else {
+            return;
+        };
+        // Queue the new targets before releasing held acks: a thread blocked in
+        // `ack_rx.recv()` then picks the new target on its next loop instead of
+        // capturing the old region once more.
+        for (sender, region) in running.targets.iter().zip(&desired.regions) {
+            let _ = sender.send(Target {
+                rect: region.rect,
+                cursor: region.cursor,
+            });
+        }
+        for (region, pending) in running.pending.iter_mut().enumerate() {
+            if *pending {
+                let _ = running.acks[region].send(());
+                *pending = false;
+            }
+        }
+        running.regions = desired.regions;
+        // The first capture of every region may start immediately.
+        running.next = vec![now; region_count];
+        running.uploaded.fill(false);
+        running.first_upload = false;
+        self.next_draw = now;
+        self.await_first_draw = true;
+    }
+
+    /// Different capture output, size or region count: replace the whole set.
+    fn rebuild_captures(&mut self, desired: CaptureKey) {
+        let CaptureKey {
+            output,
+            size,
+            regions,
+        } = desired;
+        // Dropping the senders ends the previous threads before the new ones
+        // start.
         if let Some(projector) = self.projector.as_mut() {
             projector.running = None;
         }
-        let Some((capture, capture_size, regions)) = desired else {
-            return;
-        };
         self.generation += 1;
         let generation = self.generation;
         let now = Instant::now();
         let region_count = regions.len();
+        if self.trace {
+            trace::log(
+                self.t0,
+                "capture rebuild start",
+                format_args!("{region_count} regions on {output:?} size {size:?}"),
+            );
+        }
         let mut targets = Vec::new();
         let mut acks = Vec::new();
         for (index, region) in regions.iter().enumerate() {
@@ -188,17 +316,21 @@ impl App {
                 cursor: region.cursor,
             });
             let proxy = self.proxy.clone();
-            let output = capture.clone();
+            let output = output.clone();
+            let trace = self.trace;
+            let t0 = self.t0;
             std::thread::spawn(move || {
-                capture::run(proxy, output, generation, index, target_rx, ack_rx)
+                capture::run(
+                    proxy, output, generation, index, target_rx, ack_rx, trace, t0,
+                )
             });
             targets.push(target);
             acks.push(ack);
         }
         if let Some(projector) = self.projector.as_mut() {
             projector.running = Some(Running {
-                capture,
-                capture_size,
+                capture: output,
+                capture_size: size,
                 regions,
                 targets,
                 acks,
@@ -206,9 +338,11 @@ impl App {
                 // The first capture may start immediately.
                 next: vec![now; region_count],
                 uploaded: vec![false; region_count],
+                first_upload: false,
             });
         }
         self.next_draw = now;
+        self.await_first_draw = true;
     }
 
     fn ack(&self, region: usize) -> Option<Sender<()>> {
@@ -257,6 +391,21 @@ impl App {
             window.request_redraw();
         }
         self.next_draw = next_slot(self.next_draw, min, now);
+    }
+
+    fn note_first_upload(&mut self, region: usize) {
+        if let Some(running) = self
+            .projector
+            .as_mut()
+            .and_then(|projector| projector.running.as_mut())
+        {
+            if !running.first_upload {
+                running.first_upload = true;
+                if self.trace {
+                    trace::log(self.t0, "first upload", format_args!("region {region}"));
+                }
+            }
+        }
     }
 
     /// Marks every region's uploaded texture as drawn, for the `superseded`
@@ -404,6 +553,7 @@ impl ApplicationHandler<Frame> for App {
                     gfx.upload(&frame);
                 }
                 self.uploads += 1;
+                self.note_first_upload(region);
                 self.needs_draw = true;
                 let ack = self.ack(region);
                 drop(frame);
@@ -423,6 +573,7 @@ impl ApplicationHandler<Frame> for App {
                     gfx.upload(&frame);
                 }
                 self.uploads += 1;
+                self.note_first_upload(region);
                 self.needs_draw = true;
                 if let Some(running) = self
                     .projector
@@ -537,6 +688,12 @@ impl ApplicationHandler<Frame> for App {
                 }
                 self.clear_uploaded();
                 self.draws += 1;
+                if self.await_first_draw {
+                    self.await_first_draw = false;
+                    if self.trace {
+                        trace::log(self.t0, "first draw", format_args!("{} panes", panes.len()));
+                    }
+                }
                 if self.last.elapsed().as_secs() >= 2 {
                     eprintln!(
                         "{:.0} fps ({} captures, {} uploads, {} superseded)",
@@ -612,6 +769,8 @@ fn parse_args() -> Options {
 
 fn main() {
     let options = parse_args();
+    let t0 = Instant::now();
+    let trace = trace::enabled();
     let el = EventLoop::<Frame>::with_user_event().build().unwrap();
     el.set_control_flow(ControlFlow::Wait);
     let mut app = App {
@@ -634,6 +793,9 @@ fn main() {
         superseded: 0,
         next_draw: Instant::now(),
         needs_draw: false,
+        t0,
+        trace,
+        await_first_draw: false,
     };
     el.run_app(&mut app).unwrap();
 }
@@ -695,5 +857,86 @@ mod tests {
     #[test]
     fn a_capped_visible_frame_is_paced() {
         assert_eq!(frame_action(true, true, true), FrameAction::Paced);
+    }
+
+    fn key(output: &str, size: Option<[u32; 2]>, regions: Vec<Region>) -> CaptureKey {
+        CaptureKey {
+            output: output.to_string(),
+            size,
+            regions,
+        }
+    }
+
+    fn region(x: i32, y: i32) -> Region {
+        Region {
+            rect: Rect {
+                x,
+                y,
+                w: 384,
+                h: 1080,
+            },
+            cursor: false,
+        }
+    }
+
+    #[test]
+    fn first_start_rebuilds() {
+        let desired = key("HEADLESS-1", Some([384, 16384]), vec![region(0, 0)]);
+        assert_eq!(capture_update(None, Some(&desired)), CaptureUpdate::Rebuild);
+    }
+
+    #[test]
+    fn same_output_with_new_regions_retargets_without_reconnecting() {
+        let current = key("HEADLESS-1", Some([384, 16384]), vec![region(0, 0)]);
+        let desired = key("HEADLESS-1", Some([384, 16384]), vec![region(0, 100)]);
+        assert_eq!(
+            capture_update(Some(&current), Some(&desired)),
+            CaptureUpdate::Retarget
+        );
+    }
+
+    #[test]
+    fn an_output_change_rebuilds() {
+        let current = key("DP-1", Some([2560, 1440]), vec![region(0, 0)]);
+        let desired = key("DP-2", Some([2560, 1440]), vec![region(0, 0)]);
+        assert_eq!(
+            capture_update(Some(&current), Some(&desired)),
+            CaptureUpdate::Rebuild
+        );
+    }
+
+    #[test]
+    fn a_size_change_rebuilds() {
+        let current = key("HEADLESS-1", Some([384, 16384]), vec![region(0, 0)]);
+        let desired = key("HEADLESS-1", Some([1920, 1080]), vec![region(0, 0)]);
+        assert_eq!(
+            capture_update(Some(&current), Some(&desired)),
+            CaptureUpdate::Rebuild
+        );
+    }
+
+    #[test]
+    fn a_region_count_change_rebuilds() {
+        let current = key("DP-1", Some([2560, 1440]), vec![region(0, 0)]);
+        let desired = key(
+            "DP-1",
+            Some([2560, 1440]),
+            vec![region(0, 0), region(0, 100)],
+        );
+        assert_eq!(
+            capture_update(Some(&current), Some(&desired)),
+            CaptureUpdate::Rebuild
+        );
+    }
+
+    #[test]
+    fn identical_sets_are_kept_and_an_empty_desire_stops() {
+        let current = key("DP-1", Some([2560, 1440]), vec![region(0, 0)]);
+        assert_eq!(
+            capture_update(Some(&current), Some(&current)),
+            CaptureUpdate::Keep
+        );
+        assert_eq!(capture_update(Some(&current), None), CaptureUpdate::Stop);
+        assert_eq!(capture_update(None, None), CaptureUpdate::Keep);
     }
 }
