@@ -131,12 +131,122 @@ struct SaveSnapshot {
     config: Option<Profile>,
 }
 
+/// What the user chose in the unsaved-changes dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// What a close request should do, given whether drafts exist and the user's
+/// choice. Kept pure so the three outcomes are easy to test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseDecision {
+    Close,
+    Ask,
+    Save,
+    Stay,
+}
+
+pub fn close_decision(dirty: bool, choice: Option<CloseChoice>) -> CloseDecision {
+    match choice {
+        None if dirty => CloseDecision::Ask,
+        None => CloseDecision::Close,
+        Some(CloseChoice::Save) if dirty => CloseDecision::Save,
+        Some(CloseChoice::Save) => CloseDecision::Close,
+        Some(CloseChoice::Discard) => CloseDecision::Close,
+        Some(CloseChoice::Cancel) => CloseDecision::Stay,
+    }
+}
+
+/// One tab save as part of the close dialog's Save-all. Config-writing steps run
+/// first so a later full-profile write cannot clobber an earlier one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveStep {
+    Advanced,
+    Projector,
+    ModesMode,
+    ModesCustom,
+    System,
+    Profile,
+    Monitors,
+    Input,
+    ModesToggle,
+}
+
+impl SaveStep {
+    fn tab(self) -> SettingsTab {
+        match self {
+            SaveStep::Advanced => SettingsTab::Advanced,
+            SaveStep::Projector => SettingsTab::Projector,
+            SaveStep::ModesMode | SaveStep::ModesCustom | SaveStep::ModesToggle => {
+                SettingsTab::Modes
+            }
+            SaveStep::System => SettingsTab::System,
+            SaveStep::Profile => SettingsTab::Profile,
+            SaveStep::Monitors => SettingsTab::Monitors,
+            SaveStep::Input => SettingsTab::Input,
+        }
+    }
+
+    /// The `settings::Message::Done` action string this step produces, or
+    /// `None` for a tab that reports completion with its own message.
+    fn action(self) -> Option<&'static str> {
+        match self {
+            SaveStep::Advanced => Some("advanced.save"),
+            SaveStep::Projector => Some("projector.save"),
+            SaveStep::ModesMode => Some("modes.save"),
+            SaveStep::ModesCustom => Some("modes.custom-bind"),
+            SaveStep::ModesToggle => Some("modes.toggle-bind"),
+            SaveStep::System => Some("system.world-cleanup"),
+            SaveStep::Profile => Some("profiles.save"),
+            SaveStep::Monitors => Some("monitors.save"),
+            SaveStep::Input => None,
+        }
+    }
+
+    fn message(self) -> Message {
+        match self {
+            SaveStep::Advanced => Message::AdvancedTab(advanced_tab::Message::AdvancedSave),
+            SaveStep::Projector => Message::ProjectorTab(projector_tab::Message::Save),
+            SaveStep::ModesMode => Message::ModesTab(modes_tab::Message::ModeSave),
+            SaveStep::ModesCustom => Message::ModesTab(modes_tab::Message::CustomSave),
+            SaveStep::ModesToggle => Message::ModesTab(modes_tab::Message::ToggleBindSave),
+            SaveStep::System => Message::SystemTab(system_tab::Message::WorldCleanupSave),
+            SaveStep::Profile => Message::ProfileTab(profile_tab::Message::SaveProfile),
+            SaveStep::Monitors => Message::MonitorsTab(monitors_tab::Message::MonitorsSave),
+            SaveStep::Input => Message::InputTab(input_tab::Message::Apply),
+        }
+    }
+}
+
+/// The save that is currently running while the close dialog progresses.
+#[derive(Debug, Clone)]
+pub(crate) struct CloseSave {
+    current: SaveStep,
+    remaining: Vec<SaveStep>,
+}
+
+/// A pending closed-settings decision: the dirty tabs named in the dialog and,
+/// once the user chose Save, the queued save steps.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClosePrompt {
+    dirty: Vec<SettingsTab>,
+    saving: Option<CloseSave>,
+}
+
 /// Settings state shared by several tabs (the profile config and its warnings).
 pub struct Data {
     pub config: Option<Profile>,
     pub warnings: Vec<String>,
     pub advanced_json: text_editor::Content,
     pub confirm: Option<(String, ConfirmAction)>,
+    pub(crate) close: Option<ClosePrompt>,
+    /// The server/profile state the current `config` was loaded from, used to
+    /// tell whether direct `config` edits (Profile, Programs, System) are
+    /// unsaved.
+    saved_config: Option<Profile>,
     pending_save: Option<SaveSnapshot>,
 }
 
@@ -147,6 +257,8 @@ impl Default for Data {
             warnings: Vec::new(),
             advanced_json: text_editor::Content::new(),
             confirm: None,
+            close: None,
+            saved_config: None,
             pending_save: None,
         }
     }
@@ -195,6 +307,31 @@ impl Data {
             return false;
         };
         value == serde_json::to_value(config).unwrap_or_default()
+    }
+
+    /// Whether the working config differs from the state it was loaded from.
+    /// Catches edits the Profile, Programs and System tabs write directly into
+    /// `config`.
+    fn config_dirty(&self) -> bool {
+        match (&self.config, &self.saved_config) {
+            (Some(current), Some(saved)) => {
+                serde_json::to_value(current).ok() != serde_json::to_value(saved).ok()
+            }
+            _ => false,
+        }
+    }
+
+    /// The current config is now the server state (after a load or a save).
+    fn mark_saved(&mut self) {
+        self.saved_config = self.config.clone();
+    }
+
+    /// Drop direct `config` edits back to the last loaded/saved state.
+    fn restore_saved_config(&mut self) {
+        if let Some(saved) = self.saved_config.clone() {
+            self.config = Some(saved);
+            self.sync_advanced();
+        }
     }
 
     /// Copy the server's bind subtree into the loaded profile so later
@@ -256,6 +393,9 @@ pub enum Message {
     SwitchTab(SettingsTab),
     Refresh,
     Close,
+    CloseSave,
+    CloseDiscard,
+    CloseCancel,
     ConfigLoaded {
         profile: String,
         result: Result<Box<ProfileDetail>, CallError>,
@@ -455,8 +595,8 @@ fn requires_unlocked(message: &Message) -> bool {
 impl Settings {
     pub fn new() -> Self {
         let mut settings = Self::default();
-        settings.system_tab.world_keep = "50".to_string();
-        settings.system_tab.world_regex = "^Random Speedrun ".to_string();
+        settings.system_tab.world_keep = system_tab::DEFAULT_WORLD_KEEP.to_string();
+        settings.system_tab.world_regex = system_tab::DEFAULT_WORLD_REGEX.to_string();
         settings.programs_tab.program_form.remember_pid = true;
         settings
     }
@@ -466,6 +606,8 @@ impl Settings {
         self.data.warnings.clear();
         self.data.advanced_json = text_editor::Content::new();
         self.data.confirm = None;
+        self.data.close = None;
+        self.data.saved_config = None;
         self.data.clear_save();
         self.modes_tab.binds = None;
         self.modes_tab.mode_form = modes_tab::ModeForm::default();
@@ -560,6 +702,158 @@ impl Settings {
         Task::batch([profile_task, extra])
     }
 
+    /// Tabs holding drafts that a close would lose, in tab-bar order.
+    pub(crate) fn dirty_tabs(&self) -> Vec<SettingsTab> {
+        SettingsTab::ALL
+            .into_iter()
+            .filter(|tab| self.tab_dirty(*tab))
+            .collect()
+    }
+
+    fn tab_dirty(&self, tab: SettingsTab) -> bool {
+        match tab {
+            SettingsTab::Profile => self.data.config_dirty(),
+            SettingsTab::Modes => self.modes_tab.has_unsaved_changes(&self.data),
+            SettingsTab::Projector => self.projector_tab.has_unsaved_changes(&self.data),
+            SettingsTab::Input => self.input_tab.has_unsaved_changes(),
+            // Programs and Tools inputs are only staged for an immediate add /
+            // save action; they do not edit the profile until that action runs.
+            SettingsTab::Programs | SettingsTab::Tools => false,
+            SettingsTab::Monitors => self.monitors_tab.has_unsaved_changes(),
+            SettingsTab::Advanced => !self.data.advanced_in_sync(),
+            SettingsTab::System => self.system_tab.has_unsaved_changes(&self.data),
+        }
+    }
+
+    fn close_saving(&self) -> bool {
+        self.data
+            .close
+            .as_ref()
+            .and_then(|prompt| prompt.saving.as_ref())
+            .is_some()
+    }
+
+    fn close_step_matches(&self, tab: SettingsTab, action: Option<&str>) -> bool {
+        let Some(prompt) = self.data.close.as_ref() else {
+            return false;
+        };
+        let Some(saving) = prompt.saving.as_ref() else {
+            return false;
+        };
+        saving.current.tab() == tab && saving.current.action() == action
+    }
+
+    /// Build the ordered save plan for the tabs that were dirty when the dialog
+    /// opened. Advanced runs first so later tabs' `sync_advanced` calls cannot
+    /// overwrite its unsaved JSON, and tabs using their own RPC run last.
+    fn close_save_steps(&self, dirty: &[SettingsTab]) -> Vec<SaveStep> {
+        let mut steps = Vec::new();
+        if dirty.contains(&SettingsTab::Advanced) {
+            steps.push(SaveStep::Advanced);
+        }
+        if dirty.contains(&SettingsTab::Projector) {
+            steps.push(SaveStep::Projector);
+        }
+        if dirty.contains(&SettingsTab::Modes) {
+            if self.modes_tab.mode_form_dirty(&self.data) {
+                steps.push(SaveStep::ModesMode);
+            }
+            if self.modes_tab.custom_form_dirty(&self.data) {
+                steps.push(SaveStep::ModesCustom);
+            }
+        }
+        if dirty.contains(&SettingsTab::System) {
+            steps.push(SaveStep::System);
+        }
+        if dirty.contains(&SettingsTab::Profile) {
+            steps.push(SaveStep::Profile);
+        }
+        if dirty.contains(&SettingsTab::Monitors) {
+            steps.push(SaveStep::Monitors);
+        }
+        if dirty.contains(&SettingsTab::Input) {
+            steps.push(SaveStep::Input);
+        }
+        if dirty.contains(&SettingsTab::Modes) && self.modes_tab.toggle_key_dirty(&self.data) {
+            steps.push(SaveStep::ModesToggle);
+        }
+        steps
+    }
+
+    fn start_close_save(&mut self, shared: &mut Shared) -> Task<app::Message> {
+        let steps = {
+            let Some(prompt) = self.data.close.as_ref() else {
+                return Task::none();
+            };
+            if prompt.saving.is_some() {
+                return Task::none();
+            }
+            self.close_save_steps(&prompt.dirty)
+        };
+        if steps.is_empty() {
+            self.data.close = None;
+            return Task::done(app::Message::CloseSettings);
+        }
+        let mut remaining = steps;
+        let current = remaining.remove(0);
+        if let Some(prompt) = self.data.close.as_mut() {
+            prompt.saving = Some(CloseSave { current, remaining });
+        }
+        self.dispatch_save_step(current, shared)
+    }
+
+    fn advance_close_save(&mut self, ok: bool, shared: &mut Shared) -> Task<app::Message> {
+        if !ok {
+            self.data.close = None;
+            return Task::none();
+        }
+        let next = {
+            let Some(prompt) = self.data.close.as_mut() else {
+                return Task::none();
+            };
+            let Some(saving) = prompt.saving.as_mut() else {
+                return Task::none();
+            };
+            if saving.remaining.is_empty() {
+                None
+            } else {
+                let next = saving.remaining.remove(0);
+                saving.current = next;
+                Some(next)
+            }
+        };
+        match next {
+            Some(step) => self.dispatch_save_step(step, shared),
+            None => {
+                self.data.close = None;
+                Task::done(app::Message::CloseSettings)
+            }
+        }
+    }
+
+    /// Run one save step through the tab's existing Save entry point. A step
+    /// that fails validation (or is blocked while locked) never sets `busy`, so
+    /// the close is abandoned instead of waiting for a completion that will
+    /// never arrive.
+    fn dispatch_save_step(&mut self, step: SaveStep, shared: &mut Shared) -> Task<app::Message> {
+        let task = self.update(step.message(), shared);
+        if !shared.busy {
+            self.data.close = None;
+        }
+        task
+    }
+
+    fn discard_drafts(&mut self, shared: &Shared) -> Task<app::Message> {
+        self.data.restore_saved_config();
+        self.modes_tab.discard(&self.data);
+        self.projector_tab.discard(&self.data);
+        self.input_tab.discard();
+        self.data.sync_advanced();
+        self.monitors_tab.discard();
+        self.system_tab.sync_world_cleanup(&self.data.config);
+        input_tab::load_task(&shared.profile)
+    }
+
     pub fn update(&mut self, message: Message, shared: &mut Shared) -> Task<app::Message> {
         if shared.locked() && requires_unlocked(&message) {
             return shared.warn_settings(
@@ -585,7 +879,53 @@ impl Settings {
             Message::Refresh => {
                 Task::batch([app::core_tasks(&shared.profile), tasks(&shared.profile)])
             }
-            Message::Close => Task::done(app::Message::CloseSettings),
+            Message::Close => {
+                let dirty = self.dirty_tabs();
+                match close_decision(!dirty.is_empty(), None) {
+                    CloseDecision::Close => Task::done(app::Message::CloseSettings),
+                    CloseDecision::Ask => {
+                        self.data.close = Some(ClosePrompt {
+                            dirty,
+                            saving: None,
+                        });
+                        Task::none()
+                    }
+                    _ => Task::none(),
+                }
+            }
+            Message::CloseSave => {
+                if shared.busy {
+                    return Task::none();
+                }
+                match close_decision(self.data.close.is_some(), Some(CloseChoice::Save)) {
+                    CloseDecision::Save => self.start_close_save(shared),
+                    _ => Task::none(),
+                }
+            }
+            Message::CloseDiscard => {
+                if self.close_saving() {
+                    return Task::none();
+                }
+                match close_decision(self.data.close.is_some(), Some(CloseChoice::Discard)) {
+                    CloseDecision::Close => {
+                        self.data.close = None;
+                        let reload = self.discard_drafts(shared);
+                        Task::batch([reload, Task::done(app::Message::CloseSettings)])
+                    }
+                    _ => Task::none(),
+                }
+            }
+            Message::CloseCancel => {
+                if self.close_saving() {
+                    return Task::none();
+                }
+                if close_decision(self.data.close.is_some(), Some(CloseChoice::Cancel))
+                    == CloseDecision::Stay
+                {
+                    self.data.close = None;
+                }
+                Task::none()
+            }
             Message::ConfigLoaded { profile, result } => {
                 // A slow `profiles.get` for a profile that is no longer selected
                 // must not touch the editor or clear the busy state.
@@ -598,6 +938,7 @@ impl Settings {
                         let detail = *detail;
                         self.data.config = Some(detail.config);
                         self.data.warnings = detail.warnings;
+                        self.data.saved_config = self.data.config.clone();
                         self.data.sync_advanced();
                         self.projector_tab.sync(&self.data.config);
                         self.projector_tab.load_client_options(&shared.profile);
@@ -631,7 +972,11 @@ impl Settings {
             Message::BindsLoaded(result) => match result {
                 Ok(binds) => {
                     shared.resolve(Origin::Settings, "settings.binds");
+                    let clean = !self.data.config_dirty();
                     self.data.apply_binds(&binds);
+                    if clean {
+                        self.data.mark_saved();
+                    }
                     self.modes_tab.load_binds(binds);
                     Task::none()
                 }
@@ -646,7 +991,11 @@ impl Settings {
             Message::MonitorsLoaded(result) => match result {
                 Ok(data) => {
                     shared.resolve(Origin::Settings, "settings.monitors");
+                    let clean = !self.data.config_dirty();
                     self.data.apply_monitors(data.config.clone());
+                    if clean {
+                        self.data.mark_saved();
+                    }
                     self.monitors_tab.load(data);
                     Task::none()
                 }
@@ -723,6 +1072,7 @@ impl Settings {
                 result,
             } => {
                 shared.busy = false;
+                let close_matched = self.close_step_matches(tab, Some(&action));
                 match result {
                     Ok(_) => {
                         self.data.clear_save();
@@ -735,16 +1085,30 @@ impl Settings {
                             label,
                             None,
                         );
-                        self.reload_for(reload, shared)
+                        if close_matched {
+                            self.advance_close_save(true, shared)
+                        } else if self.close_saving() {
+                            // A save that was already in flight when the dialog
+                            // opened. Do not reload: it would rebuild the drafts
+                            // of tabs still queued for Save-all.
+                            Task::none()
+                        } else {
+                            self.reload_for(reload, shared)
+                        }
                     }
                     Err(err) => {
                         self.data.restore_save();
-                        shared.fail_settings_with(
+                        let task = shared.fail_settings_with(
                             tab,
                             &action,
                             format!("{} failed: {}", label.trim_end_matches('.'), err.summary()),
                             Some(err.details()),
-                        )
+                        );
+                        if close_matched {
+                            self.tab = tab;
+                            let _ = self.advance_close_save(false, shared);
+                        }
+                        task
                     }
                 }
             }
@@ -781,7 +1145,18 @@ impl Settings {
                 self.projector_tab
                     .update(message, &mut self.data, shared, &monitors)
             }
-            Message::InputTab(message) => self.input_tab.update(message, &mut self.data, shared),
+            Message::InputTab(message) => {
+                let applied = matches!(&message, input_tab::Message::Applied(_));
+                let ok = matches!(&message, input_tab::Message::Applied(Ok(_)));
+                let task = self.input_tab.update(message, &mut self.data, shared);
+                if applied && self.close_step_matches(SettingsTab::Input, None) {
+                    if ok {
+                        return self.advance_close_save(true, shared);
+                    }
+                    let _ = self.advance_close_save(false, shared);
+                }
+                task
+            }
             Message::ProgramsTab(message) => {
                 self.programs_tab.update(message, &mut self.data, shared)
             }
@@ -956,26 +1331,102 @@ impl Settings {
             }
         };
 
+        let mut layers: Vec<Element<'_, Message>> = Vec::new();
+        if let Some(toasts) = toasts {
+            layers.push(toasts);
+        }
+        if let Some(modal) = modal {
+            layers.push(modal);
+        }
+        if let Some(prompt) = &self.data.close {
+            layers.push(close_prompt_view(prompt));
+        }
+
         // Keep the base (and therefore the scrollable) at the same tree
         // position every frame. Replacing the root with/without an overlay
         // resets Iced's scroll state and jumps the page to the top.
-        let overlay: Element<'_, Message> = match (toasts, modal) {
-            (Some(toasts), Some(modal)) => Stack::with_children([toasts, modal])
-                .width(Fill)
-                .height(Fill)
-                .into(),
-            (Some(toasts), None) => toasts,
-            (None, Some(modal)) => modal,
-            (None, None) => container(text(""))
+        let overlay: Element<'_, Message> = if layers.is_empty() {
+            container(text(""))
                 .width(Length::Fixed(0.0))
                 .height(Length::Fixed(0.0))
-                .into(),
+                .into()
+        } else {
+            Stack::with_children(layers).width(Fill).height(Fill).into()
         };
 
         Stack::with_children([base, overlay])
             .width(Fill)
             .height(Fill)
             .into()
+    }
+}
+
+fn close_prompt_view(prompt: &ClosePrompt) -> Element<'static, Message> {
+    let names = tab_names(&prompt.dirty);
+    let mut content = column![
+        text(format!("Unsaved changes in {names}.")).size(16),
+        t_muted(if prompt.saving.is_some() {
+            "Saving your changes before closing…"
+        } else {
+            "Save them, discard them, or keep editing."
+        })
+        .size(13),
+    ]
+    .spacing(8);
+
+    if prompt.saving.is_none() {
+        content = content.push(
+            row![
+                button(text("Save"))
+                    .on_press(Message::CloseSave)
+                    .style(style::primary_button),
+                button(text("Discard"))
+                    .on_press(Message::CloseDiscard)
+                    .style(style::danger_button),
+                button(text("Cancel"))
+                    .on_press(Message::CloseCancel)
+                    .style(style::secondary_button),
+            ]
+            .spacing(10),
+        );
+    }
+
+    let card = container(content)
+        .padding(18)
+        .width(Length::Fixed(460.0))
+        .style(style::card);
+    close_modal_layer(card.into())
+}
+
+fn close_modal_layer<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    let scrim: Element<'a, Message> = button(text(""))
+        .width(Fill)
+        .height(Fill)
+        .on_press(Message::CloseCancel)
+        .style(style::scrim)
+        .into();
+    let layer: Element<'a, Message> = container(content)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into();
+    Stack::with_children([scrim, layer])
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn tab_names(tabs: &[SettingsTab]) -> String {
+    let labels: Vec<&str> = tabs.iter().map(|tab| tab.label()).collect();
+    match labels.as_slice() {
+        [] => "them".to_string(),
+        [only] => (*only).to_string(),
+        [first, second] => format!("{first} and {second}"),
+        _ => {
+            let (last, rest) = labels.split_last().expect("non-empty checked above");
+            format!("{} and {}", rest.join(", "), last)
+        }
     }
 }
 
@@ -1023,7 +1474,10 @@ fn confirm_bar(prompt: &str, action: &ConfirmAction) -> Element<'static, Message
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, ProfileRefresh, Reload, Settings, SettingsTab, config_payload};
+    use super::{
+        CloseChoice, CloseDecision, Message, ProfileRefresh, Reload, Settings, SettingsTab,
+        close_decision, config_payload,
+    };
     use crate::app::Shared;
     use crate::client::CallError;
     use crate::data::{Binds, MonitorData, ProfileDetail};
@@ -1052,6 +1506,10 @@ mod tests {
         let mut settings = Settings::default();
         settings.data.config = Some(profile);
         settings.data.sync_advanced();
+        settings.projector_tab.sync(&settings.data.config);
+        settings
+            .system_tab
+            .sync_world_cleanup(&settings.data.config);
         settings
     }
 
@@ -1644,5 +2102,225 @@ mod tests {
             attempted.trim_end()
         );
         assert!(settings.data.pending_save.is_none());
+    }
+
+    fn make_advanced_dirty(settings: &mut Settings) {
+        let mut next =
+            serde_json::to_value(settings.data.config.as_ref().expect("profile")).expect("value");
+        next["downloadRoot"] = json!("/tmp/unsaved-close");
+        settings.data.advanced_json =
+            text_editor::Content::with_text(&serde_json::to_string_pretty(&next).expect("json"));
+    }
+
+    fn monitors_with_output() -> MonitorData {
+        let monitor = hyprmcsr_core::protocol::MonitorInfo {
+            name: "DP-1".to_string(),
+            mode: "1920x1080".to_string(),
+            width: 1920.0,
+            height: 1080.0,
+            scale: 1.0,
+            ..hyprmcsr_core::protocol::MonitorInfo::default()
+        };
+        MonitorData {
+            monitors: vec![monitor],
+            ..MonitorData::default()
+        }
+    }
+
+    #[test]
+    fn close_decision_covers_all_three_choices() {
+        assert_eq!(close_decision(false, None), CloseDecision::Close);
+        assert_eq!(close_decision(true, None), CloseDecision::Ask);
+        assert_eq!(
+            close_decision(true, Some(CloseChoice::Save)),
+            CloseDecision::Save
+        );
+        assert_eq!(
+            close_decision(true, Some(CloseChoice::Discard)),
+            CloseDecision::Close
+        );
+        assert_eq!(
+            close_decision(true, Some(CloseChoice::Cancel)),
+            CloseDecision::Stay
+        );
+    }
+
+    #[test]
+    fn clean_settings_close_without_a_dialog() {
+        let mut settings = settings_with(Profile::default());
+        assert!(
+            settings.dirty_tabs().is_empty(),
+            "{:?}",
+            settings.dirty_tabs()
+        );
+
+        let mut shared = Shared::default();
+        let _ = settings.update(Message::Close, &mut shared);
+
+        assert!(settings.data.close.is_none());
+    }
+
+    #[test]
+    fn per_tab_dirty_detection() {
+        let mut settings = settings_with(Profile::default());
+        let mut shared = Shared::default();
+        assert!(settings.dirty_tabs().is_empty());
+
+        settings.input_tab.dirty = true;
+        assert_eq!(settings.dirty_tabs(), vec![SettingsTab::Input]);
+        settings.input_tab.dirty = false;
+
+        make_advanced_dirty(&mut settings);
+        assert_eq!(settings.dirty_tabs(), vec![SettingsTab::Advanced]);
+        settings.data.sync_advanced();
+
+        begin_mode_edit(&mut settings, &mut shared);
+        assert!(settings.dirty_tabs().contains(&SettingsTab::Modes));
+        settings.modes_tab.discard(&settings.data);
+        assert!(!settings.dirty_tabs().contains(&SettingsTab::Modes));
+
+        let _ = settings.update(
+            Message::ProjectorTab(super::projector_tab::Message::Toggle(false)),
+            &mut shared,
+        );
+        assert!(settings.dirty_tabs().contains(&SettingsTab::Projector));
+        settings.projector_tab.discard(&settings.data);
+        assert!(!settings.dirty_tabs().contains(&SettingsTab::Projector));
+
+        settings.monitors_tab.load(monitors_with_output());
+        assert!(!settings.dirty_tabs().contains(&SettingsTab::Monitors));
+        let _ = settings.update(
+            Message::MonitorsTab(super::monitors_tab::Message::MonitorResetLayout),
+            &mut shared,
+        );
+        assert!(settings.dirty_tabs().contains(&SettingsTab::Monitors));
+
+        settings.system_tab.world_regex = "custom".to_string();
+        assert!(settings.dirty_tabs().contains(&SettingsTab::System));
+
+        settings.data.saved_config = Some(Profile::default());
+        settings.data.config = Some(profile_with_mode());
+        assert!(settings.dirty_tabs().contains(&SettingsTab::Profile));
+    }
+
+    #[test]
+    fn cancel_keeps_the_window_and_drafts() {
+        let mut settings = settings_with(Profile::default());
+        settings.input_tab.dirty = true;
+        let mut shared = Shared::default();
+
+        let _ = settings.update(Message::Close, &mut shared);
+        assert!(settings.data.close.is_some());
+        let _ = settings.update(Message::CloseCancel, &mut shared);
+
+        assert!(settings.data.close.is_none());
+        assert!(settings.input_tab.dirty);
+    }
+
+    #[test]
+    fn discard_drops_drafts_and_closes() {
+        let mut settings = settings_with(Profile::default());
+        make_advanced_dirty(&mut settings);
+        settings.input_tab.dirty = true;
+        let mut shared = Shared::default();
+
+        let _ = settings.update(Message::Close, &mut shared);
+        assert!(settings.data.close.is_some());
+        let _ = settings.update(Message::CloseDiscard, &mut shared);
+
+        assert!(settings.data.close.is_none());
+        assert!(settings.data.advanced_in_sync());
+        assert!(!settings.input_tab.dirty);
+        assert!(
+            settings.dirty_tabs().is_empty(),
+            "{:?}",
+            settings.dirty_tabs()
+        );
+    }
+
+    #[test]
+    fn save_all_writes_each_dirty_tab_then_closes() {
+        let mut settings = settings_with(Profile::default());
+        make_advanced_dirty(&mut settings);
+        let _ = settings.update(
+            Message::ProjectorTab(super::projector_tab::Message::Toggle(false)),
+            &mut Shared::default(),
+        );
+        let mut shared = Shared::default();
+
+        let _ = settings.update(Message::Close, &mut shared);
+        assert!(settings.data.close.is_some());
+        let _ = settings.update(Message::CloseSave, &mut shared);
+        assert!(shared.busy, "{}", shared.error_text());
+        assert_eq!(
+            settings
+                .data
+                .close
+                .as_ref()
+                .and_then(|prompt| prompt.saving.as_ref())
+                .map(|saving| saving.current),
+            Some(super::SaveStep::Advanced)
+        );
+
+        let _ = settings.update(
+            done(
+                "Profile JSON saved.",
+                "advanced.save",
+                SettingsTab::Advanced,
+                Ok(()),
+            ),
+            &mut shared,
+        );
+        assert!(shared.busy, "{}", shared.error_text());
+        assert_eq!(
+            settings
+                .data
+                .close
+                .as_ref()
+                .and_then(|prompt| prompt.saving.as_ref())
+                .map(|saving| saving.current),
+            Some(super::SaveStep::Projector)
+        );
+
+        let _ = settings.update(
+            done(
+                "Projector settings saved.",
+                "projector.save",
+                SettingsTab::Projector,
+                Ok(()),
+            ),
+            &mut shared,
+        );
+        assert!(!shared.busy);
+        assert!(settings.data.close.is_none());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+    }
+
+    #[test]
+    fn failed_save_keeps_the_window_open_with_the_error() {
+        let mut settings = settings_with(Profile::default());
+        make_advanced_dirty(&mut settings);
+        let mut shared = Shared::default();
+
+        let _ = settings.update(Message::Close, &mut shared);
+        let _ = settings.update(Message::CloseSave, &mut shared);
+        let _ = settings.update(
+            done(
+                "Profile JSON saved.",
+                "advanced.save",
+                SettingsTab::Advanced,
+                Err(rejected()),
+            ),
+            &mut shared,
+        );
+
+        assert!(!shared.busy);
+        assert!(settings.data.close.is_none());
+        assert!(
+            shared.error_text().contains("rejected"),
+            "{}",
+            shared.error_text()
+        );
+        assert_eq!(settings.tab, SettingsTab::Advanced);
     }
 }

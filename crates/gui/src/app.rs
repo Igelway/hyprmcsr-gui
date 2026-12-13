@@ -178,6 +178,7 @@ impl Shared {
 pub enum Message {
     WindowOpened(window::Id),
     WindowClosed(window::Id),
+    WindowCloseRequested(window::Id),
     WindowResized(window::Id, Size),
     OpenSettings,
     CloseSettings,
@@ -403,6 +404,7 @@ impl App {
     pub fn subscription(&self) -> iced::Subscription<Message> {
         iced::Subscription::batch([
             window::close_events().map(Message::WindowClosed),
+            window::close_requests().map(Message::WindowCloseRequested),
             window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
             iced::time::every(Duration::from_secs(2)).map(|_| Message::Tick),
             iced::event::listen_with(|event, status, window| {
@@ -473,6 +475,16 @@ impl App {
                     // A window-manager close behaves like Apply/Done: keep the
                     // applied draft edits and drop the snapshot.
                     self.settings.close_region_picker();
+                }
+                Task::none()
+            }
+            Message::WindowCloseRequested(id) => {
+                // Only Settings intercepts the window-manager close; every
+                // other window keeps iced's default close-on-request.
+                if Some(id) == self.settings_id {
+                    return self
+                        .settings
+                        .update(settings::Message::Close, &mut self.shared);
                 }
                 Task::none()
             }
@@ -735,6 +747,9 @@ fn settings_window_settings() -> window::Settings {
         min_size: Some(iced::Size::new(760.0, 620.0)),
         resizable: true,
         decorations: true,
+        // The app intercepts the window-manager close so it can ask about
+        // unsaved changes instead of closing silently.
+        exit_on_close_request: false,
         platform_specific: window::settings::PlatformSpecific {
             application_id: APP_ID.to_string(),
             override_redirect: false,
@@ -873,5 +888,24 @@ mod tests {
         assert_eq!(settings.level, window::Level::Normal);
         assert!(settings.size.width >= min.width);
         assert!(settings.size.height >= min.height);
+    }
+
+    #[test]
+    fn the_settings_window_intercepts_close_requests() {
+        let settings = settings_window_settings();
+        assert!(!settings.exit_on_close_request);
+    }
+
+    #[test]
+    fn a_window_manager_close_of_dirty_settings_asks_instead_of_closing() {
+        let mut app = App::default();
+        let _ = app.update(Message::OpenSettings);
+        let id = app.settings_id.expect("the settings window was tracked");
+        app.settings.input_tab.dirty = true;
+
+        let _ = app.update(Message::WindowCloseRequested(id));
+
+        assert_eq!(app.settings_id, Some(id));
+        assert!(app.settings.data.close.is_some());
     }
 }
