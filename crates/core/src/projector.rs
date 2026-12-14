@@ -961,7 +961,7 @@ pub fn widget_specs_with_skips(
                 custom.cursor.unwrap_or(false),
                 None,
                 custom.overlay_width,
-                Some(custom.anchor),
+                None,
                 custom
                     .offset
                     .map(|o| [o[0] as i64, o[1] as i64])
@@ -1429,11 +1429,10 @@ fn stacked_pane(spec: &WidgetSpec, dst: [i64; 2], zoom: [u32; 2]) -> PlacedPane 
 /// Places the widgets on the projector. Deterministic and without I/O.
 ///
 /// `game_rect` is the space the game window occupies (see `game_rect`); the
-/// built-in widgets share the free regions around it. Widgets with an explicit
-/// anchor and custom widgets are placed exactly as configured and may overlap
-/// the automatic ones. `layout` limits the free regions (see
-/// [`ProjectorLayout`]). The returned warnings are meant for the log (once per
-/// mode switch).
+/// widgets share the free regions around it. Widgets with an explicit anchor
+/// are placed exactly as configured and may overlap the automatic ones.
+/// `layout` limits the free regions (see [`ProjectorLayout`]). The returned
+/// warnings are meant for the log (once per mode switch).
 pub fn place(
     mode: &str,
     monitor: (u32, u32),
@@ -1444,9 +1443,9 @@ pub fn place(
     let mut warnings = Vec::new();
     let mut placed: Vec<Option<PlacedPane>> = vec![None; widgets.len()];
 
-    // Explicit anchors (overrides and custom widgets) first. EyeZoom with an
-    // anchor but no explicit zoom is deferred: it keeps its computed panel
-    // size and is placed below once the free regions are known.
+    // Explicit anchors first. EyeZoom with an anchor but no explicit zoom is
+    // deferred: it keeps its computed panel size and is placed below once the
+    // free regions are known.
     for (index, spec) in widgets.iter().enumerate() {
         if spec.builtin == Some(Builtin::EyeZoom) && spec.zoom.is_none() && spec.size.is_none() {
             continue;
@@ -1496,6 +1495,13 @@ pub fn place(
     ]
     .into_iter()
     .filter_map(auto)
+    .chain(
+        widgets
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| spec.builtin.is_none() && spec.anchor.is_none())
+            .map(|(index, _)| index),
+    )
     .collect();
 
     // The game widget is centred 1:1 (or with its override zoom) and reserves
@@ -2645,7 +2651,8 @@ mod tests {
         let settings = settings(
             r#"{
               "widgets": [
-                {"name": "pie", "anchor": "center", "offset": [360, 0], "zoom": [1, 2]}
+                {"name": "pie", "anchor": "center", "offset": [360, 0], "zoom": [1, 2]},
+                {"name": "clock", "anchor": "topLeft", "offset": [10, 10], "zoom": [4, 4]}
               ],
               "custom": [
                 {"name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
@@ -2672,12 +2679,52 @@ mod tests {
     }
 
     #[test]
+    fn an_unanchored_custom_widget_joins_the_automatic_layout() {
+        let settings = settings(
+            r#"{
+              "widgets": [
+                {"name": "eyeZoom"},
+                {"name": "clock"}
+              ],
+              "custom": [
+                {"name": "clock", "src": [0, 0, 50, 20], "anchor": "center"}
+              ]
+            }"#,
+        );
+        let geometry = boat_eye_geometry((1920, 1080));
+        let specs = build_specs(&settings, &["eyeZoom", "clock"], &geometry, 1);
+        let clock_spec = specs
+            .iter()
+            .find(|spec| spec.name() == "clock")
+            .expect("clock spec");
+        assert_eq!(clock_spec.anchor, None);
+        let game = game_rect(&geometry, true, false);
+        let (panes, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let clock = by_name(&panes, "clock");
+        // The automatic stack takes the right-hand region, not the monitor
+        // centre the custom definition's anchor names.
+        assert_eq!(clock.rect(), Rect::new(1486, 520, 100, 40));
+    }
+
+    #[test]
     fn offsets_scale_with_the_monitor_but_zoom_does_not() {
         let settings = settings(
-            r#"{"custom": [
+            r#"{
+              "widgets": [
+                {"name": "clock", "anchor": "bottomRight", "offset": [10, 5], "zoom": [4, 4]}
+              ],
+              "custom": [
                 {"name": "clock", "src": [0, 0, 50, 20], "anchor": "bottomRight",
                  "offset": [10, 5], "zoom": [4, 4]}
-            ]}"#,
+              ]
+            }"#,
         );
         let geometry = boat_eye_geometry((2560, 1440));
         let specs = build_specs(&settings, &["clock"], &geometry, 1);

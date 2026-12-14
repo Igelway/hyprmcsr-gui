@@ -249,9 +249,6 @@ fn placement_kind(setup: &ModeProjector, name: &str) -> PlacementKind {
             return PlacementKind::Fractional;
         }
     }
-    if setup.custom.iter().any(|custom| custom.name == name) {
-        return PlacementKind::Anchored;
-    }
     PlacementKind::Auto
 }
 
@@ -530,7 +527,9 @@ mod tests {
             layout: ProjectorLayout::Auto,
             setup: settings(
                 r#"{
-                  "widgets": [{"name": "clock"}],
+                  "widgets": [
+                    {"name": "clock", "anchor": "topLeft", "offset": [10, 10], "zoom": [4, 4]}
+                  ],
                   "custom": [
                     {"name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
                      "offset": [10, 10], "zoom": [4, 4]}
