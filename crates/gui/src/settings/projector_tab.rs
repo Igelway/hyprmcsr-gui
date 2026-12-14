@@ -710,7 +710,7 @@ impl Default for RegionForm {
             src: String::new(),
             source_anchor: SourceAnchorChoice::Fixed,
             mapping: RegionMapping::for_widget(""),
-            anchor: AnchorChoice::Center,
+            anchor: AnchorChoice::Auto,
             offset: String::new(),
             zoom: String::new(),
             size: String::new(),
@@ -1637,9 +1637,10 @@ impl Tab {
             reference_rect[2] as i32,
             reference_rect[3] as i32,
         ];
-        let anchor = widget
-            .and_then(|widget| widget.anchor)
-            .or_else(|| custom.map(|custom| custom.anchor));
+        let anchor = match widget {
+            Some(widget) => widget.anchor,
+            None => custom.map(|custom| custom.anchor),
+        };
         let offset = widget
             .and_then(|widget| widget.offset)
             .or_else(|| custom.and_then(|custom| custom.offset));
@@ -1680,7 +1681,7 @@ impl Tab {
             src: rect_text(Some(src)),
             source_anchor: SourceAnchorChoice::Fixed,
             mapping: RegionMapping::for_widget(""),
-            anchor: AnchorChoice::Center,
+            anchor: AnchorChoice::Auto,
             offset: String::new(),
             zoom: String::new(),
             size: String::new(),
@@ -1858,29 +1859,10 @@ impl Tab {
                         reference_mapping: Some(mapping),
                         extra: BTreeMap::new(),
                     };
-                    let order = self
-                        .active_draft()
-                        .map(ModeDraft::available_widgets)
-                        .unwrap_or_default();
                     self.edit_draft(|draft| {
                         draft.custom.push(custom.clone());
-                        draft.widgets.push(ProjectorWidget {
-                            name: name.clone(),
-                            src: Some(src),
-                            anchor: Some(custom.anchor),
-                            offset,
-                            zoom,
-                            size,
-                            overlay_width,
-                            cursor,
-                            reference: Some(reference_selection),
-                            reference_mapping: Some(mapping),
-                            extra: BTreeMap::new(),
-                        });
-                        sort_widgets(&order, &mut draft.widgets);
                     });
                     self.region_widget = name.clone();
-                    self.preview_selected = Some(name.clone());
                     self.detail_widget = name;
                     self.load_detail_form();
                 } else {
@@ -2115,21 +2097,6 @@ impl Tab {
                     extra: BTreeMap::new(),
                 };
                 draft.custom.push(custom.clone());
-                draft.widgets.push(ProjectorWidget {
-                    name: name.clone(),
-                    src: Some(src),
-                    anchor: Some(custom.anchor),
-                    offset,
-                    zoom,
-                    size,
-                    overlay_width,
-                    cursor,
-                    reference: Some(reference_selection),
-                    reference_mapping: Some(mapping),
-                    extra: BTreeMap::new(),
-                });
-                let order = draft.available_widgets();
-                sort_widgets(&order, &mut draft.widgets);
             } else {
                 let is_custom = draft.custom.iter().any(|custom| custom.name == name);
                 if let Some(widget) = draft.widgets.iter_mut().find(|widget| widget.name == name) {
@@ -4229,32 +4196,17 @@ impl Tab {
         };
         let copy_name = unique_custom_name(name, draft);
         self.edit_draft(|draft| {
-            let mut copy = original.clone();
+            let mut copy = original;
             copy.name = copy_name.clone();
-            draft.custom.push(copy.clone());
-            match draft
+            draft.custom.push(copy);
+            if let Some(mut widget) = draft
                 .widgets
                 .iter()
                 .find(|widget| widget.name == name)
                 .cloned()
             {
-                Some(mut widget) => {
-                    widget.name = copy_name.clone();
-                    draft.widgets.push(widget);
-                }
-                None => draft.widgets.push(ProjectorWidget {
-                    name: copy_name.clone(),
-                    src: Some(copy.src),
-                    anchor: Some(copy.anchor),
-                    offset: copy.offset,
-                    zoom: copy.zoom,
-                    size: None,
-                    overlay_width: copy.overlay_width,
-                    cursor: copy.cursor,
-                    reference: copy.reference,
-                    reference_mapping: copy.reference_mapping,
-                    extra: copy.extra.clone(),
-                }),
+                widget.name = copy_name.clone();
+                draft.widgets.push(widget);
             }
             let order = draft.available_widgets();
             sort_widgets(&order, &mut draft.widgets);
@@ -6430,9 +6382,21 @@ mod tests {
             .map(|custom| custom.name.clone())
             .collect();
         assert_eq!(names, ["clock", "clock-copy", "clock-copy2"]);
+        // The original "clock" is unchecked, so its copies stay unchecked too.
+        assert!(
+            tab.mode_drafts["boat"]
+                .widgets
+                .iter()
+                .all(|widget| widget.name != "clock-copy")
+        );
         assert_eq!(
-            widget(&tab.mode_drafts["boat"], "clock-copy").src,
-            Some([0, 0, 50, 20])
+            tab.mode_drafts["boat"]
+                .custom
+                .iter()
+                .find(|custom| custom.name == "clock-copy")
+                .unwrap()
+                .src,
+            [0, 0, 50, 20]
         );
 
         let saved = save(&mut tab, &mut data);
@@ -6735,6 +6699,15 @@ mod tests {
                 .src,
             [100, 100, 40, 40]
         );
+        for mode in ["boat", "flat"] {
+            assert!(
+                tab.mode_drafts[mode]
+                    .widgets
+                    .iter()
+                    .all(|widget| widget.name != "tower"),
+                "{mode} must keep the new custom widget unchecked"
+            );
+        }
     }
 
     #[test]
@@ -6955,15 +6928,107 @@ mod tests {
         assert_eq!(custom.src, [100, 100, 40, 40]);
         assert_eq!(custom.anchor, ProjectorAnchor::TopLeft);
         assert_eq!(custom.zoom, Some([3, 3]));
-        assert_eq!(
-            draft
-                .widgets
-                .iter()
-                .find(|w| w.name == "tower")
-                .unwrap()
-                .src,
-            Some([100, 100, 40, 40])
+        assert!(
+            draft.widgets.iter().all(|w| w.name != "tower"),
+            "a new custom widget starts unchecked"
         );
+    }
+
+    #[test]
+    fn a_new_custom_widget_is_unchecked_until_enabled_then_joins_the_auto_layout() {
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                size: Some("384x16384".into()),
+                virtual_output: Some(true),
+                projector: Some(ModeProjector {
+                    widgets: vec![
+                        ProjectorWidget {
+                            name: "game".into(),
+                            ..ProjectorWidget::default()
+                        },
+                        ProjectorWidget {
+                            name: "eyeZoom".into(),
+                            ..ProjectorWidget::default()
+                        },
+                    ],
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::RegionNew, &mut data, &mut shared);
+        for message in [
+            Message::RegionName("tower".into()),
+            Message::RegionSrc("10, 20, 30, 40".into()),
+        ] {
+            let _ = update(&mut tab, message, &mut data, &mut shared);
+        }
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let draft = &tab.mode_drafts["boat"];
+        assert!(draft.custom.iter().any(|custom| custom.name == "tower"));
+        assert!(
+            draft.widgets.iter().all(|widget| widget.name != "tower"),
+            "the new custom widget starts unchecked"
+        );
+        assert!(!tab.preview_names().contains(&"tower".to_string()));
+
+        let _ = update(
+            &mut tab,
+            Message::ModeWidget {
+                name: "tower".into(),
+                selected: true,
+            },
+            &mut data,
+            &mut shared,
+        );
+        let draft = &tab.mode_drafts["boat"];
+        let tower = draft
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "tower")
+            .expect("enabled custom widget");
+        assert_eq!(tower.anchor, None);
+        assert_eq!(tower.offset, None);
+
+        let editor = tab.preview_editor(&data, &[]);
+        let shown = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "tower")
+            .expect("the core places the auto-layout custom widget");
+        let centred_x = (editor.monitor.0 - shown.size[0]) / 2.0;
+        assert!(
+            (shown.dst[0] - centred_x).abs() > 1.0,
+            "an enabled custom widget joins the automatic layout, not the centre: {shown:?}"
+        );
+
+        let _ = update(
+            &mut tab,
+            Message::PreviewDrag {
+                name: "tower".into(),
+                anchor: ProjectorAnchor::BottomRight,
+                offset: [10, 20],
+                zoom: None,
+            },
+            &mut data,
+            &mut shared,
+        );
+        let draft = &tab.mode_drafts["boat"];
+        let tower = draft
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "tower")
+            .expect("enabled custom widget");
+        assert_eq!(tower.anchor, Some(ProjectorAnchor::BottomRight));
+        assert_eq!(tower.offset, Some([10, 20]));
     }
 
     #[test]

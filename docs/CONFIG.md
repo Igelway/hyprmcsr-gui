@@ -413,7 +413,12 @@ built-in or a custom widget and carries its own position and size fields
 (see the field table below). `background` is a per-mode PNG drawn behind that
 mode's widgets, aspect-fit with black letterbox bars; it is never stretched,
 only PNG is read, and a missing or broken file is ignored by the viewer.
-`custom` holds the mode's extra widget definitions.
+`custom` holds the mode's extra widget definitions. A new custom widget is
+added to `custom` unchecked: it stays out of `widgets` (and is not shown) until
+it is enabled in the widget checklist, and once enabled it joins the automatic
+layout like a preset widget. Placement is controlled by the matching `widgets`
+entry: an explicit `anchor`/`offset` pins it, while without one it stays in the
+automatic layout.
 
 There is **no global widget list and no second override layer**. A mode does not
 inherit widgets, positions, a background or custom widgets from another mode or
@@ -457,7 +462,9 @@ selection.
 
 The **projector editor** opens on the **Open editor** button. It
 has its own title bar so it can be moved and resized on its own, and it is a
-normal window, not always-on-top. Opening it again focuses the existing window
+normal window, not always-on-top. A custom widget created in the region picker
+starts unchecked; enable it in the checklist and it joins the automatic layout
+until a drag (or an explicit anchor in the picker) pins it. Opening it again focuses the existing window
 instead of opening a second one. Drag widgets to move them, drag a corner
 handle or type a width/height to change the output size. Resizing keeps the
 widget's current width:height ratio: one axis drives the other, so a box is
@@ -779,10 +786,12 @@ to the mode that owns the entry:
 | `overlayWidth` | labelled EyeZoom columns per side, default `12` |
 | `cursor` | include the compositor's pointer in this widget's capture |
 
-A `custom` widget has a `name`, an explicit `src`, an `anchor`, an optional
-`offset`, `zoom`, `overlayWidth` and `cursor`. Unknown widget names, `zoom` or
-`size` values below 1 and empty `src` rects are configuration errors, reported
-like profile errors. `size` wins over `zoom` when both are present; the editor
+A `custom` definition has a `name`, an explicit `src`, an `anchor` (kept in the
+schema), an optional `offset`, `zoom`, `overlayWidth` and `cursor`. Its
+effective placement comes from the matching `widgets` entry's `anchor` and
+`offset`: without them the custom widget joins the automatic layout, and an
+explicit anchor pins it. Unknown widget names, `zoom` or `size` values below 1
+and empty `src` rects are configuration errors, reported like profile errors. `size` wins over `zoom` when both are present; the editor
 writes `size` for a fine resize and clears the entry's `zoom`. In the GUI,
 `overlayWidth` and `cursor` are edited in the region picker (the only custom
 widget editor); `game`'s `cursor` is edited in the projector editor because the
