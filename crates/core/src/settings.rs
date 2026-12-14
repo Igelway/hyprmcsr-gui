@@ -3,6 +3,7 @@ use serde_json::Value;
 use crate::binds;
 use crate::config::{self, Profile};
 use crate::error::{Error, Result};
+use crate::modes;
 use crate::observer::Engine;
 use crate::protocol::ConfigValue;
 use crate::session;
@@ -26,6 +27,9 @@ pub fn set(
     }
     if let Ok(profile) = config::load_profile(&paths) {
         engine.set_profile(profile);
+    }
+    if projector_related(path) {
+        modes::refresh_projector(&engine.hypr, &engine.store, engine.profile());
     }
     let refresh = if binds_related(path) {
         Some(binds::refresh(engine, session_running, installed_binds))
@@ -62,6 +66,7 @@ pub fn replace(
         });
     }
     engine.set_profile(profile);
+    modes::refresh_projector(&engine.hypr, &engine.store, engine.profile());
     let refresh = Some(binds::refresh(engine, session_running, installed_binds));
     Ok(ConfigValue { value, refresh })
 }
@@ -73,6 +78,13 @@ fn is_active(profile: &str, name: Option<&str>) -> bool {
 fn binds_related(path: &str) -> bool {
     path == "binds"
         || path.starts_with("binds.")
+        || path == "modeSwitch"
+        || path.starts_with("modeSwitch.")
+}
+
+fn projector_related(path: &str) -> bool {
+    path == "projector"
+        || path.starts_with("projector.")
         || path == "modeSwitch"
         || path.starts_with("modeSwitch.")
 }

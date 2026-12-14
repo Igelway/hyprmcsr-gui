@@ -427,8 +427,9 @@ from the top-level block. The only default inheritance is
 deviates from that default. Monitor, FPS and the on/off switch stay global per
 profile; no other key is read from the top-level `projector` block.
 
-A mode with no `projector` object, or with an empty `widgets` list, shows
-nothing. The old bare widget list and `false` mode shapes are not read.
+A mode with no `projector` object, or with neither a widget nor a background,
+shows nothing. A mode with a background but no widgets shows just that
+background. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
 widget preset, widget selection and virtual output. The tab's **Placement

@@ -13,6 +13,7 @@ use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::modes;
 use hyprmcsr_core::observer::Engine;
 use hyprmcsr_core::paths::{Env, Paths};
+use hyprmcsr_core::settings;
 use hyprmcsr_core::state::StateStore;
 use hyprmcsr_core::state_machine::{Action, binds_allowed, read_live, wall_lock_from_env};
 
@@ -777,6 +778,7 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
                             ..ProjectorWidget::default()
                         },
                     ],
+                    background: Some("/home/player/projector.png".into()),
                     ..ModeProjector::default()
                 }),
                 ..Default::default()
@@ -810,6 +812,10 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
     assert_eq!(control["visible"], serde_json::json!(true));
     assert_eq!(control["capture"], serde_json::json!("HEADLESS-1"));
     assert_eq!(control["captureSize"], serde_json::json!([384, 16384]));
+    assert_eq!(
+        control["background"],
+        serde_json::json!("/home/player/projector.png")
+    );
     let panes = control["panes"].as_array().unwrap();
     assert_eq!(panes.len(), 2, "{control}");
     assert_eq!(panes[0]["name"], serde_json::json!("game"));
@@ -833,5 +839,73 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
     assert_eq!(
         store.read("projector.pid").unwrap().as_deref(),
         Some("999999")
+    );
+}
+
+#[test]
+fn saving_projector_settings_refreshes_the_active_mode_control_file() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        profile.mode_switch.modes.insert(
+            "tall".into(),
+            ModeConfig {
+                size: Some("350x750".into()),
+                projector: Some(ModeProjector {
+                    background: Some("/home/player/old.png".into()),
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        );
+    });
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("tall").unwrap();
+    store
+        .write(
+            "projector.json",
+            &hyprmcsr_core::projector::ControlFile::hidden().to_json(),
+        )
+        .unwrap();
+
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let mut engine = Engine::new(fixture.paths.clone(), profile.clone(), Hyprland::process());
+    let mut installed = Vec::new();
+
+    let mut updated = profile.clone();
+    updated.mode_switch.modes.get_mut("tall").unwrap().projector = Some(ModeProjector {
+        background: Some("/home/player/new.png".into()),
+        ..ModeProjector::default()
+    });
+    let value = serde_json::to_value(&updated).unwrap();
+    settings::replace(&mut engine, false, &mut installed, value, None).unwrap();
+
+    let control: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(store.path("projector.json")).unwrap()).unwrap();
+    assert_eq!(control["visible"], serde_json::json!(true), "{control}");
+    assert_eq!(
+        control["background"],
+        serde_json::json!("/home/player/new.png"),
+        "{control}"
+    );
+    assert_eq!(control["panes"], serde_json::json!([]), "{control}");
+
+    // A single-path config.set also refreshes the same control file.
+    settings::set(
+        &mut engine,
+        false,
+        &mut installed,
+        "modeSwitch.modes.tall.projector.background",
+        serde_json::json!("/home/player/set.png"),
+        None,
+    )
+    .unwrap();
+    let control: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(store.path("projector.json")).unwrap()).unwrap();
+    assert_eq!(control["visible"], serde_json::json!(true), "{control}");
+    assert_eq!(
+        control["background"],
+        serde_json::json!("/home/player/set.png"),
+        "{control}"
     );
 }

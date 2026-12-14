@@ -156,7 +156,7 @@ impl App {
         match Control::parse(&text) {
             Ok(control) => {
                 let plan = control.plan();
-                let visible = control.visible && !control.panes.is_empty();
+                let visible = control.shows();
                 self.visible = visible;
                 self.control_error = None;
                 match &mut self.projector {

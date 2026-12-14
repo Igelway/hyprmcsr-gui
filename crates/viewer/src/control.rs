@@ -211,6 +211,12 @@ impl Control {
         plan(&self.panes)
     }
 
+    /// Whether the viewer draws anything: visible with at least one pane or a
+    /// background image.
+    pub fn shows(&self) -> bool {
+        self.visible && (!self.panes.is_empty() || self.background.is_some())
+    }
+
     /// Whether anything has to be captured at all.
     pub fn wants_capture(&self) -> bool {
         self.visible && self.capture.is_some() && !self.panes.is_empty()
@@ -294,6 +300,21 @@ mod tests {
         assert_eq!(control.capture, None);
         assert_eq!(control.panes, Vec::new());
         assert!(!control.wants_capture());
+        assert!(!control.shows());
+    }
+
+    #[test]
+    fn a_background_without_panes_is_shown_without_capturing() {
+        let control =
+            Control::parse(r#"{"visible": true, "background": "/home/player/bg.png"}"#).unwrap();
+        assert!(control.shows());
+        assert!(!control.wants_capture());
+
+        let hidden =
+            Control::parse(r#"{"visible": false, "background": "/home/player/bg.png"}"#).unwrap();
+        assert!(!hidden.shows());
+        let empty = Control::parse(r#"{"visible": true, "panes": []}"#).unwrap();
+        assert!(!empty.shows());
     }
 
     #[test]
