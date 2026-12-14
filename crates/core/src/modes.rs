@@ -674,7 +674,17 @@ fn update_projector(
     for skip in skips {
         warn!("{skip}");
     }
-    let (placed, warnings) = projector::place(mode, geometry.projector, game, &specs, layout);
+    let (placed, warnings) = match setup.flow.as_ref().filter(|flow| !flow.is_empty()) {
+        Some(flow) => crate::projector_flow::place_with_flow(
+            mode,
+            geometry.projector,
+            game,
+            &specs,
+            flow,
+            layout,
+        ),
+        None => projector::place(mode, geometry.projector, game, &specs, layout),
+    };
     for warning in warnings {
         warn!("{warning}");
     }

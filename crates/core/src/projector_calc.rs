@@ -146,13 +146,23 @@ pub fn calculate(input: &CalculatorInput) -> CalculatorReport {
     );
     let (specs, skips) = projector::widget_specs_with_skips(&setup, &geometry, gui_scale);
     warnings.extend(skips);
-    let (placed, place_warnings) = projector::place(
-        "calculator",
-        geometry.projector,
-        reserved,
-        &specs,
-        input.layout,
-    );
+    let (placed, place_warnings) = match setup.flow.as_ref().filter(|flow| !flow.is_empty()) {
+        Some(flow) => crate::projector_flow::place_with_flow(
+            "calculator",
+            geometry.projector,
+            reserved,
+            &specs,
+            flow,
+            input.layout,
+        ),
+        None => projector::place(
+            "calculator",
+            geometry.projector,
+            reserved,
+            &specs,
+            input.layout,
+        ),
+    };
     let (control, control_warnings) =
         projector::control(&placed, &geometry, "calculator output", None);
     warnings.extend(place_warnings);

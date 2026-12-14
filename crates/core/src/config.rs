@@ -9,6 +9,9 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::paths::{Paths, validate_profile_name};
+pub use crate::projector_flow::{
+    FlowLockOutput, FlowLockRect, FlowLocks, FlowSize, FlowToken, FlowTokenKind, ProjectorFlow,
+};
 use crate::protocol::ValidateReport;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -703,6 +706,10 @@ pub struct ModeProjector {
     /// Extra widgets with an explicit source and place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom: Vec<CustomWidget>,
+    /// Optional token-flow layout (shared guides, zones, locks). Absent keeps
+    /// the legacy placement path for old profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<ProjectorFlow>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1644,6 +1651,10 @@ fn validate_mode_projector(path: &str, setup: &ModeProjector) -> Result<()> {
                 "{widget_path}.overlayWidth must be at least 1"
             )));
         }
+    }
+    if let Some(flow) = &setup.flow {
+        crate::projector_flow::validate_flow(flow)
+            .map_err(|err| Error::Config(format!("{path}.flow: {err}")))?;
     }
     Ok(())
 }
@@ -2723,6 +2734,7 @@ mod tests {
                 extra: BTreeMap::from([("note".into(), serde_json::json!("keep"))]),
             }],
             extra: BTreeMap::from([("future".into(), serde_json::json!(1))]),
+            flow: None,
         }
     }
 

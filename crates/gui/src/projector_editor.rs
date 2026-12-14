@@ -6,24 +6,192 @@
 //! `crates/core/src/projector.rs`; this module calls its `anchored_dst`/
 //! `scaled_offset` so the preview and the saved values agree.
 
+use std::collections::BTreeMap;
+
 use iced::alignment;
+use iced::keyboard;
 use iced::mouse;
 use iced::widget::Action;
-use iced::widget::canvas::{self, Event, Frame, Geometry, Stroke, Text};
+use iced::widget::canvas::{self, Event, Frame, Geometry, LineDash, Stroke, Text};
 use iced::{Color, Pixels, Point, Rectangle, Size};
 
 use crate::settings::projector_tab::Message;
 use crate::style;
-use hyprmcsr_core::config::ProjectorAnchor;
+use hyprmcsr_core::config::{FlowSize, ProjectorAnchor};
+use hyprmcsr_core::projector_flow::{
+    FlowDropSide, FlowDropTarget, FlowLockOutput, FlowLockRect, FlowLocks, FlowRect, FlowTokenKind,
+    MIN_FLOW_TOKEN_OUTPUT_PX,
+};
 
 /// Resize-handle hit radius in screen pixels; converted to monitor pixels with
 /// the canvas scale so the handles stay grabbable at every preview size.
 const HANDLE_PX: f64 = 10.0;
+/// Flow resize handles are fixed 10x10 screen-pixel squares centered on the
+/// selected token's corners.
+const FLOW_HANDLE_PX: f64 = 10.0;
 
 /// Snap grid in 1080p pixels; scaled by `monitorH / 1080` like the offsets.
 const GRID_1080: f64 = 10.0;
 /// Distance in 1080p pixels within which a box snaps to a monitor edge.
 const EDGE_SNAP_1080: f64 = 24.0;
+
+/// Compact lock chrome thresholds in output pixels (independent of canvas scale).
+pub const LOCK_TINY_WIDTH: f64 = 140.0;
+pub const LOCK_TINY_HEIGHT: f64 = 72.0;
+/// Lock buttons are always 24x24 screen pixels.
+pub const LOCK_BUTTON_PX: f64 = 24.0;
+const LOCK_STANDARD_PADDING: f64 = 2.0;
+const LOCK_STANDARD_GAP: f64 = 2.0;
+const LOCK_COMPACT_PADDING: f64 = 3.0;
+const LOCK_COMPACT_GAP: f64 = 3.0;
+const LOCK_TOOLBAR_GAP: f64 = 8.0;
+const LOCK_VIEWPORT_EDGE: f64 = 4.0;
+/// Mockup-compatible toolbar footprints for the collision planner.
+pub const LOCK_STANDARD_CHIP_W: f64 = 54.0;
+pub const LOCK_STANDARD_CHIP_H: f64 = 28.0;
+pub const LOCK_COMPACT_TOOLBAR_W: f64 = 57.0;
+pub const LOCK_COMPACT_TOOLBAR_H: f64 = 30.0;
+/// Pointer movement in screen pixels before a press becomes a flow drag.
+pub const DRAG_THRESHOLD_PX: f32 = 3.0;
+/// Explicit insertion bars keep a fixed 24 screen-pixel height.
+pub const FLOW_INSERTION_BAR_PX: f64 = 24.0;
+pub const FLOW_INSERTION_TOP_LABEL: &str = "＋ Zeile oben";
+pub const FLOW_INSERTION_BOTTOM_LABEL: &str = "＋ Zeile unten";
+static DASH_SEGMENTS: [f32; 2] = [5.0, 4.0];
+
+/// Metadata carried by a token box drawn from the core flow layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowTokenMeta {
+    pub uid: String,
+    pub zone: String,
+    pub row: usize,
+    pub col: usize,
+    pub kind: FlowTokenKind,
+    pub locks: FlowLocks,
+    pub position_locked: bool,
+    pub fixed: bool,
+    pub lock_rect: Option<FlowLockRect>,
+    pub lock_output: Option<FlowLockOutput>,
+    pub size: Option<FlowSize>,
+}
+
+impl FlowTokenMeta {
+    pub fn is_flow_resizable(&self) -> bool {
+        self.kind == FlowTokenKind::Widget
+            && !self.position_locked
+            && !self.fixed
+            && !self.locks.position
+            && !self.locks.size
+    }
+}
+
+/// One zone or field boundary from the core flow metrics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowZoneOverlay {
+    pub key: String,
+    pub label: String,
+    pub rect: [f64; 4],
+}
+
+/// Resolved flow guides in output pixels, drawn subtly on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlowGuidesOverlay {
+    pub left_x: f64,
+    pub right_x: f64,
+    pub center_y: f64,
+}
+
+/// One core conflict rect and its message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowConflictOverlay {
+    pub rect: [f64; 4],
+    pub message: String,
+}
+
+/// The live drag/drop preview computed by the tab from the core drop API.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowDragPreview {
+    pub uid: String,
+    pub pointer: [f64; 2],
+    pub target: FlowDropTarget,
+    /// Proposed token rects from applying `target` to a clone of the flow.
+    /// Empty for `NoOp`, `Blocked` and rejected proposals.
+    pub proposal: BTreeMap<String, FlowRect>,
+}
+
+/// Flow-only canvas overlay data from the core layout and the tab.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FlowCanvasInfo {
+    pub zones: Vec<FlowZoneOverlay>,
+    pub game: Option<[f64; 4]>,
+    pub guides: Option<FlowGuidesOverlay>,
+    pub conflicts: Vec<FlowConflictOverlay>,
+    pub drop: Option<FlowDragPreview>,
+}
+
+/// Which explicit insertion bar of a zone a bar represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowInsertionEdge {
+    Top,
+    Bottom,
+}
+
+/// One explicit insertion bar computed from committed zone/token geometry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowInsertionBar {
+    pub zone: String,
+    pub edge: FlowInsertionEdge,
+    /// Rect in projector-monitor pixels: `[x, y, width, height]`.
+    pub rect: [f64; 4],
+    pub label: &'static str,
+    pub active: bool,
+    /// Drop row index represented by this bar (0 for top, row count for bottom).
+    pub row_index: usize,
+    pub row_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockButtonKind {
+    Position,
+    Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LockButtonHit {
+    pub kind: LockButtonKind,
+    pub rect: [f64; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockChromeMode {
+    Standard,
+    Compact,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockToolbarPlacement {
+    Corner,
+    Right,
+    Above,
+    Below,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompactToolbarPlan {
+    pub placement: LockToolbarPlacement,
+    pub rect: [f64; 4],
+    pub token_overlap: f64,
+    pub game_overlap: f64,
+    pub clamped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LockChromeLayout {
+    pub mode: LockChromeMode,
+    pub placement: LockToolbarPlacement,
+    pub toolbar: [f64; 4],
+    pub buttons: [LockButtonHit; 2],
+}
 
 /// One widget box on the preview, in projector-monitor pixels.
 #[derive(Debug, Clone)]
@@ -44,6 +212,38 @@ pub struct WidgetBox {
     /// stored as an explicit output size in the mode draft.
     pub movable: bool,
     pub resizable: bool,
+    /// Flow token metadata; `None` for the game pane and legacy layout boxes.
+    pub flow: Option<FlowTokenMeta>,
+}
+
+impl WidgetBox {
+    pub fn is_flow_gap(&self) -> bool {
+        self.flow
+            .as_ref()
+            .is_some_and(|flow| flow.kind == FlowTokenKind::Gap)
+    }
+
+    pub fn is_flow_draggable(&self) -> bool {
+        self.flow
+            .as_ref()
+            .is_some_and(|flow| !flow.position_locked && !flow.fixed && !flow.locks.position)
+    }
+
+    pub fn is_flow_resizable(&self) -> bool {
+        self.flow
+            .as_ref()
+            .is_some_and(FlowTokenMeta::is_flow_resizable)
+    }
+}
+
+/// User-facing label for a preview token.
+pub fn token_label(widget: &WidgetBox) -> String {
+    match &widget.flow {
+        Some(flow) if flow.kind == FlowTokenKind::Gap => format!("{} (Lücke)", widget.name),
+        Some(_) => widget.name.clone(),
+        None if !widget.resizable => format!("{} (fixed)", widget.name),
+        None => widget.name.clone(),
+    }
 }
 
 /// The interactive canvas program behind the widget preview.
@@ -57,11 +257,60 @@ pub struct ProjectorEditor {
     pub not_placed: Vec<String>,
     pub selected: Option<String>,
     pub snap: bool,
+    /// Flow-mode overlays and drop preview; `None` keeps legacy drag/resize.
+    pub flow: Option<FlowCanvasInfo>,
+    /// Cancellation epoch mirrored from the tab. A higher epoch clears a
+    /// stale canvas drag even when the canvas itself never got the key event.
+    pub flow_cancel_epoch: u64,
 }
 
 #[derive(Debug, Default)]
 pub struct EditorState {
     drag: Option<DragState>,
+    hovered: Option<String>,
+    flow_drag: Option<FlowDragState>,
+    flow_resize: Option<FlowResizeState>,
+    flow_cancel_epoch_seen: u64,
+}
+
+impl EditorState {
+    fn sync_flow_cancel_epoch(&mut self, epoch: u64) -> bool {
+        if self.flow_cancel_epoch_seen == epoch {
+            return false;
+        }
+        self.flow_cancel_epoch_seen = epoch;
+        self.flow_drag = None;
+        self.flow_resize = None;
+        self.hovered = None;
+        true
+    }
+}
+
+#[derive(Debug)]
+struct FlowResizeState {
+    uid: String,
+    widget_name: String,
+    corner: Corner,
+    mapping: Mapping,
+    orig_dst: [f64; 2],
+    orig_size: [f64; 2],
+    start_local: Point,
+    last_pointer: [f64; 2],
+    preview_dst: [f64; 2],
+    preview_size: [f64; 2],
+    activated: bool,
+}
+
+#[derive(Debug)]
+struct FlowDragState {
+    uid: String,
+    widget_name: String,
+    kind: FlowTokenKind,
+    start_local: Point,
+    grab_offset: [f64; 2],
+    last_pointer: [f64; 2],
+    activated: bool,
+    box_size: [f64; 2],
 }
 
 /// A corner a resize drag starts from.
@@ -115,6 +364,214 @@ impl Mapping {
     fn size(&self, width: f64, height: f64) -> Size {
         Size::new(width as f32 * self.scale, height as f32 * self.scale)
     }
+
+    fn rect(&self, dst: [f64; 2], size: [f64; 2]) -> [f64; 4] {
+        let top_left = self.project(dst[0], dst[1]);
+        let box_size = self.size(size[0], size[1]);
+        [
+            top_left.x as f64,
+            top_left.y as f64,
+            box_size.width as f64,
+            box_size.height as f64,
+        ]
+    }
+
+    fn output_rect(&self, rect: [f64; 4]) -> [f64; 4] {
+        self.rect([rect[0], rect[1]], [rect[2], rect[3]])
+    }
+}
+
+/// Compact lock chrome threshold: either dimension below the fixed output-px
+/// limit puts the token into compact mode.
+pub fn is_compact_lock_token(rect: [f64; 4]) -> bool {
+    rect[2] < LOCK_TINY_WIDTH || rect[3] < LOCK_TINY_HEIGHT
+}
+
+/// Whether the lock toolbar for a token is visible. Gaps never show lock
+/// chrome; standard tokens show it on hover/selection/active lock, compact
+/// tokens only on selection or active lock (hover shows only an outline).
+pub fn lock_chrome_visible(
+    kind: FlowTokenKind,
+    compact: bool,
+    hovered: bool,
+    selected: bool,
+    locks: FlowLocks,
+) -> bool {
+    if kind != FlowTokenKind::Widget {
+        return false;
+    }
+    let any_lock = locks.position || locks.size;
+    if compact {
+        selected || any_lock
+    } else {
+        hovered || selected || any_lock
+    }
+}
+
+pub fn rect_overlap_area(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
+}
+
+pub fn rect_contains(rect: [f64; 4], x: f64, y: f64) -> bool {
+    x >= rect[0] && x <= rect[0] + rect[2] && y >= rect[1] && y <= rect[1] + rect[3]
+}
+
+fn clamp_num(value: f64, min: f64, max: f64) -> f64 {
+    if max < min {
+        min
+    } else {
+        value.clamp(min, max)
+    }
+}
+
+/// Plan the outside toolbar for compact tokens: right, above or below the
+/// token, clamped 4 screen px inside the viewport and scored by overlap
+/// (token x100, game x10) so content is never hidden when another candidate
+/// fits.
+pub fn plan_compact_lock_toolbar(
+    token: [f64; 4],
+    game: Option<[f64; 4]>,
+    viewport: [f64; 2],
+) -> CompactToolbarPlan {
+    let tw = LOCK_COMPACT_TOOLBAR_W;
+    let th = LOCK_COMPACT_TOOLBAR_H;
+    let pad = LOCK_TOOLBAR_GAP;
+    let edge = LOCK_VIEWPORT_EDGE;
+    let cx = token[0] + token[2] / 2.0;
+    let cy = token[1] + token[3] / 2.0;
+    let candidates = [
+        (
+            LockToolbarPlacement::Right,
+            [token[0] + token[2] + pad, cy - th / 2.0, tw, th],
+        ),
+        (
+            LockToolbarPlacement::Above,
+            [cx - tw / 2.0, token[1] - pad - th, tw, th],
+        ),
+        (
+            LockToolbarPlacement::Below,
+            [cx - tw / 2.0, token[1] + token[3] + pad, tw, th],
+        ),
+    ];
+    let mut chosen: Option<(f64, CompactToolbarPlan)> = None;
+    for (index, (placement, raw)) in candidates.into_iter().enumerate() {
+        let x = clamp_num(raw[0], edge, (viewport[0] - tw - edge).max(edge));
+        let y = clamp_num(raw[1], edge, (viewport[1] - th - edge).max(edge));
+        let clamped = (x - raw[0]).abs() > 1e-9 || (y - raw[1]).abs() > 1e-9;
+        let rect = [x, y, tw, th];
+        let token_overlap = rect_overlap_area(rect, token);
+        let game_overlap = game.map_or(0.0, |game| rect_overlap_area(rect, game));
+        let score = token_overlap * 100.0
+            + game_overlap * 10.0
+            + if clamped { 1.0 } else { 0.0 }
+            + index as f64 * 0.001;
+        if chosen
+            .as_ref()
+            .is_none_or(|(best_score, _)| score < *best_score)
+        {
+            chosen = Some((
+                score,
+                CompactToolbarPlan {
+                    placement,
+                    rect,
+                    token_overlap,
+                    game_overlap,
+                    clamped,
+                },
+            ));
+        }
+    }
+    chosen.map(|(_, plan)| plan).unwrap_or(CompactToolbarPlan {
+        placement: LockToolbarPlacement::Right,
+        rect: [edge, edge, tw, th],
+        token_overlap: 0.0,
+        game_overlap: 0.0,
+        clamped: true,
+    })
+}
+
+/// The corner chip fixed to a standard token's top-right edge.
+pub fn plan_standard_lock_chip(token: [f64; 4], viewport: [f64; 2]) -> [f64; 4] {
+    let w = LOCK_STANDARD_CHIP_W;
+    let h = LOCK_STANDARD_CHIP_H;
+    let x = token[0] + token[2] - w - 2.0;
+    let y = token[1] + 2.0;
+    let x = clamp_num(x, 0.0, (viewport[0] - w).max(0.0));
+    let y = clamp_num(y, 0.0, (viewport[1] - h).max(0.0));
+    [x, y, w, h]
+}
+
+/// Compute the complete lock chrome geometry (toolbar plus two 24x24 buttons)
+/// for a widget token, in canvas-local screen pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn lock_chrome_layout(
+    token_output: [f64; 4],
+    token_local: [f64; 4],
+    kind: FlowTokenKind,
+    locks: FlowLocks,
+    hovered: bool,
+    selected: bool,
+    game_local: Option<[f64; 4]>,
+    viewport: [f64; 2],
+) -> Option<LockChromeLayout> {
+    if kind != FlowTokenKind::Widget {
+        return None;
+    }
+    let compact = is_compact_lock_token(token_output);
+    if !lock_chrome_visible(kind, compact, hovered, selected, locks) {
+        return None;
+    }
+    let (mode, placement, toolbar) = if compact {
+        let plan = plan_compact_lock_toolbar(token_local, game_local, viewport);
+        (LockChromeMode::Compact, plan.placement, plan.rect)
+    } else {
+        (
+            LockChromeMode::Standard,
+            LockToolbarPlacement::Corner,
+            plan_standard_lock_chip(token_local, viewport),
+        )
+    };
+    let (padding, gap) = match mode {
+        LockChromeMode::Standard => (LOCK_STANDARD_PADDING, LOCK_STANDARD_GAP),
+        LockChromeMode::Compact => (LOCK_COMPACT_PADDING, LOCK_COMPACT_GAP),
+    };
+    let position = [
+        toolbar[0] + padding,
+        toolbar[1] + padding,
+        LOCK_BUTTON_PX,
+        LOCK_BUTTON_PX,
+    ];
+    let size = [
+        position[0] + LOCK_BUTTON_PX + gap,
+        position[1],
+        LOCK_BUTTON_PX,
+        LOCK_BUTTON_PX,
+    ];
+    Some(LockChromeLayout {
+        mode,
+        placement,
+        toolbar,
+        buttons: [
+            LockButtonHit {
+                kind: LockButtonKind::Position,
+                rect: position,
+            },
+            LockButtonHit {
+                kind: LockButtonKind::Size,
+                rect: size,
+            },
+        ],
+    })
+}
+
+/// Whether pointer movement from `start` to `current` (screen pixels) crosses
+/// the flow drag threshold.
+pub fn drag_threshold_exceeded(start: Point, current: Point) -> bool {
+    let dx = current.x - start.x;
+    let dy = current.y - start.y;
+    dx * dx + dy * dy >= DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX
 }
 
 /// The largest size that fits `monitor` into `available` while keeping the
@@ -181,6 +638,291 @@ impl ProjectorEditor {
             nearest_corner(widget.dst, widget.size, x, y, threshold).map(|corner| (widget, corner))
         })
     }
+
+    /// The selected flow widget token, if selection still names a widget flow
+    /// token (not a gap, game pane or legacy box).
+    fn selected_flow_widget(&self) -> Option<&WidgetBox> {
+        let selected = self.selected.as_deref()?;
+        self.widgets.iter().rev().find(|widget| {
+            widget.name == selected
+                && widget
+                    .flow
+                    .as_ref()
+                    .is_some_and(|flow| flow.kind == FlowTokenKind::Widget)
+        })
+    }
+
+    /// Corner resize handle of the selected flow widget under the pointer.
+    ///
+    /// This is checked before lock chrome and token dragging. The capture radius
+    /// is `HANDLE_PX` screen pixels around a corner (10px); a 24px lock button
+    /// starts 4px in from the token edge, so its centre sits 16px diagonally
+    /// from a corner and stays outside this corner region and clickable.
+    fn flow_resize_handle_at(
+        &self,
+        x: f64,
+        y: f64,
+        threshold: f64,
+    ) -> Option<(&WidgetBox, Corner)> {
+        let widget = self.selected_flow_widget()?;
+        nearest_corner(widget.dst, widget.size, x, y, threshold).map(|corner| (widget, corner))
+    }
+
+    fn chrome_at(
+        &self,
+        state: &EditorState,
+        mapping: &Mapping,
+        viewport: [f64; 2],
+        local: Point,
+        output: (f64, f64),
+    ) -> Option<(String, FlowTokenMeta, LockButtonKind)> {
+        let game_local = self
+            .flow
+            .as_ref()
+            .and_then(|flow| flow.game)
+            .map(|rect| mapping.output_rect(rect));
+        for widget in self.widgets.iter().rev() {
+            let Some(flow) = &widget.flow else {
+                continue;
+            };
+            let token_output = [widget.dst[0], widget.dst[1], widget.size[0], widget.size[1]];
+            let hovered = state.hovered.as_deref() == Some(flow.uid.as_str())
+                || rect_contains(token_output, output.0, output.1);
+            let selected = flow.kind == FlowTokenKind::Widget
+                && self.selected.as_deref() == Some(widget.name.as_str());
+            let token_local = mapping.rect(widget.dst, widget.size);
+            let Some(layout) = lock_chrome_layout(
+                token_output,
+                token_local,
+                flow.kind,
+                flow.locks,
+                hovered,
+                selected,
+                game_local,
+                viewport,
+            ) else {
+                continue;
+            };
+            for button in layout.buttons {
+                if rect_contains(button.rect, local.x as f64, local.y as f64) {
+                    return Some((widget.name.clone(), flow.clone(), button.kind));
+                }
+            }
+        }
+        None
+    }
+
+    fn update_flow(
+        &self,
+        state: &mut EditorState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        let mapping = self.mapping(bounds.size());
+        let viewport = [bounds.width as f64, bounds.height as f64];
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let local = cursor.position_in(bounds)?;
+                let (world_x, world_y) = mapping.unproject(local);
+                let threshold = (HANDLE_PX / mapping.scale.max(0.001) as f64).max(1.0);
+                if let Some((widget, corner)) =
+                    self.flow_resize_handle_at(world_x, world_y, threshold)
+                {
+                    let flow = widget.flow.as_ref()?;
+                    if !widget.is_flow_resizable() {
+                        state.flow_drag = None;
+                        state.flow_resize = None;
+                        return Some(
+                            Action::publish(Message::FlowReject(
+                                flow_resize_locked_reason(flow).to_string(),
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                    let uid = flow.uid.clone();
+                    let widget_name = widget.name.clone();
+                    let orig_dst = widget.dst;
+                    let orig_size = widget.size;
+                    state.drag = None;
+                    state.flow_drag = None;
+                    state.hovered = Some(uid.clone());
+                    state.flow_resize = Some(FlowResizeState {
+                        uid,
+                        widget_name,
+                        corner,
+                        mapping,
+                        orig_dst,
+                        orig_size,
+                        start_local: local,
+                        last_pointer: [world_x, world_y],
+                        preview_dst: orig_dst,
+                        preview_size: orig_size,
+                        activated: false,
+                    });
+                    return Some(Action::capture());
+                }
+                if let Some((_, meta, kind)) =
+                    self.chrome_at(state, &mapping, viewport, local, (world_x, world_y))
+                {
+                    let message = match kind {
+                        LockButtonKind::Position => Message::FlowLockPosition {
+                            zone: meta.zone,
+                            row: meta.row,
+                            col: meta.col,
+                        },
+                        LockButtonKind::Size => Message::FlowLockSize {
+                            zone: meta.zone,
+                            row: meta.row,
+                            col: meta.col,
+                        },
+                    };
+                    return Some(Action::publish(message).and_capture());
+                }
+                let Some(hit) = self.hit(world_x, world_y) else {
+                    return Some(Action::publish(Message::PreviewClear).and_capture());
+                };
+                let Some(flow) = hit.flow.clone() else {
+                    let name = hit.name.clone();
+                    return Some(Action::publish(Message::PreviewSelect(name)).and_capture());
+                };
+                let widget_name = hit.name.clone();
+                let dst = hit.dst;
+                let size = hit.size;
+                if !hit.is_flow_draggable() {
+                    return Some(
+                        Action::publish(Message::FlowReject(
+                            "Position ist gesperrt – erst entsperren.".to_string(),
+                        ))
+                        .and_capture(),
+                    );
+                }
+                state.drag = None;
+                state.flow_resize = None;
+                state.hovered = Some(flow.uid.clone());
+                state.flow_drag = Some(FlowDragState {
+                    uid: flow.uid.clone(),
+                    widget_name: widget_name.clone(),
+                    kind: flow.kind,
+                    start_local: local,
+                    grab_offset: [world_x - dst[0], world_y - dst[1]],
+                    last_pointer: [world_x, world_y],
+                    activated: false,
+                    box_size: size,
+                });
+                if flow.kind == FlowTokenKind::Widget {
+                    Some(Action::publish(Message::PreviewSelect(widget_name)).and_capture())
+                } else {
+                    Some(Action::capture())
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let Some(resize) = state.flow_resize.as_mut() {
+                    let Some(local) = cursor.position_in(bounds) else {
+                        return Some(Action::request_redraw().and_capture());
+                    };
+                    let (world_x, world_y) = resize.mapping.unproject(local);
+                    let (preview_dst, preview_size) = compute_flow_resize_preview(
+                        resize.orig_dst,
+                        resize.orig_size,
+                        resize.corner,
+                        [world_x, world_y],
+                        self.monitor,
+                    );
+                    resize.preview_dst = preview_dst;
+                    resize.preview_size = preview_size;
+                    resize.last_pointer = [world_x, world_y];
+                    if !resize.activated && drag_threshold_exceeded(resize.start_local, local) {
+                        resize.activated = true;
+                    }
+                    return Some(Action::request_redraw().and_capture());
+                }
+                if state.flow_drag.is_some() {
+                    let Some(local) = cursor.position_in(bounds) else {
+                        state.flow_drag = None;
+                        state.hovered = None;
+                        return Some(Action::publish(Message::FlowDragCancel).and_capture());
+                    };
+                    let (world_x, world_y) = mapping.unproject(local);
+                    let drag = state.flow_drag.as_mut()?;
+                    drag.last_pointer = [world_x, world_y];
+                    if !drag.activated && drag_threshold_exceeded(drag.start_local, local) {
+                        drag.activated = true;
+                    }
+                    if drag.activated {
+                        let uid = drag.uid.clone();
+                        return Some(
+                            Action::publish(Message::FlowDragHover {
+                                uid,
+                                pointer: [world_x, world_y],
+                            })
+                            .and_capture(),
+                        );
+                    }
+                    return Some(Action::capture());
+                }
+                let next = cursor.position_in(bounds).and_then(|local| {
+                    let (world_x, world_y) = mapping.unproject(local);
+                    self.hit(world_x, world_y)
+                        .and_then(|widget| widget.flow.as_ref().map(|flow| flow.uid.clone()))
+                });
+                if state.hovered != next {
+                    state.hovered = next;
+                    Some(Action::request_redraw())
+                } else {
+                    None
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if let Some(resize) = state.flow_resize.take() {
+                    if cursor.position_in(bounds).is_none() {
+                        return Some(Action::request_redraw().and_capture());
+                    }
+                    let changed = (resize.preview_size[0] - resize.orig_size[0]).abs() > 0.5
+                        || (resize.preview_size[1] - resize.orig_size[1]).abs() > 0.5;
+                    if resize.activated && changed {
+                        return Some(
+                            Action::publish(Message::FlowResizeCommit {
+                                uid: resize.uid,
+                                size: [resize.preview_size[0], resize.preview_size[1]],
+                            })
+                            .and_capture(),
+                        );
+                    }
+                    return Some(Action::request_redraw().and_capture());
+                }
+                let drag = state.flow_drag.take()?;
+                if cursor.position_in(bounds).is_none() {
+                    return Some(Action::publish(Message::FlowDragCancel).and_capture());
+                }
+                if drag.activated {
+                    Some(
+                        Action::publish(Message::FlowTokenDrop {
+                            uid: drag.uid,
+                            pointer: drag.last_pointer,
+                        })
+                        .and_capture(),
+                    )
+                } else if drag.kind == FlowTokenKind::Gap {
+                    Some(Action::publish(Message::PreviewClear).and_capture())
+                } else {
+                    Some(Action::capture())
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) => {
+                if state.flow_drag.take().is_some() || state.flow_resize.take().is_some() {
+                    state.hovered = None;
+                    Some(Action::publish(Message::FlowDragCancel).and_capture())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 fn nearest_corner(dst: [f64; 2], size: [f64; 2], x: f64, y: f64, threshold: f64) -> Option<Corner> {
@@ -205,6 +947,16 @@ fn corner_positions(dst: [f64; 2], size: [f64; 2]) -> [(Corner, [f64; 2]); 4] {
     ]
 }
 
+/// German error shown when pressing a locked token's resize handle. Position
+/// and size locks use the same wording as the core resize API.
+fn flow_resize_locked_reason(flow: &FlowTokenMeta) -> &'static str {
+    if flow.position_locked || flow.fixed || flow.locks.position {
+        "Position ist gesperrt – erst entsperren."
+    } else {
+        "Größe ist gesperrt – erst entsperren."
+    }
+}
+
 fn resize_interaction(corner: Corner) -> mouse::Interaction {
     match corner {
         Corner::TopLeft | Corner::BottomRight => mouse::Interaction::ResizingDiagonallyDown,
@@ -222,6 +974,12 @@ impl canvas::Program<Message> for ProjectorEditor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
+        if self.flow.is_some() {
+            if state.sync_flow_cancel_epoch(self.flow_cancel_epoch) {
+                return Some(Action::request_redraw());
+            }
+            return self.update_flow(state, event, bounds, cursor);
+        }
         let mapping = self.mapping(bounds.size());
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -349,12 +1107,17 @@ impl canvas::Program<Message> for ProjectorEditor {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
+        let epoch_matches = state.flow_cancel_epoch_seen == self.flow_cancel_epoch;
+        let active_resize = epoch_matches
+            .then_some(state.flow_resize.as_ref())
+            .flatten();
         // Keep the mapping stable while dragging so the picture does not
         // rescale underneath the pointer.
         let mapping = state
             .drag
             .as_ref()
             .map(|drag| drag.mapping)
+            .or_else(|| active_resize.map(|resize| resize.mapping))
             .unwrap_or_else(|| self.mapping(bounds.size()));
 
         let origin = mapping.project(0.0, 0.0);
@@ -366,7 +1129,178 @@ impl canvas::Program<Message> for ProjectorEditor {
             Stroke::default().with_color(style::border_strong()),
         );
 
+        let flow_info = self.flow.as_ref();
+        let drop_zone = flow_info
+            .and_then(|info| info.drop.as_ref())
+            .and_then(|drop| match &drop.target {
+                FlowDropTarget::NewRow { zone, .. } => Some(zone.as_str()),
+                _ => None,
+            });
+        if let Some(info) = flow_info {
+            draw_flow_prelude(&mut frame, &mapping, info, drop_zone);
+        }
+
+        let flow_drag_active = epoch_matches && state.flow_drag.is_some();
+        let active_drag = epoch_matches
+            .then_some(state.flow_drag.as_ref())
+            .flatten()
+            .filter(|drag| drag.activated);
+        let active_drag_uid = active_drag.map(|drag| drag.uid.as_str());
+        let drop_preview = flow_info.and_then(|info| info.drop.as_ref());
+        let drop_is_gap = drop_preview
+            .is_some_and(|preview| matches!(preview.target, FlowDropTarget::Gap { .. }));
+        let proposal = drop_preview
+            .map(|preview| &preview.proposal)
+            .filter(|proposal| !proposal.is_empty());
+
         for widget in &self.widgets {
+            if let Some(flow) = &widget.flow {
+                let mut display_dst = widget.dst;
+                let mut display_size = widget.size;
+                let mut muted_drag_source = false;
+                let mut gap_source = false;
+                if let Some(drag_uid) = active_drag_uid {
+                    if flow.uid == drag_uid {
+                        if drop_is_gap {
+                            gap_source = true;
+                        } else {
+                            muted_drag_source = true;
+                        }
+                    } else if let Some(proposal) = proposal {
+                        let Some(rect) = proposal.get(&flow.uid) else {
+                            continue;
+                        };
+                        display_dst = [rect.x as f64, rect.y as f64];
+                        display_size = [rect.w as f64, rect.h as f64];
+                    }
+                }
+                let top_left = mapping.project(display_dst[0], display_dst[1]);
+                let box_size = mapping.size(display_size[0], display_size[1]);
+                if muted_drag_source {
+                    frame.fill_rectangle(top_left, box_size, with_alpha(style::muted(), 0.06));
+                    frame.stroke_rectangle(
+                        top_left,
+                        box_size,
+                        dashed_stroke(with_alpha(style::muted(), 0.55), 1.5),
+                    );
+                    continue;
+                }
+                let selected = flow.kind == FlowTokenKind::Widget
+                    && self.selected.as_deref() == Some(widget.name.as_str());
+                let hovered = epoch_matches && state.hovered.as_deref() == Some(flow.uid.as_str());
+                let resize_source = active_resize.is_some_and(|resize| resize.uid == flow.uid);
+                if widget.is_flow_gap() || gap_source {
+                    let fill = Color {
+                        a: if hovered || gap_source { 0.18 } else { 0.10 },
+                        ..style::muted()
+                    };
+                    frame.fill_rectangle(top_left, box_size, fill);
+                    frame.stroke_rectangle(
+                        top_left,
+                        box_size,
+                        dashed_stroke(with_alpha(style::muted(), 0.9), 1.5),
+                    );
+                } else {
+                    let widget_rect = [
+                        display_dst[0],
+                        display_dst[1],
+                        display_size[0],
+                        display_size[1],
+                    ];
+                    let conflict = flow_info.is_some_and(|info| {
+                        info.conflicts
+                            .iter()
+                            .any(|conflict| rect_overlap_area(conflict.rect, widget_rect) > 0.0)
+                    });
+                    let fill = Color {
+                        a: if resize_source {
+                            0.10
+                        } else if selected {
+                            0.32
+                        } else {
+                            0.18
+                        },
+                        ..style::accent()
+                    };
+                    frame.fill_rectangle(top_left, box_size, fill);
+                    let position_locked = flow.position_locked || flow.fixed || flow.locks.position;
+                    let border = if conflict {
+                        style::danger()
+                    } else if selected || hovered || position_locked {
+                        style::accent_strong()
+                    } else {
+                        style::accent()
+                    };
+                    frame.stroke_rectangle(
+                        top_left,
+                        box_size,
+                        Stroke::default().with_color(border).with_width(
+                            if (selected || hovered || conflict) && !resize_source {
+                                2.0
+                            } else {
+                                1.0
+                            },
+                        ),
+                    );
+                    if position_locked {
+                        let inset = 2.5_f32;
+                        if box_size.width > inset * 2.0 && box_size.height > inset * 2.0 {
+                            frame.stroke_rectangle(
+                                Point::new(top_left.x + inset, top_left.y + inset),
+                                Size::new(
+                                    box_size.width - inset * 2.0,
+                                    box_size.height - inset * 2.0,
+                                ),
+                                Stroke::default()
+                                    .with_color(style::accent_strong())
+                                    .with_width(1.5),
+                            );
+                        }
+                    }
+                    if flow.locks.size {
+                        let expand = 2.0_f32;
+                        frame.stroke_rectangle(
+                            Point::new(top_left.x - expand, top_left.y - expand),
+                            Size::new(
+                                box_size.width + expand * 2.0,
+                                box_size.height + expand * 2.0,
+                            ),
+                            Stroke::default().with_color(style::warn()).with_width(1.5),
+                        );
+                    }
+                }
+                let drawn = box_size.width.min(box_size.height);
+                if drawn >= 10.0 {
+                    let font = (drawn * 0.22).clamp(8.0, 16.0);
+                    let label = if gap_source && !widget.is_flow_gap() {
+                        format!("{} (Lücke)", widget.name)
+                    } else {
+                        token_label(widget)
+                    };
+                    frame.fill_text(Text {
+                        content: label,
+                        position: Point::new(
+                            top_left.x + box_size.width / 2.0,
+                            top_left.y + box_size.height / 2.0,
+                        ),
+                        color: style::text_color(),
+                        size: Pixels(font),
+                        align_x: alignment::Horizontal::Center.into(),
+                        align_y: alignment::Vertical::Center,
+                        ..Text::default()
+                    });
+                }
+                if selected
+                    && flow.kind == FlowTokenKind::Widget
+                    && !flow_drag_active
+                    && active_resize.is_none()
+                {
+                    let screen_rect = mapping.rect(widget.dst, widget.size);
+                    draw_flow_handles(&mut frame, screen_rect, flow.is_flow_resizable());
+                }
+                continue;
+            }
+
             let top_left = mapping.project(widget.dst[0], widget.dst[1]);
             let box_size = mapping.size(widget.size[0], widget.size[1]);
             let selected = self.selected.as_deref() == Some(widget.name.as_str());
@@ -429,13 +1363,8 @@ impl canvas::Program<Message> for ProjectorEditor {
             let drawn = box_size.width.min(box_size.height);
             if drawn >= 14.0 {
                 let font = (drawn * 0.22).clamp(9.0, 16.0);
-                let label = if widget.resizable {
-                    widget.name.clone()
-                } else {
-                    format!("{} (fixed)", widget.name)
-                };
                 frame.fill_text(Text {
-                    content: label,
+                    content: token_label(widget),
                     position: Point::new(
                         top_left.x + box_size.width / 2.0,
                         top_left.y + box_size.height / 2.0,
@@ -446,6 +1375,21 @@ impl canvas::Program<Message> for ProjectorEditor {
                     align_y: alignment::Vertical::Center,
                     ..Text::default()
                 });
+            }
+        }
+
+        if let Some(info) = flow_info {
+            draw_flow_conflicts(&mut frame, &mapping, info);
+            if epoch_matches {
+                draw_flow_insertion_bars(&mut frame, self, state, &mapping, info);
+                draw_flow_drop(&mut frame, self, state, &mapping, bounds, info);
+            }
+            draw_flow_lock_chrome(&mut frame, self, state, &mapping, bounds, info);
+            if epoch_matches {
+                draw_flow_ghost(&mut frame, state, &mapping, info);
+            }
+            if let Some(resize) = active_resize {
+                draw_flow_resize_preview(&mut frame, resize, &mapping, bounds);
             }
         }
 
@@ -483,6 +1427,54 @@ impl canvas::Program<Message> for ProjectorEditor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        if self.flow.is_some() {
+            let epoch_matches = state.flow_cancel_epoch_seen == self.flow_cancel_epoch;
+            if state.flow_drag.is_some() && epoch_matches {
+                let blocked = self
+                    .flow
+                    .as_ref()
+                    .and_then(|info| info.drop.as_ref())
+                    .is_some_and(|drop| matches!(drop.target, FlowDropTarget::Blocked { .. }));
+                return if blocked {
+                    mouse::Interaction::NotAllowed
+                } else {
+                    mouse::Interaction::Grabbing
+                };
+            }
+            if let Some(resize) = state.flow_resize.as_ref().filter(|_| epoch_matches) {
+                return resize_interaction(resize.corner);
+            }
+            let mapping = self.mapping(bounds.size());
+            if let Some(point) = cursor.position_in(bounds) {
+                let (x, y) = mapping.unproject(point);
+                let viewport = [bounds.width as f64, bounds.height as f64];
+                let threshold = (HANDLE_PX / mapping.scale.max(0.001) as f64).max(1.0);
+                if let Some((widget, corner)) = self.flow_resize_handle_at(x, y, threshold) {
+                    return if widget.is_flow_resizable() {
+                        resize_interaction(corner)
+                    } else {
+                        mouse::Interaction::NotAllowed
+                    };
+                }
+                if self
+                    .chrome_at(state, &mapping, viewport, point, (x, y))
+                    .is_some()
+                {
+                    return mouse::Interaction::Pointer;
+                }
+                if let Some(widget) = self.hit(x, y) {
+                    if widget.flow.is_some() {
+                        return if widget.is_flow_draggable() {
+                            mouse::Interaction::Grab
+                        } else {
+                            mouse::Interaction::NotAllowed
+                        };
+                    }
+                    return mouse::Interaction::NotAllowed;
+                }
+            }
+            return mouse::Interaction::default();
+        }
         if let Some(drag) = &state.drag {
             return match drag.kind {
                 DragKind::Move => mouse::Interaction::Grabbing,
@@ -505,6 +1497,740 @@ impl canvas::Program<Message> for ProjectorEditor {
             }
         }
         mouse::Interaction::default()
+    }
+}
+
+fn with_alpha(color: Color, a: f32) -> Color {
+    Color { a, ..color }
+}
+
+fn dashed_stroke(color: Color, width: f32) -> Stroke<'static> {
+    let mut stroke = Stroke::default().with_color(color).with_width(width);
+    stroke.line_dash = LineDash {
+        segments: &DASH_SEGMENTS,
+        offset: 0,
+    };
+    stroke
+}
+
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+fn draw_flow_prelude(
+    frame: &mut Frame,
+    mapping: &Mapping,
+    info: &FlowCanvasInfo,
+    active_zone: Option<&str>,
+) {
+    if let Some(guides) = info.guides {
+        let origin = mapping.project(0.0, 0.0);
+        let span_w = frame.width() - origin.x * 2.0;
+        let span_h = frame.height() - origin.y * 2.0;
+        let left_x = mapping.project(guides.left_x, 0.0).x;
+        let right_x = mapping.project(guides.right_x, 0.0).x;
+        let center_y = mapping.project(0.0, guides.center_y).y;
+        for x in [left_x, right_x] {
+            if x >= origin.x && x <= origin.x + span_w {
+                frame.fill_rectangle(
+                    Point::new(x, origin.y),
+                    Size::new(1.0, span_h),
+                    with_alpha(style::accent(), 0.20),
+                );
+            }
+        }
+        if center_y >= origin.y && center_y <= origin.y + span_h {
+            frame.fill_rectangle(
+                Point::new(origin.x, center_y),
+                Size::new(span_w, 1.0),
+                with_alpha(style::accent(), 0.12),
+            );
+        }
+    }
+    for zone in &info.zones {
+        let rect = mapping.output_rect(zone.rect);
+        let top_left = Point::new(rect[0] as f32, rect[1] as f32);
+        let size = Size::new(rect[2] as f32, rect[3] as f32);
+        if size.width <= 0.0 || size.height <= 0.0 {
+            continue;
+        }
+        let active = active_zone == Some(zone.key.as_str());
+        if active {
+            frame.fill_rectangle(top_left, size, with_alpha(style::accent(), 0.07));
+        }
+        frame.stroke_rectangle(
+            top_left,
+            size,
+            if active {
+                Stroke::default()
+                    .with_color(with_alpha(style::accent_strong(), 0.9))
+                    .with_width(2.0)
+            } else {
+                dashed_stroke(with_alpha(style::muted(), 0.35), 1.0)
+            },
+        );
+        if size.width > 40.0 && size.height > 16.0 {
+            frame.fill_text(Text {
+                content: zone.label.clone(),
+                position: Point::new(top_left.x + 4.0, top_left.y + 3.0),
+                color: with_alpha(style::muted(), 0.95),
+                size: Pixels(10.0),
+                ..Text::default()
+            });
+        }
+    }
+    if let Some(game) = info.game {
+        let rect = mapping.output_rect(game);
+        let top_left = Point::new(rect[0] as f32, rect[1] as f32);
+        let size = Size::new(rect[2] as f32, rect[3] as f32);
+        frame.fill_rectangle(top_left, size, with_alpha(style::accent(), 0.06));
+        frame.stroke_rectangle(
+            top_left,
+            size,
+            dashed_stroke(with_alpha(style::accent(), 0.55), 1.0),
+        );
+    }
+}
+
+fn draw_flow_conflicts(frame: &mut Frame, mapping: &Mapping, info: &FlowCanvasInfo) {
+    for conflict in &info.conflicts {
+        let rect = mapping.output_rect(conflict.rect);
+        let top_left = Point::new(rect[0] as f32, rect[1] as f32);
+        let size = Size::new(rect[2] as f32, rect[3] as f32);
+        frame.fill_rectangle(top_left, size, with_alpha(style::danger(), 0.14));
+        frame.stroke_rectangle(
+            top_left,
+            size,
+            Stroke::default()
+                .with_color(style::danger())
+                .with_width(2.0),
+        );
+        if size.width > 24.0 && size.height > 12.0 {
+            frame.fill_text(Text {
+                content: format!("⚠ {}", truncate_label(&conflict.message, 48)),
+                position: Point::new(top_left.x + 2.0, top_left.y + 2.0),
+                color: style::danger(),
+                size: Pixels(9.0),
+                ..Text::default()
+            });
+        }
+    }
+}
+
+/// Computes the explicit top/bottom insertion bars for every non-empty zone.
+/// All geometry comes from committed zones and flow token boxes; the 24-px
+/// bar height is a screen measure converted with the canvas mapping scale.
+pub fn flow_insertion_bars(
+    info: &FlowCanvasInfo,
+    widgets: &[WidgetBox],
+    scale: f64,
+) -> Vec<FlowInsertionBar> {
+    let Some(drop) = info.drop.as_ref() else {
+        return Vec::new();
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return Vec::new();
+    }
+    let bar_height = FLOW_INSERTION_BAR_PX / scale;
+    let target = match &drop.target {
+        FlowDropTarget::NewRow { zone, row_index } => Some((zone.as_str(), *row_index)),
+        _ => None,
+    };
+    let mut bars = Vec::new();
+    for zone in &info.zones {
+        let zone_rect = zone.rect;
+        if zone_rect[2] <= 0.0 || zone_rect[3] <= 0.0 {
+            continue;
+        }
+        let mut rows: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+        for widget in widgets {
+            let Some(flow) = &widget.flow else {
+                continue;
+            };
+            if flow.zone != zone.key {
+                continue;
+            }
+            let top = widget.dst[1];
+            let bottom = top + widget.size[1];
+            let entry = rows.entry(flow.row).or_insert((top, bottom));
+            entry.0 = entry.0.min(top);
+            entry.1 = entry.1.max(bottom);
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        let row_count = rows.len();
+        let first_row_top = rows
+            .values()
+            .map(|(top, _)| *top)
+            .fold(f64::INFINITY, f64::min);
+        let last_row_bottom = rows
+            .values()
+            .map(|(_, bottom)| *bottom)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let height = bar_height.min(zone_rect[3]);
+        if height <= 0.0 {
+            continue;
+        }
+        let max_y = zone_rect[1] + zone_rect[3] - height;
+        let top_y = (first_row_top - height).clamp(zone_rect[1], max_y);
+        let bottom_y = last_row_bottom.clamp(zone_rect[1], max_y);
+        let (bar_x, bar_width) =
+            if info.guides.is_some() && matches!(zone.key.as_str(), "left" | "right") {
+                let content_left = widgets
+                    .iter()
+                    .filter(|widget| {
+                        widget
+                            .flow
+                            .as_ref()
+                            .is_some_and(|flow| flow.zone == zone.key)
+                    })
+                    .map(|widget| widget.dst[0])
+                    .fold(f64::INFINITY, f64::min);
+                let content_right = widgets
+                    .iter()
+                    .filter(|widget| {
+                        widget
+                            .flow
+                            .as_ref()
+                            .is_some_and(|flow| flow.zone == zone.key)
+                    })
+                    .map(|widget| widget.dst[0] + widget.size[0])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let zone_left = zone_rect[0];
+                let zone_right = zone_rect[0] + zone_rect[2];
+                let x0 = content_left.clamp(zone_left, zone_right);
+                let x1 = content_right.clamp(x0, zone_right);
+                if x1 > x0 {
+                    (x0, x1 - x0)
+                } else {
+                    (zone_rect[0], zone_rect[2])
+                }
+            } else {
+                (zone_rect[0], zone_rect[2])
+            };
+        let active_top = target == Some((zone.key.as_str(), 0));
+        let active_bottom = target.is_some_and(|(target_zone, row_index)| {
+            target_zone == zone.key && row_index >= row_count
+        });
+        for (edge, y, label, active, row_index) in [
+            (
+                FlowInsertionEdge::Top,
+                top_y,
+                FLOW_INSERTION_TOP_LABEL,
+                active_top,
+                0,
+            ),
+            (
+                FlowInsertionEdge::Bottom,
+                bottom_y,
+                FLOW_INSERTION_BOTTOM_LABEL,
+                active_bottom,
+                row_count,
+            ),
+        ] {
+            bars.push(FlowInsertionBar {
+                zone: zone.key.clone(),
+                edge,
+                rect: [bar_x, y, bar_width, height],
+                label,
+                active,
+                row_index,
+                row_count,
+            });
+        }
+    }
+    bars
+}
+
+fn new_row_boundary_y(
+    widgets: &[WidgetBox],
+    zone: &str,
+    row_index: usize,
+    zone_rect: [f64; 4],
+) -> f64 {
+    let mut rows: std::collections::BTreeMap<usize, (f64, f64)> = std::collections::BTreeMap::new();
+    for widget in widgets {
+        let Some(flow) = &widget.flow else {
+            continue;
+        };
+        if flow.zone != zone {
+            continue;
+        }
+        let top = widget.dst[1];
+        let bottom = widget.dst[1] + widget.size[1];
+        let entry = rows.entry(flow.row).or_insert((top, bottom));
+        entry.0 = entry.0.min(top);
+        entry.1 = entry.1.max(bottom);
+    }
+    if let Some((top, _)) = rows.get(&row_index) {
+        return *top;
+    }
+    if let Some((_, (_, bottom))) = rows.iter().next_back() {
+        return *bottom;
+    }
+    zone_rect[1] + zone_rect[3]
+}
+
+fn draw_flow_insertion_bars(
+    frame: &mut Frame,
+    editor: &ProjectorEditor,
+    state: &EditorState,
+    mapping: &Mapping,
+    info: &FlowCanvasInfo,
+) {
+    let Some(drag) = state.flow_drag.as_ref().filter(|drag| drag.activated) else {
+        return;
+    };
+    let Some(preview) = info.drop.as_ref() else {
+        return;
+    };
+    if drag.uid != preview.uid || state.flow_cancel_epoch_seen != editor.flow_cancel_epoch {
+        return;
+    }
+    for bar in flow_insertion_bars(info, &editor.widgets, mapping.scale as f64) {
+        let rect = mapping.output_rect(bar.rect);
+        let top_left = Point::new(rect[0] as f32, rect[1] as f32);
+        let size = Size::new(rect[2] as f32, rect[3] as f32);
+        if size.width <= 0.0 || size.height <= 0.0 {
+            continue;
+        }
+        if bar.active {
+            frame.fill_rectangle(top_left, size, with_alpha(style::ok(), 0.24));
+            frame.stroke_rectangle(
+                top_left,
+                size,
+                Stroke::default().with_color(style::ok()).with_width(1.5),
+            );
+        } else {
+            frame.fill_rectangle(top_left, size, with_alpha(style::accent(), 0.10));
+            frame.stroke_rectangle(
+                top_left,
+                size,
+                dashed_stroke(with_alpha(style::accent(), 0.55), 1.0),
+            );
+        }
+        if size.width >= 96.0 && size.height >= 14.0 {
+            frame.fill_text(Text {
+                content: bar.label.to_string(),
+                position: Point::new(
+                    top_left.x + size.width / 2.0,
+                    top_left.y + size.height / 2.0,
+                ),
+                color: if bar.active {
+                    style::ok()
+                } else {
+                    with_alpha(style::text_color(), 0.85)
+                },
+                size: Pixels(11.0),
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
+    }
+}
+
+fn draw_flow_drop(
+    frame: &mut Frame,
+    editor: &ProjectorEditor,
+    state: &EditorState,
+    mapping: &Mapping,
+    bounds: Rectangle,
+    info: &FlowCanvasInfo,
+) {
+    let Some(preview) = &info.drop else {
+        return;
+    };
+    let indicator = style::accent();
+    match &preview.target {
+        FlowDropTarget::Dock {
+            target_uid, side, ..
+        } => {
+            let Some(target) = editor.widgets.iter().find(|widget| {
+                widget
+                    .flow
+                    .as_ref()
+                    .is_some_and(|flow| flow.uid == *target_uid)
+            }) else {
+                return;
+            };
+            let rect = mapping.rect(target.dst, target.size);
+            let top_left = Point::new(rect[0] as f32, rect[1] as f32);
+            let size = Size::new(rect[2] as f32, rect[3] as f32);
+            frame.fill_rectangle(top_left, size, with_alpha(style::ok(), 0.08));
+            frame.stroke_rectangle(
+                top_left,
+                size,
+                Stroke::default().with_color(style::ok()).with_width(2.0),
+            );
+            let edge = match side {
+                FlowDropSide::Before => rect[0],
+                FlowDropSide::After => rect[0] + rect[2],
+            };
+            let bar = [edge - 2.0, rect[1], 4.0, rect[3]];
+            frame.fill_rectangle(
+                Point::new((bar[0] - 5.0) as f32, bar[1] as f32),
+                Size::new(14.0, bar[3] as f32),
+                with_alpha(style::ok(), 0.22),
+            );
+            frame.fill_rectangle(
+                Point::new(bar[0] as f32, bar[1] as f32),
+                Size::new(bar[2] as f32, bar[3] as f32),
+                style::ok(),
+            );
+            if rect[3] >= 18.0 {
+                let glyph = match side {
+                    FlowDropSide::Before => "◀",
+                    FlowDropSide::After => "▶",
+                };
+                frame.fill_text(Text {
+                    content: glyph.to_string(),
+                    position: Point::new(
+                        (bar[0] + bar[2] / 2.0) as f32,
+                        (bar[1] + bar[3] / 2.0) as f32,
+                    ),
+                    color: style::bg(),
+                    size: Pixels(11.0),
+                    align_x: alignment::Horizontal::Center.into(),
+                    align_y: alignment::Vertical::Center,
+                    ..Text::default()
+                });
+            }
+        }
+        FlowDropTarget::Gap { target_uid, .. } => {
+            let Some(target) = editor.widgets.iter().find(|widget| {
+                widget
+                    .flow
+                    .as_ref()
+                    .is_some_and(|flow| flow.uid == *target_uid)
+            }) else {
+                return;
+            };
+            let rect = mapping.rect(target.dst, target.size);
+            let top_left = Point::new(rect[0] as f32, rect[1] as f32);
+            let size = Size::new(rect[2] as f32, rect[3] as f32);
+            frame.fill_rectangle(top_left, size, with_alpha(style::ok(), 0.24));
+            frame.stroke_rectangle(
+                top_left,
+                size,
+                Stroke::default().with_color(style::ok()).with_width(2.5),
+            );
+            if size.width > 40.0 && size.height > 16.0 {
+                frame.fill_text(Text {
+                    content: format!("Lücke füllen · {}", truncate_label(&target.name, 20)),
+                    position: Point::new(
+                        top_left.x + size.width / 2.0,
+                        top_left.y + size.height / 2.0,
+                    ),
+                    color: style::ok(),
+                    size: Pixels(11.0),
+                    align_x: alignment::Horizontal::Center.into(),
+                    align_y: alignment::Vertical::Center,
+                    ..Text::default()
+                });
+            }
+        }
+        FlowDropTarget::Swap { target_uid } => {
+            let target = editor.widgets.iter().find(|widget| {
+                widget
+                    .flow
+                    .as_ref()
+                    .is_some_and(|flow| flow.uid == *target_uid)
+            });
+            let source = editor.widgets.iter().find(|widget| {
+                widget
+                    .flow
+                    .as_ref()
+                    .is_some_and(|flow| flow.uid == preview.uid)
+            });
+            if let Some(target) = target {
+                let rect = mapping.rect(target.dst, target.size);
+                let top_left = Point::new(rect[0] as f32, rect[1] as f32);
+                let size = Size::new(rect[2] as f32, rect[3] as f32);
+                frame.fill_rectangle(top_left, size, with_alpha(style::ok(), 0.16));
+                frame.stroke_rectangle(
+                    top_left,
+                    size,
+                    Stroke::default().with_color(style::ok()).with_width(2.5),
+                );
+            }
+            if let Some(source) = source {
+                let rect = mapping.rect(source.dst, source.size);
+                frame.stroke_rectangle(
+                    Point::new(rect[0] as f32, rect[1] as f32),
+                    Size::new(rect[2] as f32, rect[3] as f32),
+                    Stroke::default()
+                        .with_color(style::accent_strong())
+                        .with_width(2.0),
+                );
+            }
+            let pointer = mapping.project(preview.pointer[0], preview.pointer[1]);
+            frame.fill_text(Text {
+                content: "⇄ Tausch".to_string(),
+                position: Point::new(
+                    (pointer.x + 10.0).clamp(6.0, (bounds.width - 100.0).max(6.0)),
+                    (pointer.y + 8.0).clamp(6.0, (bounds.height - 16.0).max(6.0)),
+                ),
+                color: style::ok(),
+                size: Pixels(11.0),
+                ..Text::default()
+            });
+        }
+        FlowDropTarget::NewRow { zone, row_index } => {
+            let Some(zone_overlay) = info.zones.iter().find(|overlay| overlay.key == *zone) else {
+                return;
+            };
+            let zone_rect = mapping.output_rect(zone_overlay.rect);
+            frame.fill_rectangle(
+                Point::new(zone_rect[0] as f32, zone_rect[1] as f32),
+                Size::new(zone_rect[2] as f32, zone_rect[3] as f32),
+                with_alpha(style::accent(), 0.06),
+            );
+            frame.stroke_rectangle(
+                Point::new(zone_rect[0] as f32, zone_rect[1] as f32),
+                Size::new(zone_rect[2] as f32, zone_rect[3] as f32),
+                Stroke::default()
+                    .with_color(style::accent_strong())
+                    .with_width(2.0),
+            );
+            let y_output = new_row_boundary_y(&editor.widgets, zone, *row_index, zone_overlay.rect);
+            let y_local = mapping.project(0.0, y_output).y;
+            let bar = [zone_rect[0], y_local as f64 - 2.0, zone_rect[2], 4.0];
+            frame.fill_rectangle(
+                Point::new(bar[0] as f32, (bar[1] - 4.0) as f32),
+                Size::new(bar[2] as f32, 12.0),
+                with_alpha(indicator, 0.20),
+            );
+            frame.fill_rectangle(
+                Point::new(bar[0] as f32, bar[1] as f32),
+                Size::new(bar[2] as f32, bar[3] as f32),
+                indicator,
+            );
+        }
+        FlowDropTarget::Blocked { reason } => {
+            let origin = mapping.project(0.0, 0.0);
+            let size = mapping.size(editor.monitor.0, editor.monitor.1);
+            frame.stroke_rectangle(
+                origin,
+                size,
+                Stroke::default()
+                    .with_color(style::danger())
+                    .with_width(3.0),
+            );
+            let pointer = mapping.project(preview.pointer[0], preview.pointer[1]);
+            let ghost = state
+                .flow_drag
+                .as_ref()
+                .filter(|drag| drag.activated)
+                .map(|drag| {
+                    let top_left = [
+                        drag.last_pointer[0] - drag.grab_offset[0],
+                        drag.last_pointer[1] - drag.grab_offset[1],
+                    ];
+                    let rect = mapping.rect(top_left, drag.box_size);
+                    Point::new(rect[0] as f32, rect[1] as f32)
+                });
+            let hint_at = ghost.unwrap_or(pointer);
+            let label = format!("⛔ Blockiert: {}", truncate_label(reason, 40));
+            frame.fill_text(Text {
+                content: label,
+                position: Point::new(
+                    (hint_at.x + 10.0).clamp(6.0, (bounds.width - 230.0).max(6.0)),
+                    (hint_at.y + 8.0).clamp(6.0, (bounds.height - 16.0).max(6.0)),
+                ),
+                color: style::danger(),
+                size: Pixels(11.0),
+                ..Text::default()
+            });
+        }
+        FlowDropTarget::NoOp => {}
+    }
+}
+
+fn draw_flow_lock_chrome(
+    frame: &mut Frame,
+    editor: &ProjectorEditor,
+    state: &EditorState,
+    mapping: &Mapping,
+    bounds: Rectangle,
+    info: &FlowCanvasInfo,
+) {
+    let viewport = [bounds.width as f64, bounds.height as f64];
+    let game_local = info.game.map(|game| mapping.output_rect(game));
+    for widget in &editor.widgets {
+        let Some(flow) = &widget.flow else {
+            continue;
+        };
+        let token_output = [widget.dst[0], widget.dst[1], widget.size[0], widget.size[1]];
+        let token_local = mapping.rect(widget.dst, widget.size);
+        let selected = flow.kind == FlowTokenKind::Widget
+            && editor.selected.as_deref() == Some(widget.name.as_str());
+        let hovered = state.flow_cancel_epoch_seen == editor.flow_cancel_epoch
+            && state.hovered.as_deref() == Some(flow.uid.as_str());
+        let Some(layout) = lock_chrome_layout(
+            token_output,
+            token_local,
+            flow.kind,
+            flow.locks,
+            hovered,
+            selected,
+            game_local,
+            viewport,
+        ) else {
+            continue;
+        };
+        frame.fill_rectangle(
+            Point::new(layout.toolbar[0] as f32, layout.toolbar[1] as f32),
+            Size::new(layout.toolbar[2] as f32, layout.toolbar[3] as f32),
+            Color {
+                a: 0.94,
+                ..style::panel()
+            },
+        );
+        frame.stroke_rectangle(
+            Point::new(layout.toolbar[0] as f32, layout.toolbar[1] as f32),
+            Size::new(layout.toolbar[2] as f32, layout.toolbar[3] as f32),
+            Stroke::default().with_color(style::border_strong()),
+        );
+        for button in layout.buttons {
+            let active = match button.kind {
+                LockButtonKind::Position => flow.locks.position,
+                LockButtonKind::Size => flow.locks.size,
+            };
+            let point = Point::new(button.rect[0] as f32, button.rect[1] as f32);
+            let size = Size::new(button.rect[2] as f32, button.rect[3] as f32);
+            let fill = if active {
+                Color {
+                    a: 0.35,
+                    ..style::warn()
+                }
+            } else {
+                style::panel_alt()
+            };
+            let border = if active {
+                style::warn()
+            } else {
+                style::border_strong()
+            };
+            frame.fill_rectangle(point, size, fill);
+            frame.stroke_rectangle(point, size, Stroke::default().with_color(border));
+            let glyph = match button.kind {
+                LockButtonKind::Position => "✥",
+                LockButtonKind::Size => "⤢",
+            };
+            frame.fill_text(Text {
+                content: glyph.to_string(),
+                position: Point::new(point.x + size.width / 2.0, point.y + size.height / 2.0),
+                color: if active {
+                    Color::from_rgb8(0xff, 0xe2, 0xa8)
+                } else {
+                    style::text_color()
+                },
+                size: Pixels(14.0),
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
+    }
+}
+
+fn draw_flow_handles(frame: &mut Frame, screen_rect: [f64; 4], resizable: bool) {
+    let (fill, border) = if resizable {
+        (style::accent_strong(), style::text_color())
+    } else {
+        (with_alpha(style::warn(), 0.35), style::warn())
+    };
+    for handle in flow_handle_rects(screen_rect) {
+        let point = Point::new(handle[0] as f32, handle[1] as f32);
+        let size = Size::new(handle[2] as f32, handle[3] as f32);
+        frame.fill_rectangle(point, size, fill);
+        frame.stroke_rectangle(
+            point,
+            size,
+            Stroke::default()
+                .with_color(border)
+                .with_width(if resizable { 1.0 } else { 1.5 }),
+        );
+    }
+}
+
+fn draw_flow_resize_preview(
+    frame: &mut Frame,
+    resize: &FlowResizeState,
+    mapping: &Mapping,
+    bounds: Rectangle,
+) {
+    let rect = mapping.rect(resize.preview_dst, resize.preview_size);
+    let point = Point::new(rect[0] as f32, rect[1] as f32);
+    let size = Size::new(rect[2].max(1.0) as f32, rect[3].max(1.0) as f32);
+    frame.fill_rectangle(point, size, with_alpha(style::accent(), 0.12));
+    frame.stroke_rectangle(point, size, dashed_stroke(style::accent_strong(), 2.0));
+    draw_flow_handles(frame, rect, true);
+    let pointer = mapping.project(resize.last_pointer[0], resize.last_pointer[1]);
+    frame.fill_text(Text {
+        content: format!(
+            "{} · {:.0} × {:.0}",
+            truncate_label(&resize.widget_name, 14),
+            resize.preview_size[0],
+            resize.preview_size[1]
+        ),
+        position: Point::new(
+            (pointer.x + 12.0).clamp(6.0, (bounds.width - 100.0).max(6.0)),
+            (pointer.y + 10.0).clamp(6.0, (bounds.height - 16.0).max(6.0)),
+        ),
+        color: style::text_color(),
+        size: Pixels(11.0),
+        ..Text::default()
+    });
+}
+
+fn draw_flow_ghost(
+    frame: &mut Frame,
+    state: &EditorState,
+    mapping: &Mapping,
+    info: &FlowCanvasInfo,
+) {
+    let Some(drag) = &state.flow_drag else {
+        return;
+    };
+    if !drag.activated {
+        return;
+    }
+    let blocked = info
+        .drop
+        .as_ref()
+        .is_some_and(|drop| matches!(drop.target, FlowDropTarget::Blocked { .. }));
+    let color = if blocked {
+        style::danger()
+    } else {
+        style::accent()
+    };
+    let top_left = [
+        drag.last_pointer[0] - drag.grab_offset[0],
+        drag.last_pointer[1] - drag.grab_offset[1],
+    ];
+    let rect = mapping.rect(top_left, drag.box_size);
+    let point = Point::new(rect[0] as f32, rect[1] as f32);
+    let size = Size::new(rect[2] as f32, rect[3] as f32);
+    frame.fill_rectangle(point, size, with_alpha(color, 0.16));
+    frame.stroke_rectangle(point, size, dashed_stroke(color, 2.0));
+    if size.width > 40.0 && size.height > 16.0 {
+        frame.fill_text(Text {
+            content: drag.widget_name.clone(),
+            position: Point::new(point.x + size.width / 2.0, point.y + size.height / 2.0),
+            color: style::text_color(),
+            size: Pixels(11.0),
+            align_x: alignment::Horizontal::Center.into(),
+            align_y: alignment::Vertical::Center,
+            ..Text::default()
+        });
     }
 }
 
@@ -584,6 +2310,54 @@ pub fn resize_dst(corner: Corner, dst: [f64; 2], size: [f64; 2], new_size: [f64;
         Corner::BottomLeft => [fixed[0] - new_size[0], fixed[1]],
         Corner::BottomRight => fixed,
     }
+}
+
+/// Computes the deferred flow-resize preview in output pixels. The dragged
+/// axis with the larger relative change drives one uniform scale so the
+/// current aspect ratio is kept, both dimensions stay at least
+/// [`MIN_FLOW_TOKEN_OUTPUT_PX`], and the largest fitting monitor dimension is
+/// never exceeded. The opposite corner stays fixed through [`resize_dst`].
+pub fn compute_flow_resize_preview(
+    orig_dst: [f64; 2],
+    orig_size: [f64; 2],
+    corner: Corner,
+    pointer: [f64; 2],
+    monitor: (f64, f64),
+) -> ([f64; 2], [f64; 2]) {
+    if orig_size[0] <= 0.0 || orig_size[1] <= 0.0 {
+        return (orig_dst, orig_size);
+    }
+    let target = resize_target(corner, orig_dst, orig_size, pointer);
+    let raw_scale = resize_scale(orig_size, target);
+    let raw_scale = if raw_scale.is_finite() {
+        raw_scale.max(0.0)
+    } else {
+        1.0
+    };
+    let min_scale =
+        (MIN_FLOW_TOKEN_OUTPUT_PX / orig_size[0]).max(MIN_FLOW_TOKEN_OUTPUT_PX / orig_size[1]);
+    let max_scale = if monitor.0 > 0.0 && monitor.1 > 0.0 {
+        (monitor.0 / orig_size[0]).min(monitor.1 / orig_size[1])
+    } else {
+        f64::INFINITY
+    };
+    let factor = raw_scale.max(min_scale).min(max_scale);
+    let preview_size = [orig_size[0] * factor, orig_size[1] * factor];
+    let preview_dst = resize_dst(corner, orig_dst, orig_size, preview_size);
+    (preview_dst, preview_size)
+}
+
+/// The four 10x10 screen-pixel resize handle squares centered on a screen
+/// rectangle's corners.
+pub fn flow_handle_rects(rect: [f64; 4]) -> [[f64; 4]; 4] {
+    let half = FLOW_HANDLE_PX / 2.0;
+    let corners = [
+        [rect[0], rect[1]],
+        [rect[0] + rect[2], rect[1]],
+        [rect[0], rect[1] + rect[3]],
+        [rect[0] + rect[2], rect[1] + rect[3]],
+    ];
+    corners.map(|[x, y]| [x - half, y - half, FLOW_HANDLE_PX, FLOW_HANDLE_PX])
 }
 
 /// The offset in monitor pixels that puts `target` at `dst` for `anchor`.
@@ -1030,10 +2804,13 @@ mod tests {
                 anchor: None,
                 movable: true,
                 resizable: true,
+                flow: None,
             }],
             not_placed: Vec::new(),
             selected: None,
             snap: false,
+            flow: None,
+            flow_cancel_epoch: 0,
         };
         let positions = [
             (Corner::TopLeft, [10.0, 20.0]),
@@ -1049,5 +2826,1058 @@ mod tests {
         }
         let hit = editor.handle_at(13.0, 20.5, 10.0).map(|(_, corner)| corner);
         assert_eq!(hit, Some(Corner::TopRight));
+    }
+
+    #[test]
+    fn compact_lock_threshold_uses_output_pixels() {
+        assert!(is_compact_lock_token([0.0, 0.0, 139.0, 72.0]));
+        assert!(is_compact_lock_token([0.0, 0.0, 140.0, 71.9]));
+        assert!(!is_compact_lock_token([0.0, 0.0, 140.0, 72.0]));
+        assert!(!is_compact_lock_token([0.0, 0.0, 319.0, 338.0]));
+    }
+
+    #[test]
+    fn lock_chrome_visibility_is_adaptive() {
+        let none = FlowLocks::default();
+        let locked = FlowLocks {
+            position: true,
+            size: false,
+        };
+        assert!(lock_chrome_visible(
+            FlowTokenKind::Widget,
+            false,
+            true,
+            false,
+            none
+        ));
+        assert!(lock_chrome_visible(
+            FlowTokenKind::Widget,
+            false,
+            false,
+            true,
+            none
+        ));
+        assert!(lock_chrome_visible(
+            FlowTokenKind::Widget,
+            false,
+            false,
+            false,
+            locked
+        ));
+        assert!(!lock_chrome_visible(
+            FlowTokenKind::Widget,
+            true,
+            true,
+            false,
+            none
+        ));
+        assert!(lock_chrome_visible(
+            FlowTokenKind::Widget,
+            true,
+            false,
+            true,
+            none
+        ));
+        assert!(lock_chrome_visible(
+            FlowTokenKind::Widget,
+            true,
+            false,
+            false,
+            locked
+        ));
+        assert!(!lock_chrome_visible(
+            FlowTokenKind::Gap,
+            false,
+            true,
+            true,
+            locked
+        ));
+    }
+
+    #[test]
+    fn standard_lock_chip_sits_at_the_token_top_right_with_24px_buttons() {
+        let token = [100.0, 50.0, 376.0, 120.0];
+        let chip = plan_standard_lock_chip(token, [1000.0, 800.0]);
+        assert_eq!(
+            chip,
+            [
+                100.0 + 376.0 - LOCK_STANDARD_CHIP_W - 2.0,
+                52.0,
+                LOCK_STANDARD_CHIP_W,
+                LOCK_STANDARD_CHIP_H
+            ]
+        );
+        let layout = lock_chrome_layout(
+            token,
+            token,
+            FlowTokenKind::Widget,
+            FlowLocks::default(),
+            true,
+            false,
+            None,
+            [1000.0, 800.0],
+        )
+        .unwrap();
+        assert_eq!(layout.mode, LockChromeMode::Standard);
+        assert_eq!(layout.placement, LockToolbarPlacement::Corner);
+        assert_eq!(layout.buttons[0].kind, LockButtonKind::Position);
+        assert_eq!(layout.buttons[1].kind, LockButtonKind::Size);
+        for button in layout.buttons {
+            assert_eq!(button.rect[2], LOCK_BUTTON_PX);
+            assert_eq!(button.rect[3], LOCK_BUTTON_PX);
+        }
+        assert!(layout.buttons[0].rect[0] >= layout.toolbar[0]);
+        assert!(
+            layout.buttons[1].rect[0] + LOCK_BUTTON_PX <= layout.toolbar[0] + layout.toolbar[2]
+        );
+    }
+
+    #[test]
+    fn compact_toolbar_prefers_right_then_above_then_below_and_clamps() {
+        let token = [100.0, 100.0, 80.0, 50.0];
+        let viewport = [1000.0, 800.0];
+        let right = plan_compact_lock_toolbar(token, None, viewport);
+        assert_eq!(right.placement, LockToolbarPlacement::Right);
+        assert_eq!(right.token_overlap, 0.0);
+        assert!(right.rect[0] >= token[0] + token[2]);
+
+        // At the right edge "right" would clamp back over the token, so the
+        // overlap-free candidate above wins and stays clamped in the viewport.
+        let edge_token = [900.0, 100.0, 80.0, 50.0];
+        let plan = plan_compact_lock_toolbar(edge_token, None, viewport);
+        assert_eq!(plan.placement, LockToolbarPlacement::Above);
+        assert_eq!(plan.token_overlap, 0.0);
+        assert!(plan.rect[0] + plan.rect[2] <= viewport[0] - LOCK_VIEWPORT_EDGE + 1e-9);
+        assert!(plan.rect[0] >= LOCK_VIEWPORT_EDGE - 1e-9);
+        assert!(plan.rect[1] >= LOCK_VIEWPORT_EDGE - 1e-9);
+        // A token glued to the top edge either clamps an above/below box into
+        // the viewport or picks the right side; every box stays clamped.
+        let top_edge = [100.0, 0.0, 80.0, 30.0];
+        let plan = plan_compact_lock_toolbar(top_edge, None, viewport);
+        assert!(plan.rect[0] >= LOCK_VIEWPORT_EDGE - 1e-9);
+        assert!(plan.rect[1] >= LOCK_VIEWPORT_EDGE - 1e-9);
+        assert!(plan.rect[1] + plan.rect[3] <= viewport[1] - LOCK_VIEWPORT_EDGE + 1e-9);
+
+        // A game band on the right makes the candidate above/below score lower
+        // than overlapping the game.
+        let game = Some([200.0, 60.0, 500.0, 200.0]);
+        let plan = plan_compact_lock_toolbar(token, game, viewport);
+        assert_ne!(plan.placement, LockToolbarPlacement::Right);
+        assert_eq!(plan.token_overlap, 0.0);
+    }
+
+    #[test]
+    fn compact_toolbar_avoids_token_overlap_when_another_candidate_fits() {
+        let token = [0.0, 0.0, 60.0, 40.0];
+        let viewport = [400.0, 300.0];
+        let plan = plan_compact_lock_toolbar(token, None, viewport);
+        assert_eq!(plan.placement, LockToolbarPlacement::Right);
+        assert_eq!(plan.token_overlap, 0.0);
+        // A token touching the top-left corner cannot place above/right-left
+        // without clamping; the planner still keeps the box inside the viewport.
+        assert!(plan.rect[0] >= LOCK_VIEWPORT_EDGE - 1e-9);
+        assert!(plan.rect[1] >= LOCK_VIEWPORT_EDGE - 1e-9);
+        assert!(plan.rect[0] + plan.rect[2] <= viewport[0] - LOCK_VIEWPORT_EDGE + 1e-9);
+        assert!(plan.rect[1] + plan.rect[3] <= viewport[1] - LOCK_VIEWPORT_EDGE + 1e-9);
+    }
+
+    #[test]
+    fn drag_threshold_is_three_screen_pixels() {
+        let start = Point::new(10.0, 10.0);
+        assert!(!drag_threshold_exceeded(start, Point::new(12.5, 10.0)));
+        assert!(drag_threshold_exceeded(start, Point::new(13.0, 10.0)));
+        assert!(drag_threshold_exceeded(start, Point::new(10.0, 14.0)));
+    }
+
+    #[test]
+    fn cancel_epoch_clears_stale_flow_drag_and_hover_state() {
+        let mut state = EditorState {
+            flow_drag: Some(FlowDragState {
+                uid: "coords".into(),
+                widget_name: "coords".into(),
+                kind: FlowTokenKind::Widget,
+                start_local: Point::new(0.0, 0.0),
+                grab_offset: [0.0, 0.0],
+                last_pointer: [10.0, 10.0],
+                activated: true,
+                box_size: [100.0, 20.0],
+            }),
+            hovered: Some("coords".into()),
+            ..EditorState::default()
+        };
+        assert!(state.sync_flow_cancel_epoch(1));
+        assert!(state.flow_drag.is_none());
+        assert!(state.hovered.is_none());
+        assert!(!state.sync_flow_cancel_epoch(1));
+    }
+
+    #[test]
+    fn canvas_keyboard_escape_cancels_the_active_flow_drag() {
+        let editor = ProjectorEditor {
+            monitor: (1920.0, 1080.0),
+            widgets: Vec::new(),
+            not_placed: Vec::new(),
+            selected: None,
+            snap: false,
+            flow: Some(FlowCanvasInfo::default()),
+            flow_cancel_epoch: 0,
+        };
+        let mut state = EditorState {
+            flow_drag: Some(FlowDragState {
+                uid: "coords".into(),
+                widget_name: "coords".into(),
+                kind: FlowTokenKind::Widget,
+                start_local: Point::new(0.0, 0.0),
+                grab_offset: [0.0, 0.0],
+                last_pointer: [10.0, 10.0],
+                activated: true,
+                box_size: [100.0, 20.0],
+            }),
+            hovered: Some("coords".into()),
+            ..EditorState::default()
+        };
+        let event = Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat: false,
+        });
+        let action = canvas::Program::update(
+            &editor,
+            &mut state,
+            &event,
+            Rectangle::new(Point::ORIGIN, Size::new(100.0, 100.0)),
+            mouse::Cursor::Available(Point::new(10.0, 10.0)),
+        )
+        .expect("escape publishes a cancel action");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(message, Some(Message::FlowDragCancel)));
+        assert!(state.flow_drag.is_none());
+        assert!(state.hovered.is_none());
+    }
+
+    fn flow_widget(name: &str, zone: &str, row: usize, dst: [f64; 2], size: [f64; 2]) -> WidgetBox {
+        WidgetBox {
+            name: name.into(),
+            dst,
+            size,
+            source_size: size,
+            anchor: None,
+            movable: false,
+            resizable: false,
+            flow: Some(FlowTokenMeta {
+                uid: format!("{zone}:{row}:{name}"),
+                zone: zone.into(),
+                row,
+                col: 0,
+                kind: FlowTokenKind::Widget,
+                locks: FlowLocks::default(),
+                position_locked: false,
+                fixed: false,
+                lock_rect: None,
+                lock_output: None,
+                size: None,
+            }),
+        }
+    }
+
+    fn flow_canvas_info(
+        zones: Vec<(&str, &str, [f64; 4])>,
+        target: FlowDropTarget,
+    ) -> FlowCanvasInfo {
+        FlowCanvasInfo {
+            zones: zones
+                .into_iter()
+                .map(|(key, label, rect)| FlowZoneOverlay {
+                    key: key.into(),
+                    label: label.into(),
+                    rect,
+                })
+                .collect(),
+            drop: Some(FlowDragPreview {
+                uid: "coords".into(),
+                pointer: [0.0, 0.0],
+                target,
+                proposal: BTreeMap::new(),
+            }),
+            ..FlowCanvasInfo::default()
+        }
+    }
+
+    fn insertion_bar<'a>(
+        bars: &'a [FlowInsertionBar],
+        zone: &str,
+        edge: FlowInsertionEdge,
+    ) -> &'a FlowInsertionBar {
+        bars.iter()
+            .find(|bar| bar.zone == zone && bar.edge == edge)
+            .unwrap_or_else(|| panic!("missing {edge:?} bar for {zone}"))
+    }
+
+    #[test]
+    fn insertion_bars_match_shared_guide_geometry_and_active_edges() {
+        let zones = vec![
+            ("left", "Links", [77.0, 24.0, 616.0, 1032.0]),
+            ("right", "Rechts", [1321.0, 24.0, 431.0, 1032.0]),
+        ];
+        let widgets = vec![
+            flow_widget("eyeZoom", "left", 0, [77.0, 135.0], [616.0, 810.0]),
+            flow_widget("cCounter", "right", 0, [1321.0, 260.0], [376.0, 56.0]),
+            flow_widget("eCounter", "right", 1, [1321.0, 340.0], [184.0, 56.0]),
+            flow_widget("coords", "right", 2, [1321.0, 420.0], [424.0, 38.0]),
+            flow_widget("pie", "right", 3, [1321.0, 482.0], [319.0, 338.0]),
+            flow_widget("piePercent", "right", 3, [1664.0, 527.0], [88.0, 248.0]),
+        ];
+        let top_info = flow_canvas_info(
+            zones.clone(),
+            FlowDropTarget::NewRow {
+                zone: "right".into(),
+                row_index: 0,
+            },
+        );
+        let bars = flow_insertion_bars(&top_info, &widgets, 1.0);
+        assert_eq!(bars.len(), 4);
+        let right_top = insertion_bar(&bars, "right", FlowInsertionEdge::Top);
+        let right_bottom = insertion_bar(&bars, "right", FlowInsertionEdge::Bottom);
+        let left_top = insertion_bar(&bars, "left", FlowInsertionEdge::Top);
+        let left_bottom = insertion_bar(&bars, "left", FlowInsertionEdge::Bottom);
+        assert_eq!(right_top.rect, [1321.0, 236.0, 431.0, 24.0]);
+        assert_eq!(right_bottom.rect, [1321.0, 820.0, 431.0, 24.0]);
+        assert_eq!(left_top.rect, [77.0, 111.0, 616.0, 24.0]);
+        assert_eq!(left_bottom.rect, [77.0, 945.0, 616.0, 24.0]);
+        assert_eq!(right_top.label, "＋ Zeile oben");
+        assert_eq!(right_bottom.label, "＋ Zeile unten");
+        assert!(right_top.active);
+        assert!(!right_bottom.active);
+        assert!(!left_top.active && !left_bottom.active);
+        assert_eq!(right_top.row_index, 0);
+        assert_eq!(right_bottom.row_index, 4);
+        assert_eq!(right_top.row_count, 4);
+
+        let bottom_info = flow_canvas_info(
+            zones,
+            FlowDropTarget::NewRow {
+                zone: "right".into(),
+                row_index: 4,
+            },
+        );
+        let bars = flow_insertion_bars(&bottom_info, &widgets, 1.0);
+        assert!(!insertion_bar(&bars, "right", FlowInsertionEdge::Top).active);
+        assert!(insertion_bar(&bars, "right", FlowInsertionEdge::Bottom).active);
+        assert!(!insertion_bar(&bars, "left", FlowInsertionEdge::Top).active);
+        assert!(!insertion_bar(&bars, "left", FlowInsertionEdge::Bottom).active);
+    }
+
+    #[test]
+    fn insertion_bars_clamp_to_shared_guides_fields_and_scale() {
+        let zones = vec![
+            ("right", "Rechts", [1321.0, 24.0, 431.0, 1032.0]),
+            ("top-left", "Oben links", [24.0, 24.0, 608.0, 400.0]),
+        ];
+        let widgets = vec![
+            flow_widget("cCounter", "right", 0, [1321.0, 30.0], [376.0, 56.0]),
+            flow_widget("eCounter", "right", 1, [1321.0, 1090.0], [184.0, 10.0]),
+            flow_widget("coords", "top-left", 0, [24.0, 24.0], [100.0, 10.0]),
+            flow_widget("pie", "top-left", 1, [24.0, 420.0], [100.0, 20.0]),
+        ];
+        let target = FlowDropTarget::NewRow {
+            zone: "top-left".into(),
+            row_index: 2,
+        };
+        let info = flow_canvas_info(zones.clone(), target);
+        let bars = flow_insertion_bars(&info, &widgets, 1.0);
+        assert_eq!(
+            insertion_bar(&bars, "right", FlowInsertionEdge::Top).rect,
+            [1321.0, 24.0, 431.0, 24.0]
+        );
+        assert_eq!(
+            insertion_bar(&bars, "right", FlowInsertionEdge::Bottom).rect,
+            [1321.0, 1032.0, 431.0, 24.0]
+        );
+        assert_eq!(
+            insertion_bar(&bars, "top-left", FlowInsertionEdge::Top).rect,
+            [24.0, 24.0, 608.0, 24.0]
+        );
+        assert_eq!(
+            insertion_bar(&bars, "top-left", FlowInsertionEdge::Bottom).rect,
+            [24.0, 400.0, 608.0, 24.0]
+        );
+        for bar in &bars {
+            let zone = zones
+                .iter()
+                .find(|(key, _, _)| *key == bar.zone)
+                .map(|(_, _, rect)| *rect)
+                .unwrap();
+            assert!(bar.rect[0] >= zone[0]);
+            assert!(bar.rect[1] >= zone[1]);
+            assert!(bar.rect[0] + bar.rect[2] <= zone[0] + zone[2]);
+            assert!(bar.rect[1] + bar.rect[3] <= zone[1] + zone[3]);
+        }
+        assert!(insertion_bar(&bars, "top-left", FlowInsertionEdge::Bottom).active);
+        assert!(!insertion_bar(&bars, "top-left", FlowInsertionEdge::Top).active);
+
+        let scaled_info = flow_canvas_info(
+            zones,
+            FlowDropTarget::NewRow {
+                zone: "right".into(),
+                row_index: 0,
+            },
+        );
+        let scaled_widgets = vec![
+            flow_widget("cCounter", "right", 0, [1321.0, 260.0], [376.0, 56.0]),
+            flow_widget("eCounter", "right", 1, [1321.0, 900.0], [184.0, 100.0]),
+        ];
+        let bars = flow_insertion_bars(&scaled_info, &scaled_widgets, 2.0);
+        let top = insertion_bar(&bars, "right", FlowInsertionEdge::Top);
+        let bottom = insertion_bar(&bars, "right", FlowInsertionEdge::Bottom);
+        assert_eq!(top.rect, [1321.0, 248.0, 431.0, 12.0]);
+        assert_eq!(bottom.rect, [1321.0, 1000.0, 431.0, 12.0]);
+        assert!(top.active);
+    }
+
+    #[test]
+    fn insertion_bars_require_drag_and_skip_empty_zones() {
+        let zones = vec![
+            ("left", "Links", [77.0, 24.0, 616.0, 1032.0]),
+            ("right", "Rechts", [1321.0, 24.0, 431.0, 1032.0]),
+        ];
+        let widgets = vec![flow_widget(
+            "cCounter",
+            "right",
+            0,
+            [1321.0, 260.0],
+            [376.0, 56.0],
+        )];
+        let mut info = flow_canvas_info(
+            zones.clone(),
+            FlowDropTarget::NewRow {
+                zone: "left".into(),
+                row_index: 0,
+            },
+        );
+        let bars = flow_insertion_bars(&info, &widgets, 1.0);
+        assert_eq!(bars.len(), 2);
+        assert!(bars.iter().all(|bar| bar.zone == "right"));
+        assert!(bars.iter().all(|bar| !bar.active));
+
+        info.drop = None;
+        assert!(flow_insertion_bars(&info, &widgets, 1.0).is_empty());
+
+        let dock_info = flow_canvas_info(
+            zones,
+            FlowDropTarget::Dock {
+                zone: "right".into(),
+                target_uid: "right:0:cCounter".into(),
+                side: FlowDropSide::After,
+            },
+        );
+        let bars = flow_insertion_bars(&dock_info, &widgets, 1.0);
+        assert_eq!(bars.len(), 2);
+        assert!(bars.iter().all(|bar| !bar.active));
+    }
+
+    #[test]
+    fn insertion_bars_use_real_boat_layout_and_core_target_resolves_them() {
+        use hyprmcsr_core::config::{ModeProjector, ProjectorLayout, ProjectorWidget};
+        use hyprmcsr_core::projector::{Geometry, Rect};
+        use hyprmcsr_core::projector_flow;
+
+        let setup = ModeProjector {
+            widgets: [
+                "eyeZoom",
+                "cCounter",
+                "eCounter",
+                "coords",
+                "pie",
+                "piePercent",
+            ]
+            .into_iter()
+            .map(|name| ProjectorWidget {
+                name: name.into(),
+                ..ProjectorWidget::default()
+            })
+            .collect(),
+            ..ModeProjector::default()
+        };
+        let geometry = Geometry {
+            window: (384, 16384),
+            capture: (384, 16384),
+            origin: (0, 0),
+            projector: (1920, 1080),
+        };
+        let specs = projector::widget_specs(&setup, &geometry, 1);
+        let flow = projector_flow::default_boat_flow();
+        let layout = projector_flow::compute_flow_layout(
+            "boat",
+            (1920, 1080),
+            Some(Rect::new(768, 0, 384, 1080)),
+            &specs,
+            &flow,
+            ProjectorLayout::LeftRight,
+        );
+        let zones = ["left", "right"]
+            .into_iter()
+            .filter_map(|key| {
+                layout.metrics.zones.get(key).map(|rect| FlowZoneOverlay {
+                    key: key.into(),
+                    label: key.into(),
+                    rect: [rect.x as f64, rect.y as f64, rect.w as f64, rect.h as f64],
+                })
+            })
+            .collect();
+        let widgets: Vec<WidgetBox> = layout
+            .placements
+            .iter()
+            .filter(|placement| !placement.unplaced)
+            .map(|placement| {
+                let mut widget = flow_widget(
+                    &placement.widget,
+                    &placement.zone,
+                    placement.row_index,
+                    [placement.rect.x as f64, placement.rect.y as f64],
+                    [placement.rect.w as f64, placement.rect.h as f64],
+                );
+                if let Some(uid) = placement.uid.as_deref() {
+                    widget.flow.as_mut().unwrap().uid = uid.into();
+                }
+                widget
+            })
+            .collect();
+        let info = FlowCanvasInfo {
+            zones,
+            game: layout
+                .metrics
+                .game
+                .map(|rect| [rect.x as f64, rect.y as f64, rect.w as f64, rect.h as f64]),
+            guides: Some(FlowGuidesOverlay {
+                left_x: layout.metrics.guides.left_x as f64,
+                right_x: layout.metrics.guides.right_x as f64,
+                center_y: layout.metrics.guides.center_y as f64,
+            }),
+            conflicts: Vec::new(),
+            drop: Some(FlowDragPreview {
+                uid: "coords".into(),
+                pointer: [0.0, 0.0],
+                target: FlowDropTarget::NewRow {
+                    zone: "right".into(),
+                    row_index: 0,
+                },
+                proposal: BTreeMap::new(),
+            }),
+        };
+        let bars = flow_insertion_bars(&info, &widgets, 1.0);
+        let right_top = insertion_bar(&bars, "right", FlowInsertionEdge::Top);
+        let right_bottom = insertion_bar(&bars, "right", FlowInsertionEdge::Bottom);
+        let left_top = insertion_bar(&bars, "left", FlowInsertionEdge::Top);
+        let left_bottom = insertion_bar(&bars, "left", FlowInsertionEdge::Bottom);
+        assert_eq!(right_top.rect, [1321.0, 236.0, 431.0, 24.0]);
+        assert_eq!(right_bottom.rect, [1321.0, 820.0, 431.0, 24.0]);
+        assert_eq!(left_top.rect, [77.0, 111.0, 616.0, 24.0]);
+        assert_eq!(left_bottom.rect, [77.0, 945.0, 616.0, 24.0]);
+        assert!(right_top.active);
+        assert!(!right_bottom.active);
+
+        let bar_point = |bar: &FlowInsertionBar| {
+            let fraction = match bar.edge {
+                FlowInsertionEdge::Top => 0.25,
+                FlowInsertionEdge::Bottom => 0.75,
+            };
+            (
+                bar.rect[0] + bar.rect[2] / 2.0,
+                bar.rect[1] + bar.rect[3] * fraction,
+            )
+        };
+        assert_eq!(
+            projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(right_top)),
+            FlowDropTarget::NewRow {
+                zone: "right".into(),
+                row_index: 0,
+            }
+        );
+        assert_eq!(
+            projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(right_bottom)),
+            FlowDropTarget::NewRow {
+                zone: "right".into(),
+                row_index: right_bottom.row_count,
+            }
+        );
+        assert_eq!(
+            projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(left_top)),
+            FlowDropTarget::NewRow {
+                zone: "left".into(),
+                row_index: 0,
+            }
+        );
+        assert_eq!(
+            projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(left_bottom)),
+            FlowDropTarget::NewRow {
+                zone: "left".into(),
+                row_index: left_bottom.row_count,
+            }
+        );
+    }
+
+    #[test]
+    fn token_label_marks_gaps_and_fixed_boxes() {
+        let gap = WidgetBox {
+            name: "coords".into(),
+            dst: [0.0, 0.0],
+            size: [10.0, 10.0],
+            source_size: [10.0, 10.0],
+            anchor: None,
+            movable: false,
+            resizable: false,
+            flow: Some(FlowTokenMeta {
+                uid: "coords".into(),
+                zone: "right".into(),
+                row: 0,
+                col: 0,
+                kind: FlowTokenKind::Gap,
+                locks: FlowLocks::default(),
+                position_locked: false,
+                fixed: false,
+                lock_rect: None,
+                lock_output: None,
+                size: None,
+            }),
+        };
+        assert_eq!(token_label(&gap), "coords (Lücke)");
+        assert!(gap.is_flow_gap());
+        assert!(gap.is_flow_draggable());
+        let fixed = WidgetBox {
+            name: "game".into(),
+            dst: [0.0, 0.0],
+            size: [10.0, 10.0],
+            source_size: [10.0, 10.0],
+            anchor: None,
+            movable: false,
+            resizable: false,
+            flow: None,
+        };
+        assert_eq!(token_label(&fixed), "game (fixed)");
+    }
+
+    fn resize_test_bounds() -> Rectangle {
+        Rectangle::new(Point::ORIGIN, Size::new(1920.0, 1080.0))
+    }
+
+    fn resize_test_editor(selected: Option<&str>, size: [f64; 2]) -> ProjectorEditor {
+        ProjectorEditor {
+            monitor: (1920.0, 1080.0),
+            widgets: vec![WidgetBox {
+                name: "cCounter".into(),
+                dst: [1321.0, 260.0],
+                size,
+                source_size: size,
+                anchor: None,
+                movable: false,
+                resizable: false,
+                flow: Some(FlowTokenMeta {
+                    uid: "cCounter".into(),
+                    zone: "right".into(),
+                    row: 0,
+                    col: 0,
+                    kind: FlowTokenKind::Widget,
+                    locks: FlowLocks::default(),
+                    position_locked: false,
+                    fixed: false,
+                    lock_rect: None,
+                    lock_output: None,
+                    size: None,
+                }),
+            }],
+            not_placed: Vec::new(),
+            selected: selected.map(str::to_string),
+            snap: false,
+            flow: Some(FlowCanvasInfo::default()),
+            flow_cancel_epoch: 0,
+        }
+    }
+
+    fn press_left() -> Event {
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    }
+
+    fn release_left() -> Event {
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    fn move_cursor(position: Point) -> Event {
+        Event::Mouse(mouse::Event::CursorMoved { position })
+    }
+
+    fn escape_event() -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat: false,
+        })
+    }
+
+    fn update_at(
+        editor: &ProjectorEditor,
+        state: &mut EditorState,
+        event: &Event,
+        point: Point,
+    ) -> Option<Action<Message>> {
+        canvas::Program::update(
+            editor,
+            state,
+            event,
+            resize_test_bounds(),
+            mouse::Cursor::Available(point),
+        )
+    }
+
+    #[test]
+    fn flow_token_meta_resizable_helper_respects_kind_and_locks() {
+        let mut widget = flow_widget("cCounter", "right", 0, [1321.0, 260.0], [376.0, 56.0]);
+        assert!(widget.is_flow_resizable());
+        widget.flow.as_mut().unwrap().locks.size = true;
+        assert!(!widget.is_flow_resizable());
+        widget.flow.as_mut().unwrap().locks.size = false;
+        widget.flow.as_mut().unwrap().locks.position = true;
+        assert!(!widget.is_flow_resizable());
+        widget.flow.as_mut().unwrap().locks.position = false;
+        widget.flow.as_mut().unwrap().fixed = true;
+        assert!(!widget.is_flow_resizable());
+        widget.flow.as_mut().unwrap().fixed = false;
+        widget.flow.as_mut().unwrap().position_locked = true;
+        assert!(!widget.is_flow_resizable());
+
+        let mut gap = flow_widget("coords", "right", 1, [1321.0, 340.0], [424.0, 38.0]);
+        let flow = gap.flow.as_mut().unwrap();
+        flow.kind = FlowTokenKind::Gap;
+        flow.size = Some(FlowSize { w: 424.0, h: 38.0 });
+        assert!(!gap.is_flow_resizable(), "gaps carry a size but stay fixed");
+    }
+
+    #[test]
+    fn flow_resize_preview_keeps_aspect_clamps_and_fixes_opposite_corner() {
+        let monitor = (1920.0, 1080.0);
+        let dst = [100.0, 100.0];
+        let size = [200.0, 100.0];
+
+        let (preview_dst, preview_size) =
+            compute_flow_resize_preview(dst, size, Corner::BottomRight, [400.0, 350.0], monitor);
+        assert_eq!(preview_dst, [100.0, 100.0]);
+        assert_eq!(preview_size, [500.0, 250.0]);
+        assert!((preview_size[0] / preview_size[1] - 2.0).abs() < 1e-9);
+        assert_eq!(
+            opposite_corner(Corner::BottomRight, preview_dst, preview_size),
+            opposite_corner(Corner::BottomRight, dst, size)
+        );
+
+        for corner in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            let pointer = match corner {
+                Corner::BottomRight => [700.0, 500.0],
+                Corner::TopLeft => [10.0, 10.0],
+                Corner::TopRight => [700.0, 10.0],
+                Corner::BottomLeft => [10.0, 500.0],
+            };
+            let (preview_dst, preview_size) =
+                compute_flow_resize_preview(dst, size, corner, pointer, monitor);
+            assert!(
+                (preview_size[0] / preview_size[1] - 2.0).abs() < 1e-9,
+                "{corner:?}: aspect changed for {preview_size:?}"
+            );
+            assert_eq!(
+                opposite_corner(corner, preview_dst, preview_size),
+                opposite_corner(corner, dst, size),
+                "{corner:?}: opposite corner moved"
+            );
+        }
+
+        // Dragging into the fixed corner clamps both axes up to the minimum
+        // output size while preserving the 2:1 aspect ratio.
+        let (_, min_size) =
+            compute_flow_resize_preview(dst, size, Corner::BottomRight, [100.0, 100.0], monitor);
+        assert_eq!(min_size, [32.0, 16.0]);
+        assert!(min_size[0] >= MIN_FLOW_TOKEN_OUTPUT_PX);
+        assert!(min_size[1] >= MIN_FLOW_TOKEN_OUTPUT_PX);
+
+        // A huge drag clamps to the monitor dimensions preserving aspect.
+        let (_, max_size) = compute_flow_resize_preview(
+            dst,
+            size,
+            Corner::BottomRight,
+            [10_000.0, 10_000.0],
+            (800.0, 400.0),
+        );
+        assert_eq!(max_size, [800.0, 400.0]);
+        assert!((max_size[0] / max_size[1] - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn flow_handle_rects_are_ten_pixel_squares_at_the_corners() {
+        let handles = flow_handle_rects([10.0, 20.0, 100.0, 50.0]);
+        assert_eq!(
+            handles,
+            [
+                [5.0, 15.0, 10.0, 10.0],
+                [105.0, 15.0, 10.0, 10.0],
+                [5.0, 65.0, 10.0, 10.0],
+                [105.0, 65.0, 10.0, 10.0],
+            ]
+        );
+    }
+
+    #[test]
+    fn selected_flow_handle_hit_precedes_lock_chrome_and_token_drag() {
+        let editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        let bounds = resize_test_bounds();
+        let token = [1321.0, 260.0, 376.0, 120.0];
+        let chrome = lock_chrome_layout(
+            token,
+            token,
+            FlowTokenKind::Widget,
+            FlowLocks::default(),
+            true,
+            true,
+            None,
+            [bounds.width as f64, bounds.height as f64],
+        )
+        .expect("selected token shows lock chrome");
+        let size_button = chrome.buttons[1];
+        assert_eq!(size_button.kind, LockButtonKind::Size);
+        let overlap = Point::new(1689.0, 268.0);
+        assert!(
+            rect_contains(size_button.rect, overlap.x as f64, overlap.y as f64),
+            "test point must also be inside the lock size button"
+        );
+
+        // Near the corner the resize handle wins even inside the button rect.
+        let mut state = EditorState::default();
+        let action = update_at(&editor, &mut state, &press_left(), overlap)
+            .expect("corner press is captured");
+        let (message, _, status) = action.into_inner();
+        assert!(
+            message.is_none(),
+            "resize handle must not publish a Tab message"
+        );
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(state.flow_resize.is_some());
+        assert!(state.flow_drag.is_none());
+
+        // Lock button centres stay outside the 10px corner capture and click.
+        let center = Point::new(
+            size_button.rect[0] as f32 + size_button.rect[2] as f32 / 2.0,
+            size_button.rect[1] as f32 + size_button.rect[3] as f32 / 2.0,
+        );
+        assert!(
+            editor
+                .flow_resize_handle_at(center.x as f64, center.y as f64, HANDLE_PX)
+                .is_none()
+        );
+        let mut state = EditorState::default();
+        let action = update_at(&editor, &mut state, &press_left(), center)
+            .expect("lock button press is captured");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(
+            message,
+            Some(Message::FlowLockSize {
+                zone,
+                row: 0,
+                col: 0
+            }) if zone == "right"
+        ));
+        assert!(state.flow_resize.is_none());
+        assert!(state.flow_drag.is_none());
+
+        // Hovering the handle shows the diagonal resize cursor; body shows Grab.
+        let corner_cursor = mouse::Cursor::Available(overlap);
+        assert_eq!(
+            canvas::Program::mouse_interaction(&editor, &state, bounds, corner_cursor),
+            mouse::Interaction::ResizingDiagonallyUp
+        );
+        assert_eq!(
+            canvas::Program::mouse_interaction(
+                &editor,
+                &state,
+                bounds,
+                mouse::Cursor::Available(Point::new(1500.0, 320.0)),
+            ),
+            mouse::Interaction::Grab
+        );
+
+        // An unselected token's first click selects it instead of resizing.
+        let unselected = resize_test_editor(None, [376.0, 120.0]);
+        let mut state = EditorState::default();
+        let action = update_at(
+            &unselected,
+            &mut state,
+            &press_left(),
+            Point::new(1500.0, 320.0),
+        )
+        .expect("token body click is captured");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(message, Some(Message::PreviewSelect(name)) if name == "cCounter"));
+        assert!(state.flow_resize.is_none());
+    }
+
+    #[test]
+    fn locked_flow_handle_rejects_with_reason_and_not_allowed_cursor() {
+        let mut editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        editor.widgets[0].flow.as_mut().unwrap().locks.size = true;
+        let corner = Point::new(1697.0, 260.0);
+        let mut state = EditorState::default();
+        let action = update_at(&editor, &mut state, &press_left(), corner)
+            .expect("locked handle press is captured");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(
+            message,
+            Some(Message::FlowReject(reason))
+                if reason == "Größe ist gesperrt – erst entsperren."
+        ));
+        assert!(state.flow_resize.is_none());
+        assert!(state.flow_drag.is_none());
+        assert_eq!(
+            canvas::Program::mouse_interaction(
+                &editor,
+                &state,
+                resize_test_bounds(),
+                mouse::Cursor::Available(corner),
+            ),
+            mouse::Interaction::NotAllowed
+        );
+
+        let mut editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        editor.widgets[0].flow.as_mut().unwrap().position_locked = true;
+        let mut state = EditorState::default();
+        let action = update_at(&editor, &mut state, &press_left(), corner)
+            .expect("position-locked handle press is captured");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(
+            message,
+            Some(Message::FlowReject(reason))
+                if reason == "Position ist gesperrt – erst entsperren."
+        ));
+        assert!(state.flow_resize.is_none());
+    }
+
+    #[test]
+    fn deferred_flow_resize_only_commits_on_release() {
+        let editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        let corner = Point::new(1697.0, 260.0);
+        let moved = Point::new(1791.0, 230.0);
+        let mut state = EditorState::default();
+
+        let action = update_at(&editor, &mut state, &press_left(), corner)
+            .expect("handle press starts resize");
+        let (message, _, status) = action.into_inner();
+        assert!(message.is_none());
+        assert_eq!(status, iced::event::Status::Captured);
+        let resize = state.flow_resize.as_ref().expect("resize state");
+        assert_eq!(resize.corner, Corner::TopRight);
+        assert_eq!(resize.orig_dst, [1321.0, 260.0]);
+        assert_eq!(resize.orig_size, [376.0, 120.0]);
+        assert!(!resize.activated);
+
+        let action = update_at(&editor, &mut state, &move_cursor(moved), moved)
+            .expect("move is captured and redraws");
+        let (message, _, status) = action.into_inner();
+        assert!(
+            message.is_none(),
+            "pointer move must not publish a Tab message"
+        );
+        assert_eq!(status, iced::event::Status::Captured);
+        let resize = state.flow_resize.as_ref().expect("resize state");
+        assert!(resize.activated);
+        assert!((resize.preview_size[0] - 470.0).abs() < 1e-6);
+        assert!((resize.preview_size[1] - 150.0).abs() < 1e-6);
+        assert!((resize.preview_dst[0] - 1321.0).abs() < 1e-6);
+        assert!((resize.preview_dst[1] - 230.0).abs() < 1e-6);
+        assert!(state.flow_drag.is_none());
+
+        let action = update_at(&editor, &mut state, &release_left(), moved)
+            .expect("release publishes the commit");
+        let (message, _, _) = action.into_inner();
+        match message {
+            Some(Message::FlowResizeCommit { uid, size }) => {
+                assert_eq!(uid, "cCounter");
+                assert!((size[0] - 470.0).abs() < 1e-6);
+                assert!((size[1] - 150.0).abs() < 1e-6);
+            }
+            other => panic!("expected flow resize commit, got {other:?}"),
+        }
+        assert!(state.flow_resize.is_none());
+    }
+
+    #[test]
+    fn flow_resize_release_without_movement_or_outside_bounds_does_not_commit() {
+        let editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        let corner = Point::new(1697.0, 260.0);
+        let moved = Point::new(1791.0, 230.0);
+
+        // Press and release without moving: no commit.
+        let mut state = EditorState::default();
+        let _ = update_at(&editor, &mut state, &press_left(), corner).unwrap();
+        let action = update_at(&editor, &mut state, &release_left(), corner).unwrap();
+        let (message, _, _) = action.into_inner();
+        assert!(message.is_none());
+        assert!(state.flow_resize.is_none());
+
+        // Move then release outside the canvas: no commit either.
+        let mut state = EditorState::default();
+        let _ = update_at(&editor, &mut state, &press_left(), corner).unwrap();
+        let _ = update_at(&editor, &mut state, &move_cursor(moved), moved).unwrap();
+        let action = canvas::Program::update(
+            &editor,
+            &mut state,
+            &release_left(),
+            resize_test_bounds(),
+            mouse::Cursor::Unavailable,
+        )
+        .unwrap();
+        let (message, _, _) = action.into_inner();
+        assert!(message.is_none());
+        assert!(state.flow_resize.is_none());
+    }
+
+    #[test]
+    fn cancel_epoch_and_escape_clear_flow_resize() {
+        let editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        let corner = Point::new(1697.0, 260.0);
+        let moved = Point::new(1791.0, 230.0);
+
+        let mut state = EditorState::default();
+        let _ = update_at(&editor, &mut state, &press_left(), corner).unwrap();
+        let _ = update_at(&editor, &mut state, &move_cursor(moved), moved).unwrap();
+        assert!(state.flow_resize.is_some());
+        let mut cancelled_editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        cancelled_editor.flow_cancel_epoch = 1;
+        let action = update_at(&cancelled_editor, &mut state, &move_cursor(moved), moved)
+            .expect("epoch change requests a redraw");
+        let (message, _, _) = action.into_inner();
+        assert!(message.is_none());
+        assert!(state.flow_resize.is_none());
+        assert!(state.flow_drag.is_none());
+        assert!(state.hovered.is_none());
+
+        let mut state = EditorState::default();
+        let _ = update_at(&editor, &mut state, &press_left(), corner).unwrap();
+        let _ = update_at(&editor, &mut state, &move_cursor(moved), moved).unwrap();
+        let action = update_at(&editor, &mut state, &escape_event(), moved)
+            .expect("escape publishes a cancel action");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(message, Some(Message::FlowDragCancel)));
+        assert!(state.flow_resize.is_none());
+        assert!(state.hovered.is_none());
     }
 }

@@ -101,8 +101,24 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn new(x: i64, y: i64, w: i64, h: i64) -> Self {
+    pub fn new(x: i64, y: i64, w: i64, h: i64) -> Self {
         Self { x, y, w, h }
+    }
+
+    pub fn x(self) -> i64 {
+        self.x
+    }
+
+    pub fn y(self) -> i64 {
+        self.y
+    }
+
+    pub fn w(self) -> i64 {
+        self.w
+    }
+
+    pub fn h(self) -> i64 {
+        self.h
     }
 
     fn from_array([x, y, w, h]: [i32; 4]) -> Self {
@@ -122,7 +138,7 @@ impl Rect {
     }
 
     /// `[x, y, w, h]` for read-only reporting (the geometry calculator).
-    pub(crate) fn to_array(self) -> [i64; 4] {
+    pub fn to_array(self) -> [i64; 4] {
         [self.x, self.y, self.w, self.h]
     }
 }
@@ -873,6 +889,51 @@ impl WidgetSpec {
     /// region picker seeds its rectangle from this so it shows the real crop.
     pub fn source_rect(&self) -> [i64; 4] {
         [self.src.x, self.src.y, self.src.w, self.src.h]
+    }
+
+    pub(crate) fn is_game(&self) -> bool {
+        self.builtin == Some(Builtin::Game)
+    }
+
+    pub(crate) fn flow_pane(&self, dst: [i64; 2], size: [i64; 2], monitor_h: u32) -> PlacedPane {
+        let overlay_box_height = self
+            .overlay
+            .as_deref()
+            .map(str::trim)
+            .filter(|overlay| *overlay == "eyezoom")
+            .map(|_| overlay_box_height(monitor_h));
+        PlacedPane {
+            name: self.name.clone(),
+            src: self.src,
+            dst,
+            scale: None,
+            size: Some(size),
+            cursor: self.cursor,
+            overlay: self.overlay.clone(),
+            overlay_width: self.overlay_width,
+            overlay_box_height,
+        }
+    }
+
+    pub(crate) fn game_flow_pane(&self, monitor: (u32, u32)) -> PlacedPane {
+        let zoom = self.zoom.unwrap_or([1, 1]);
+        let target = self.target(zoom);
+        let (scale, size) = self.scale_or_size(zoom);
+        let dst = [
+            (monitor.0 as i64 - target.0) / 2,
+            (monitor.1 as i64 - target.1) / 2,
+        ];
+        PlacedPane {
+            name: self.name.clone(),
+            src: self.src,
+            dst,
+            scale,
+            size,
+            cursor: self.cursor,
+            overlay: self.overlay.clone(),
+            overlay_width: self.overlay_width,
+            overlay_box_height: None,
+        }
     }
 }
 
