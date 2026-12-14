@@ -324,16 +324,16 @@ mod tests {
 
         let pie = by_name(&report, "pie");
         assert_eq!(pie.source_rect, [54, 15984, 319, 169]);
-        assert_eq!(pie.destination, Some([1320, 411, 319, 338]));
+        assert_eq!(pie.destination, Some([1320, 718, 319, 338]));
         assert_eq!(pie.scale, Some([1, 2]));
 
         let percent = by_name(&report, "piePercent");
         assert_eq!(percent.source_rect, [292, 16164, 11, 31]);
-        assert_eq!(percent.destination, Some([1663, 456, 88, 248]));
+        assert_eq!(percent.destination, Some([1663, 763, 88, 248]));
 
         let counter = by_name(&report, "eCounter");
         assert_eq!(counter.source_rect, [14, 38, 23, 7]);
-        assert_eq!(counter.destination, Some([1320, 331, 184, 56]));
+        assert_eq!(counter.destination, Some([1320, 576, 184, 56]));
     }
 
     #[test]
@@ -351,15 +351,15 @@ mod tests {
 
         assert_eq!(
             by_name(&report, "pie").destination,
-            Some([1593, 454, 638, 676])
+            Some([1592, 732, 638, 676])
         );
         assert_eq!(
             by_name(&report, "piePercent").destination,
-            Some([2263, 544, 176, 496])
+            Some([2262, 822, 176, 496])
         );
         assert_eq!(
             by_name(&report, "eCounter").destination,
-            Some([1593, 310, 368, 112])
+            Some([1592, 480, 368, 112])
         );
     }
 
@@ -382,15 +382,15 @@ mod tests {
 
         assert_eq!(
             by_name(&report, "eCounter").destination,
-            Some([1312, 331, 184, 56])
+            Some([1312, 576, 184, 56])
         );
         assert_eq!(
             by_name(&report, "pie").destination,
-            Some([1312, 411, 319, 338])
+            Some([1312, 718, 319, 338])
         );
         assert_eq!(
             by_name(&report, "piePercent").destination,
-            Some([1655, 456, 88, 248])
+            Some([1655, 763, 88, 248])
         );
     }
 
@@ -414,10 +414,10 @@ mod tests {
 
         assert_eq!(
             by_name(&report, "eCounter").destination,
-            Some([776, 194, 368, 112])
+            Some([24, 177, 144, 44])
         );
         let pie = by_name(&report, "pie");
-        assert_eq!(pie.destination, Some([835, 783, 249, 264]));
+        assert_eq!(pie.destination, Some([1554, 792, 249, 264]));
         assert_eq!(pie.size, Some([249, 264]));
         assert_eq!(pie.scale, None);
     }

@@ -22,7 +22,7 @@ Same table as `AGENTS.md`, with the details that are easy to get wrong:
 
 | Concept | Canonical location (`crates/core`) | Notes |
 |---|---|---|
-| Projector source rects / placement | `projector.rs`: `sources`, `widget_specs`, `place`, `control` | `control` and `Geometry.capture` are capture-output pixels; `src` / `widget_specs` are game-window pixels, shifted by `Geometry.origin`. |
+| Projector source rects / placement | `projector.rs`: `sources`, `widget_specs`, `place`, `control` | `control` and `Geometry.capture` are capture-output pixels; `src` / `widget_specs` are game-window pixels, shifted by `Geometry.origin`. `place` uses the fixed-slot tables for `leftRight`/`aboveBelow` (missing slots stay empty; narrow bands shrink uniformly); `free_regions` reports the same two regions, with equal-height above/below bands. |
 | EyeZoom `30 × min(1300,H)` strip | `projector::eye_zoom_rect` | One centred strip shared by `sources` and the region picker. |
 | Region ↔ mode mapping | `projector::map_reference_region` / `mode_to_reference_region` | One per-axis formula over `RegionMapping` (`Axes`/`Band`/`Centred`) and the canonical `ReferenceFrame` (1920×1080 @ GUI scale 3). `reference_to_mode` / `mode_to_reference` are thin `SourceAnchor` presets over it; `SourceAnchor` is the GUI dropdown view only. |
 | Offset / anchor placement | `projector::scaled_offset`, `projector::anchored_dst` | Offset is 1080p pixels scaled by `monitorH/1080`. The GUI’s only inverse is `offset_for_anchor` / `to_1080p` in `projector_editor.rs`. |

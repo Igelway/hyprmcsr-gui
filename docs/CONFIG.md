@@ -610,8 +610,8 @@ Visibility is decided in core: a mapped rect wholly outside the mode window
 (`W×H`) or the capture (`cw×ch`, after `origin`) is skipped and reported as
 `widget <name> skipped: <reason>`; a partly visible rect is kept and clipped;
 `centred` also needs a window at least 30 px wide; zero-sized geometry reports
-`open: geometry unavailable` instead of guessing. The exact F3 column layout
-beyond these geometric checks is a documented open point.
+`open: geometry unavailable` instead of guessing. The automatic fixed-slot
+placement is described under "The automatic placement" below.
 
 Done or closing the editor window keeps the edits in the tab, Cancel restores
 the state from when the editor was opened, and Save writes the profile. Closing
@@ -670,13 +670,14 @@ projector editor, "Projector layout"):
 
 The middle is the game window when it is on the projector monitor. In a
 virtual-output mode such as Boat Eye it is the `game` band, if that widget is
-shown; without either, the whole monitor is free and the widgets are centred.
+shown; without either, the whole monitor is free and is split at its centre
+into left/right halves or equal above/below bands.
 
 `auto` compares shapes, not pixels: a 350 px tall window and a 384 px Boat Eye
 band are both narrower than a 1920 px monitor (`width/monitorWidth <
-height/monitorHeight`), so the widgets go left and right; a 1920x420 planar
-window is flatter, so they go above and below. `standalone` from earlier
-builds was the same thing and is still read as `auto`.
+height/monitorHeight`), so the widgets use the left/right slots; a 1920x420
+planar window is flatter, so they use the above/below slots. `standalone` from
+earlier builds was the same thing and is still read as `auto`.
 
 The game window's real position counts: Hyprland centres a mode window in the
 area a bar (waybar) leaves free, so the projector reads the window position
@@ -692,12 +693,12 @@ The built-in widgets:
 | Widget | Space | Source in game-window pixels | Placement |
 |---|---|---|---|
 | `game` | physical | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector; only on a virtual output, where the game is not on any monitor |
-| `eyeZoom` | physical | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the largest free region, with the generated ruler |
-| `eCounter` | GUI·s | `(14s, 38s, 23s, 7s)`: the number after "E: " | top of the stack, `[8k, 8k]` |
-| `cCounter` | GUI·s | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
-| `pie` | framebuffer | `(W - 330, H - 400, 319, 169)` | below the counters, `[k, 2k]` |
-| `piePercent` | framebuffer | `(W - 92, H - 220, 11, 31)`: the whole-number part of the first percentage column in the first four legend lines | right of the pie, `[8k, 8k]` |
-| `coords` | GUI·s | `(1s, 90s, 212s, 19s)`: the XYZ and Block lines, one pixel of padding on every side | in the margin under the EyeZoom panel, otherwise at the bottom of the stack, `[2k, 2k]` (opt-in) |
+| `eyeZoom` | physical | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the left free region, vertically centred, with the generated ruler; in above-below it takes the top band's panel |
+| `eCounter` | GUI·s | `(14s, 38s, 23s, 7s)`: the number after "E: " | right column, second slot from the top in left-right; top band, under `cCounter` at the left in above-below; `[8k, 8k]` |
+| `cCounter` | GUI·s | `(14s, 29s, 47s, 7s)`: the number after "C: " | right column, top slot in left-right; top band, over `eCounter` at the left in above-below; `[8k, 8k]` (opt-in) |
+| `pie` | framebuffer | `(W - 330, H - 400, 319, 169)` | right column, third slot (above the future facing slot) in left-right; bottom band, bottom right in above-below; `[k, 2k]` |
+| `piePercent` | framebuffer | `(W - 92, H - 220, 11, 31)`: the whole-number part of the first percentage column in the first four legend lines | right of the `pie` slot in the same row, vertically centred; `[8k, 8k]` |
+| `coords` | GUI·s | `(1s, 90s, 212s, 19s)`: the XYZ and Block lines, one pixel of padding on every side | right column, between `eCounter` and `pie` in left-right; top band, horizontally centred just above the game in above-below; `[2k, 2k]` (opt-in) |
 
 `s` is the effective GUI scale: read `guiScale` from
 `<minecraft_root>/options.txt` (`0` = auto = the window maximum
@@ -728,49 +729,56 @@ Take `grim -o HEADLESS-<n> /tmp/headless.png` while Boat Eye is active and F3
 plus the profiler pie (Shift+F3 in 1.16.1) are on; if a rect misses, set a
 `src` override.
 
-The automatic placement:
+The automatic placement uses **fixed slots** per layout, so a widget always
+lands in the same place regardless of which other widgets a mode selects.
+A missing widget leaves its slot empty; the others do not move into it. Only
+when a slot does not fit because of the game window's width or height do the
+affected slots shrink, keeping their order, instead of being dropped.
+
+The base size of a slot is the widget table's zoom with `k = 1`; `k` is `2`
+when the whole slot table fits 80 % of its free region/bands, e.g. on a 1440p
+output. A widget's explicit `zoom`/`size` still
+overrides its slot's size. The row gap and outer margin are
+`round(24 * H / 1080)` projector pixels.
 
 1. The `game` band (or, on the game's own monitor, the game window) reserves
-   its rect; `projectorLayout` turns `auto` into left/right or above/below,
-   and the free regions are the ones on that side (regions narrower or lower
-   than 32 px are dropped, larger regions come first).
-2. `eyeZoom` takes the largest region. Inside it, Toolscreen's panel formula is
-   `marginX = regionW / 10`, `marginY = regionH / 8`, so the panel is the region
-   minus those margins (integer divisions). On a 1920x1080 projector with Boat
-   Eye that is `(76, 135, 616, 810)`: the 30 px strip is stretched 20.5x
-   horizontally and squashed 0.62x vertically, nearest-neighbour.
-3. `coords` takes the margin strip under the EyeZoom panel (`regionH / 8`
-   high), with the largest `[2k, 2k]` that fits 80 % of it.
-4. `eCounter`, `cCounter`, `pie` with `piePercent` to its right (and `coords`
-   without `eyeZoom`) share the next region (or without `eyeZoom` the largest
-   one; on a tie right before left, top before bottom). They are stacked in
-   rows in that order, like Toolscreen, with a `round(24 * H / 1080)` gap; the
-   rows are left-aligned and the stack is centred in the region. The largest
-   integer `k` at which the whole stack (zooms in the widget table) fits 80 %
-   of the region is used, capped at `k = 2`: `k = 1` already draws the F3 text
-   8x, and without the cap a lone counter grows until it fills the strip.
-5. In a wide, flat region (three times wider than high, i.e. above or below the
-   game in planar/wide modes) the text widgets are not stacked: `coords` sits
-   at the left edge, `eCounter` in the middle and `cCounter` at the right edge,
-   all on the edge that faces the game. The E counter takes the largest zoom
-   (up to 2) that still fits between the other two.
-6. The pie is 2x its source height (338 px at 1080p) and does not fit a flat
-   strip next to the counter rows. If it does not fit as part of the stack, it
-   moves to another free region there and is drawn at a fractional size that
-   fills 80 % of it (at most 2x): a chart does not need square pixels. Below
-   half its size it is dropped like before.
-7. If even `k = 1` does not fit, widgets that do not fit on their own are
-   dropped, then the largest ones until the rest fits; each drop logs a
+   its rect; `projectorLayout` turns `auto` into left/right or above/below.
+   `leftRight` puts the full monitor height on both sides of the middle;
+   `aboveBelow` gives the top and bottom bands the same height, the smaller of
+   the free space above and below the middle, adjacent to the game. Without a
+   reserved middle the monitor is split at its centre into left/right halves
+   or equal bands.
+2. **Left-right:** `eyeZoom` takes the left free region with Toolscreen's panel
+   formula (`marginX = regionW / 10`, `marginY = regionH / 8`, integer
+   divisions) and stays vertically centred. The right free region holds a
+   right column anchored at the bottom, horizontally centred in the region and
+   left-aligned inside, with its bottom margin `gap`. Its slots run top to
+   bottom: `cCounter`, `eCounter`, `coords`, the `pie` row (`pie` and
+   `piePercent` to its right in the same row), and the future `facing` slot.
+   On a 1920x1080 projector with Boat Eye that is the 616x810 EyeZoom panel at
+   `(76, 135)` and the right column at x `1320`, with the default widgets `pie`
+   at `(1320, 718, 319, 338)`, percentages at `(1663, 763, 88, 248)` and the
+   E counter at `(1320, 576, 184, 56)`. With `cCounter` and `coords` enabled
+   they sit at `(1320, 496, 376, 56)` and `(1320, 656, 424, 38)`.
+3. **Above-below:** the top band has `cCounter` over `eCounter` at the left
+   (the stack is vertically centred in the band) and `coords` horizontally
+   centred on the game, just above it (`gap` from the game edge). The bottom
+   band has the future `facing` slot horizontally centred on the game, just
+   below it, and `pie` + `piePercent` anchored at the bottom right (`gap` from
+   the right and bottom edges), with the percentages vertically centred beside
+   the pie. Missing slots leave their space empty.
+4. **Fallback:** when the fixed slot table is wider than 80 % of its region
+   (or its bands), or too tall for them, every slot's widget (and empty-slot
+   box) is scaled by the same fractional factor so the whole table still fits
+   (also limited by the region minus its `gap` margins). The order, the right
+   column's bottom anchor, EyeZoom's vertical centring and the above/below
+   band edges stay fixed; the widgets just get smaller, emitted as `size`
+   panes. Only when a region has no room at all are widgets dropped with a
    warning such as `pie does not fit in mode wide`.
-8. Custom widgets and widgets with an `anchor` override are placed exactly as
-   configured and may overlap the automatic panes.
-
-On a 1920x1080 projector the default Boat Eye result is the game band at
-`(768, 0, 384, 1080)`, the EyeZoom panel at `(76, 135, 616, 810)` with the
-ruler, the E counter at `(1320, 331, 184, 56)`, the pie at
-`(1320, 411, 319, 338)` and the percentages at `(1663, 456, 88, 248)`. With
-`cCounter` and `coords` enabled, the C counter joins the stack and the
-coordinates sit at `(174, 996, 420, 32)` under the EyeZoom panel.
+5. Custom widgets and widgets with an `anchor` override bypass the fixed
+   slots and are placed exactly as configured (unanchored custom widgets still
+   join the generic automatic stack in the free region); they may overlap the
+   fixed slots.
 
 Each `widgets` entry accepts the same optional position/size fields, all scoped
 to the mode that owns the entry:
@@ -813,9 +821,9 @@ polls it (~16 ms) and starts or stops its capture threads accordingly:
   "panes": [
     { "name": "game", "src": [0, 7652, 384, 1080], "dst": [768, 0], "scale": [1, 1], "cursor": true },
     { "name": "eyeZoom", "src": [177, 7542, 30, 1300], "dst": [76, 135], "size": [616, 810], "overlay": "eyezoom", "overlayBoxHeight": 50 },
-    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1320, 411], "scale": [1, 2] },
-    { "name": "piePercent", "src": [292, 16164, 11, 31], "dst": [1663, 456], "scale": [8, 8] },
-    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1320, 331], "scale": [8, 8] }
+    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1320, 718], "scale": [1, 2] },
+    { "name": "piePercent", "src": [292, 16164, 11, 31], "dst": [1663, 763], "scale": [8, 8] },
+    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1320, 576], "scale": [8, 8] }
   ]
 }
 ```

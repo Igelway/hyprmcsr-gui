@@ -5559,9 +5559,9 @@ mod tests {
     }
 
     #[test]
-    fn a_widget_the_core_drops_is_marked_not_placed() {
+    fn a_widget_that_does_not_fit_shrinks_and_is_still_placed() {
         // A 350x750 tall window on a 1920x1080 output with an above/below
-        // layout leaves two 165 px strips; the core drops the pie there.
+        // layout leaves two 165 px strips; the fixed slots shrink to fit.
         let data = data_with(profile_with_modes(&[(
             "tall",
             ModeConfig {
@@ -5592,21 +5592,19 @@ mod tests {
         tab.mode = "tall".into();
 
         let editor = tab.preview_editor(&data, &[]);
-        assert!(
-            editor.not_placed.contains(&"pie".to_string()),
-            "the core dropped the pie: {:?}",
-            editor.not_placed
-        );
-        assert!(
-            editor.widgets.iter().all(|widget| widget.name != "pie"),
-            "a dropped widget must not get a fabricated box"
-        );
+        assert!(editor.not_placed.is_empty(), "{:?}", editor.not_placed);
+        let pie = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "pie")
+            .expect("the pie is shrunk instead of dropped");
+        assert!(pie.size[0] < 319.0 && pie.size[1] < 338.0, "{:?}", pie.size);
         assert!(
             editor
                 .widgets
                 .iter()
                 .any(|widget| widget.name == "eCounter"),
-            "the widgets that do fit are still drawn"
+            "the counter is still drawn"
         );
     }
 
