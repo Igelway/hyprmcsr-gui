@@ -731,9 +731,19 @@ plus the profiler pie (Shift+F3 in 1.16.1) are on; if a rect misses, set a
 
 The automatic placement uses **fixed slots** per layout, so a widget always
 lands in the same place regardless of which other widgets a mode selects.
-A missing widget leaves its slot empty; the others do not move into it. Only
-when a slot does not fit because of the game window's width or height do the
-affected slots shrink, keeping their order, instead of being dropped.
+In normal layouts a missing widget leaves its slot empty; the others do not
+move into it. When a slot does not fit because of the game window's width or
+height, all slots shrink uniformly by the same fractional factor, keeping
+their order and anchors, down to a minimum readable factor of **0.5** of the
+`k = 1` base slot size (half size keeps the fixed F3 text counters and the pie
+readable; below that they are not). Below that floor the minimum-scale
+fallback applies instead of shrinking further: it considers only the selected
+automatic fixed slots (unselected empty slots no longer reserve space) and
+repeatedly drops the largest selected slot by base area (ties keep the
+fixed-slot table order), emitting `"<name> does not fit in mode <mode>"` for
+each dropped widget, until the remaining slots fit at a factor `>= 0.5`.
+Dropped slots free their space; remaining widgets keep their relative slot
+order and anchors.
 
 The base size of a slot is the widget table's zoom with `k = 1`; `k` is `2`
 when the whole slot table fits 80 % of its free region/bands, e.g. on a 1440p
@@ -770,11 +780,19 @@ overrides its slot's size. The row gap and outer margin are
 4. **Fallback:** when the fixed slot table is wider than 80 % of its region
    (or its bands), or too tall for them, every slot's widget (and empty-slot
    box) is scaled by the same fractional factor so the whole table still fits
-   (also limited by the region minus its `gap` margins). The order, the right
-   column's bottom anchor, EyeZoom's vertical centring and the above/below
-   band edges stay fixed; the widgets just get smaller, emitted as `size`
-   panes. Only when a region has no room at all are widgets dropped with a
-   warning such as `pie does not fit in mode wide`.
+   (also limited by the region minus its `gap` margins), down to the minimum
+   readable factor **0.5** of the `k = 1` base slot size. At or above `0.5` the
+   order, the right column's bottom anchor, EyeZoom's vertical centring and
+   the above/below band edges stay fixed; the widgets just get smaller,
+   emitted as `size` panes. If the factor would fall below `0.5`, the
+   minimum-scale fallback considers only selected automatic fixed slots
+   (unselected empty slots do not reserve space) and iteratively drops the
+   largest selected slot by base area (ties in the fixed-slot table order),
+   emitting `"<name> does not fit in mode <mode>"` for each dropped widget,
+   until the rest fits at a factor `>= 0.5`. A dropped slot frees its space;
+   remaining widgets keep their relative slot order and anchors. EyeZoom,
+   `game`, explicitly anchored widgets and the unanchored custom-widget stack
+   are unchanged.
 5. Custom widgets and widgets with an `anchor` override bypass the fixed
    slots and are placed exactly as configured (unanchored custom widgets still
    join the generic automatic stack in the free region); they may overlap the

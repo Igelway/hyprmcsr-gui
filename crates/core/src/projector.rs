@@ -1285,6 +1285,13 @@ fn row_size(widgets: &[WidgetSpec], row: &[usize], gap: i64, k: u32) -> (i64, i6
 /// The largest shared zoom factor of a stack, see [`stack_layout`].
 const MAX_STACK_K: u32 = 2;
 
+/// Smallest readable uniform scale for the fixed-slot fallback, relative to
+/// the `k = 1` base slot size. Below half the base size the F3 text counters
+/// (already drawn 8x at `k = 1`, so 56 px high at 1080p) shrink to ~28 px and
+/// the pie to ~160x169 px, which is hard to read; instead of shrinking past
+/// this floor, the fallback drops the affected slots and warns.
+const MIN_SLOT_SCALE: f64 = 0.5;
+
 fn stack_layout(
     widgets: &[WidgetSpec],
     stack: &[usize],
@@ -1345,6 +1352,16 @@ const LEFT_RIGHT_SLOT_ROWS: &[&[Builtin]] = &[
     &[Builtin::Pie, Builtin::PiePercent],
 ];
 
+/// Fixed-slot table order, also used as the deterministic tie-breaker when
+/// the minimum-scale fallback drops the largest slot first.
+const FIXED_SLOT_ORDER: [Builtin; 5] = [
+    Builtin::CCounter,
+    Builtin::ECounter,
+    Builtin::Coords,
+    Builtin::Pie,
+    Builtin::PiePercent,
+];
+
 struct SlotRow {
     slots: Vec<(Builtin, (i64, i64))>,
     sum_w: i64,
@@ -1397,6 +1414,7 @@ fn fit_ratio(available: f64, needed: f64) -> f64 {
 
 fn column_fit_factor(
     rows: &[&[Builtin]],
+    active: &[Builtin],
     size_of: impl Fn(Builtin) -> (i64, i64),
     gap: i64,
     region: Rect,
@@ -1404,23 +1422,33 @@ fn column_fit_factor(
     let mut factor = f64::INFINITY;
     let mut total_heights = 0i64;
     let mut total_gaps = 0i64;
-    for (position, row) in rows.iter().enumerate() {
+    let mut active_rows = 0i64;
+    for row in rows {
+        let slots: Vec<Builtin> = row
+            .iter()
+            .copied()
+            .filter(|builtin| active.contains(builtin))
+            .collect();
+        if slots.is_empty() {
+            continue;
+        }
         let mut sum_w = 0i64;
         let mut max_h = 0i64;
-        for builtin in row.iter() {
+        for builtin in &slots {
             let (w, h) = size_of(*builtin);
             sum_w += w;
             max_h = max_h.max(h);
         }
-        let internal_gap = gap * (row.len().saturating_sub(1) as i64);
+        let internal_gap = gap * (slots.len().saturating_sub(1) as i64);
         factor = factor.min(fit_ratio(
             slot_fit_extent(region.w, gap) - internal_gap as f64,
             sum_w as f64,
         ));
         total_heights += max_h;
-        if position > 0 {
+        if active_rows > 0 {
             total_gaps += gap;
         }
+        active_rows += 1;
     }
     factor = factor.min(fit_ratio(
         slot_fit_extent(region.h, gap) - total_gaps as f64,
@@ -1430,38 +1458,68 @@ fn column_fit_factor(
 }
 
 fn above_below_fit_factor(
+    active: &[Builtin],
     size_of: impl Fn(Builtin) -> (i64, i64),
     gap: i64,
     top: Rect,
     bottom: Rect,
     center_x: i64,
 ) -> f64 {
+    let has = |builtin: Builtin| active.contains(&builtin);
+    let size = |builtin: Builtin| {
+        if has(builtin) {
+            size_of(builtin)
+        } else {
+            (0, 0)
+        }
+    };
     let mut factor = f64::INFINITY;
-    let (cw, ch) = size_of(Builtin::CCounter);
-    let (ew, eh) = size_of(Builtin::ECounter);
-    let (xw, xh) = size_of(Builtin::Coords);
+    let has_left = has(Builtin::CCounter) || has(Builtin::ECounter);
+    let has_coords = has(Builtin::Coords);
+    let has_pie = has(Builtin::Pie);
+    let has_percent = has(Builtin::PiePercent);
+    let (cw, ch) = size(Builtin::CCounter);
+    let (ew, eh) = size(Builtin::ECounter);
+    let (xw, xh) = size(Builtin::Coords);
     let top_w = slot_fit_extent(top.w, gap);
     let top_h = slot_fit_extent(top.h, gap);
     let left_w = cw.max(ew) as f64;
     let left_h = (ch + eh) as f64;
+    let left_gap = if has(Builtin::CCounter) && has(Builtin::ECounter) {
+        gap as f64
+    } else {
+        0.0
+    };
     factor = factor.min(fit_ratio(top_w, left_w));
-    factor = factor.min(fit_ratio(top_h - gap as f64, left_h));
-    factor = factor.min(fit_ratio(top_w, xw as f64));
-    factor = factor.min(fit_ratio(top_h, xh as f64));
-    factor = factor.min(fit_ratio(
-        (center_x - top.x - 2 * gap) as f64,
-        left_w + xw as f64 / 2.0,
-    ));
-    factor = factor.min(fit_ratio(
-        (top.right() - gap - center_x) as f64,
-        xw as f64 / 2.0,
-    ));
+    factor = factor.min(fit_ratio(top_h - left_gap, left_h));
+    if has_coords {
+        factor = factor.min(fit_ratio(top_w, xw as f64));
+        factor = factor.min(fit_ratio(top_h, xh as f64));
+        if has_left {
+            factor = factor.min(fit_ratio(
+                (center_x - top.x - 2 * gap) as f64,
+                left_w + xw as f64 / 2.0,
+            ));
+        } else {
+            factor = factor.min(fit_ratio((center_x - top.x - gap) as f64, xw as f64 / 2.0));
+        }
+        factor = factor.min(fit_ratio(
+            (top.right() - gap - center_x) as f64,
+            xw as f64 / 2.0,
+        ));
+    }
 
-    let (pw, ph) = size_of(Builtin::Pie);
-    let (qw, qh) = size_of(Builtin::PiePercent);
+    let (pw, ph) = size(Builtin::Pie);
+    let (qw, qh) = size(Builtin::PiePercent);
     let bottom_w = slot_fit_extent(bottom.w, gap);
     let bottom_h = slot_fit_extent(bottom.h, gap);
-    factor = factor.min(fit_ratio(bottom_w - gap as f64, (pw + qw) as f64));
+    if has_pie && has_percent {
+        factor = factor.min(fit_ratio(bottom_w - gap as f64, (pw + qw) as f64));
+    } else if has_pie {
+        factor = factor.min(fit_ratio(bottom_w, pw as f64));
+    } else if has_percent {
+        factor = factor.min(fit_ratio(bottom_w, qw as f64));
+    }
     factor = factor.min(fit_ratio(bottom_h, ph.max(qh) as f64));
     factor
 }
@@ -1490,21 +1548,60 @@ fn sized_pane(spec: &WidgetSpec, dst: [i64; 2], size: [i64; 2]) -> PlacedPane {
     }
 }
 
-fn fixed_builtin_dropped(mode: &str, widgets: &[WidgetSpec], warnings: &mut Vec<String>) {
-    for builtin in [
-        Builtin::CCounter,
-        Builtin::ECounter,
-        Builtin::Coords,
-        Builtin::Pie,
-        Builtin::PiePercent,
-    ] {
-        if let Some(index) = auto_builtin_index(widgets, builtin) {
-            warnings.push(format!(
-                "{} does not fit in mode {mode}",
-                widgets[index].name
-            ));
-        }
+/// Drops the largest active fixed slot (by base area at `k`, ties keep the
+/// earlier slot in [`FIXED_SLOT_ORDER`]) and warns for its widget.
+fn drop_largest_slot(
+    mode: &str,
+    widgets: &[WidgetSpec],
+    active: &mut Vec<Builtin>,
+    slot_base: impl Fn(Builtin) -> (i64, i64),
+    warnings: &mut Vec<String>,
+) {
+    let position = active
+        .iter()
+        .enumerate()
+        .max_by_key(|(position, builtin)| {
+            let (w, h) = slot_base(**builtin);
+            (
+                w.max(0).saturating_mul(h.max(0)),
+                std::cmp::Reverse(*position),
+            )
+        })
+        .map(|(position, _)| position);
+    let Some(position) = position else {
+        return;
+    };
+    let builtin = active.remove(position);
+    if let Some(index) = auto_builtin_index(widgets, builtin) {
+        warnings.push(format!(
+            "{} does not fit in mode {mode}",
+            widgets[index].name
+        ));
     }
+}
+
+fn active_minimum_fallback(
+    mode: &str,
+    widgets: &[WidgetSpec],
+    active: &mut Vec<Builtin>,
+    slot_base: impl Fn(Builtin) -> (i64, i64) + Copy,
+    fit: impl Fn(&[Builtin]) -> f64,
+    warnings: &mut Vec<String>,
+) -> Option<f64> {
+    *active = FIXED_SLOT_ORDER
+        .iter()
+        .copied()
+        .filter(|builtin| auto_builtin_index(widgets, *builtin).is_some())
+        .collect();
+    let mut factor = fit(active).min(1.0);
+    while !active.is_empty() && factor < MIN_SLOT_SCALE {
+        drop_largest_slot(mode, widgets, active, slot_base, warnings);
+        factor = fit(active).min(1.0);
+    }
+    if active.is_empty() {
+        return None;
+    }
+    Some(factor)
 }
 
 fn place_left_right_slots(
@@ -1520,6 +1617,7 @@ fn place_left_right_slots(
     for candidate in (1..=MAX_STACK_K).rev() {
         let factor = column_fit_factor(
             LEFT_RIGHT_SLOT_ROWS,
+            &FIXED_SLOT_ORDER,
             |builtin| default_slot_target(defaults, builtin, candidate),
             gap,
             region,
@@ -1538,23 +1636,38 @@ fn place_left_right_slots(
             None => default_slot_target(defaults, builtin, k),
         }
     };
-    let factor = column_fit_factor(LEFT_RIGHT_SLOT_ROWS, slot_base, gap, region).min(1.0);
-    if !(factor > 0.0 && factor.is_finite()) {
-        fixed_builtin_dropped(mode, widgets, warnings);
-        return;
+    let fit = |active: &[Builtin]| {
+        column_fit_factor(LEFT_RIGHT_SLOT_ROWS, active, slot_base, gap, region).min(1.0)
+    };
+    let mut active = FIXED_SLOT_ORDER.to_vec();
+    let mut factor = fit(&active);
+    if factor < MIN_SLOT_SCALE {
+        let Some(fallback) =
+            active_minimum_fallback(mode, widgets, &mut active, slot_base, fit, warnings)
+        else {
+            return;
+        };
+        factor = fallback;
     }
     let slot_size = |builtin: Builtin| scaled_slot_size(slot_base(builtin), factor);
     let rows: Vec<SlotRow> = LEFT_RIGHT_SLOT_ROWS
         .iter()
-        .map(|row| {
-            let slots: Vec<_> = row.iter().map(|b| (*b, slot_size(*b))).collect();
+        .filter_map(|row| {
+            let slots: Vec<_> = row
+                .iter()
+                .filter(|builtin| active.contains(builtin))
+                .map(|builtin| (*builtin, slot_size(*builtin)))
+                .collect();
+            if slots.is_empty() {
+                return None;
+            }
             let sum_w: i64 = slots.iter().map(|(_, (w, _))| *w).sum();
             let height: i64 = slots.iter().map(|(_, (_, h))| *h).max().unwrap_or(0);
-            SlotRow {
+            Some(SlotRow {
                 slots,
                 sum_w,
                 height,
-            }
+            })
         })
         .collect();
     let column_width = rows
@@ -1602,6 +1715,7 @@ fn place_above_below_slots(
     let mut k = 1;
     for candidate in (1..=MAX_STACK_K).rev() {
         let factor = above_below_fit_factor(
+            &FIXED_SLOT_ORDER,
             |builtin| default_slot_target(defaults, builtin, candidate),
             gap,
             top,
@@ -1622,13 +1736,24 @@ fn place_above_below_slots(
             None => default_slot_target(defaults, builtin, k),
         }
     };
-    let factor = above_below_fit_factor(slot_base, gap, top, bottom, center_x).min(1.0);
-    if !(factor > 0.0 && factor.is_finite()) {
-        fixed_builtin_dropped(mode, widgets, warnings);
-        return;
+    let fit = |active: &[Builtin]| {
+        above_below_fit_factor(active, slot_base, gap, top, bottom, center_x).min(1.0)
+    };
+    let mut active = FIXED_SLOT_ORDER.to_vec();
+    let mut factor = fit(&active);
+    if factor < MIN_SLOT_SCALE {
+        let Some(fallback) =
+            active_minimum_fallback(mode, widgets, &mut active, slot_base, fit, warnings)
+        else {
+            return;
+        };
+        factor = fallback;
     }
     let slot_size = |builtin: Builtin| scaled_slot_size(slot_base(builtin), factor);
     let place_slot = |builtin: Builtin, dst: [i64; 2], placed: &mut [Option<PlacedPane>]| {
+        if !active.contains(&builtin) {
+            return;
+        }
         if let Some(index) = auto_builtin_index(widgets, builtin) {
             let spec = &widgets[index];
             let (w, h) = slot_size(builtin);
@@ -1640,33 +1765,65 @@ fn place_above_below_slots(
         }
     };
 
-    let (_, ch) = slot_size(Builtin::CCounter);
-    let (_, eh) = slot_size(Builtin::ECounter);
-    let stack_h = ch + gap + eh;
-    let stack_y = top.y + (top.h - stack_h) / 2;
-    let stack_x = top.x + gap;
-    place_slot(Builtin::CCounter, [stack_x, stack_y], placed);
-    place_slot(Builtin::ECounter, [stack_x, stack_y + ch + gap], placed);
+    let has_c = active.contains(&Builtin::CCounter);
+    let has_e = active.contains(&Builtin::ECounter);
+    if has_c || has_e {
+        let (_, ch) = if has_c {
+            slot_size(Builtin::CCounter)
+        } else {
+            (0, 0)
+        };
+        let (_, eh) = if has_e {
+            slot_size(Builtin::ECounter)
+        } else {
+            (0, 0)
+        };
+        let between_gap = if has_c && has_e { gap } else { 0 };
+        let stack_h = ch + between_gap + eh;
+        let stack_y = top.y + (top.h - stack_h) / 2;
+        let stack_x = top.x + gap;
+        place_slot(Builtin::CCounter, [stack_x, stack_y], placed);
+        place_slot(
+            Builtin::ECounter,
+            [stack_x, stack_y + ch + between_gap],
+            placed,
+        );
+    }
 
-    let (xw, xh) = slot_size(Builtin::Coords);
-    place_slot(
-        Builtin::Coords,
-        [center_x - xw / 2, top.bottom() - gap - xh],
-        placed,
-    );
+    if active.contains(&Builtin::Coords) {
+        let (xw, xh) = slot_size(Builtin::Coords);
+        place_slot(
+            Builtin::Coords,
+            [center_x - xw / 2, top.bottom() - gap - xh],
+            placed,
+        );
+    }
 
-    let (pw, ph) = slot_size(Builtin::Pie);
-    let (qw, qh) = slot_size(Builtin::PiePercent);
-    let row_h = ph.max(qh);
-    let group_w = pw + gap + qw;
-    let group_x = bottom.right() - gap - group_w;
-    let row_y = bottom.bottom() - gap - row_h;
-    place_slot(Builtin::Pie, [group_x, row_y + (row_h - ph) / 2], placed);
-    place_slot(
-        Builtin::PiePercent,
-        [group_x + pw + gap, row_y + (row_h - qh) / 2],
-        placed,
-    );
+    let has_pie = active.contains(&Builtin::Pie);
+    let has_percent = active.contains(&Builtin::PiePercent);
+    if has_pie || has_percent {
+        let (pw, ph) = if has_pie {
+            slot_size(Builtin::Pie)
+        } else {
+            (0, 0)
+        };
+        let (qw, qh) = if has_percent {
+            slot_size(Builtin::PiePercent)
+        } else {
+            (0, 0)
+        };
+        let between_gap = if has_pie && has_percent { gap } else { 0 };
+        let row_h = ph.max(qh);
+        let group_w = pw + between_gap + qw;
+        let group_x = bottom.right() - gap - group_w;
+        let row_y = bottom.bottom() - gap - row_h;
+        place_slot(Builtin::Pie, [group_x, row_y + (row_h - ph) / 2], placed);
+        place_slot(
+            Builtin::PiePercent,
+            [group_x + pw + between_gap, row_y + (row_h - qh) / 2],
+            placed,
+        );
+    }
 }
 
 /// Places the widgets on the projector. Deterministic and without I/O.
@@ -2721,8 +2878,10 @@ mod tests {
             Rect::new(1312, 576, 184, 56)
         );
 
-        // Above and below: both bands are 150 px high and the slots shrink to
-        // fit instead of dropping the pie.
+        // Above and below: both bands are 150 px high. The pie and its
+        // percentages cannot fit at the minimum readable scale, so they are
+        // dropped with warnings instead of shrinking to tiny sizes; the
+        // E counter still fits and keeps its top-band slot.
         let (panes, warnings) = place(
             "tall",
             (1920, 1080),
@@ -2730,17 +2889,20 @@ mod tests {
             &specs,
             ProjectorLayout::AboveBelow,
         );
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            warnings,
+            [
+                "pie does not fit in mode tall",
+                "piePercent does not fit in mode tall"
+            ]
+        );
+        assert_eq!(panes.len(), 1);
         let regions = free_regions((1920, 1080), tall, ProjectorLayout::AboveBelow);
         assert_eq!(regions.len(), 2);
         assert_eq!(regions[0].h, 150);
         assert_eq!(regions[1].h, 150);
         let e = by_name(&panes, "eCounter");
-        assert_eq!(e.rect(), Rect::new(24, 117, 56, 17));
-        let pie = by_name(&panes, "pie");
-        assert_eq!(pie.rect(), Rect::new(1749, 954, 96, 102));
-        let percent = by_name(&panes, "piePercent");
-        assert_eq!(percent.rect(), Rect::new(1869, 967, 27, 75));
+        assert_eq!(e.rect(), Rect::new(24, 77, 184, 56));
 
         // Auto: a tall middle is narrower than the monitor, so the same slots
         // as left and right.
@@ -3027,10 +3189,74 @@ mod tests {
         assert!(c.dst[0] == e.dst[0] && e.dst[0] == coords.dst[0]);
         assert!(c.dst[1] < e.dst[1] && e.dst[1] < coords.dst[1] && coords.dst[1] < pie.dst[1]);
         assert_eq!(pie.rect().bottom(), 1080 - 24);
+
+        // The uniform factor is ~0.65, above MIN_SLOT_SCALE, so nothing is
+        // dropped and every pane stays at least half its base slot size.
+        for (rect, base) in [
+            (c.rect(), (376, 56)),
+            (e.rect(), (184, 56)),
+            (coords.rect(), (424, 38)),
+            (pie.rect(), (319, 338)),
+            (percent.rect(), (88, 248)),
+        ] {
+            assert!(
+                rect.w as f64 / base.0 as f64 >= MIN_SLOT_SCALE
+                    && rect.h as f64 / base.1 as f64 >= MIN_SLOT_SCALE,
+                "{rect:?} below minimum scale of base {base:?}"
+            );
+        }
     }
 
     #[test]
-    fn fixed_slots_shrink_when_the_game_window_is_too_tall() {
+    fn minimum_scale_shrinks_uniformly_just_above_the_floor() {
+        let settings = ModeProjector::default();
+        // A 1500 px virtual band on a 1920 px monitor leaves 210 px strips;
+        // eCounter + pie fit at ~0.508, just above MIN_SLOT_SCALE (0.5).
+        let geometry = geometry((1500, 1080), (1500, 1080), (0, 0), (1920, 1080));
+        let game = game_rect(&geometry, true, false);
+        assert_eq!(game, Some(Rect::new(210, 0, 1500, 1080)));
+        let (panes, warnings) = place(
+            "narrow",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &["eCounter", "pie"], &geometry, 1),
+            ProjectorLayout::LeftRight,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(panes.len(), 2);
+        let e = by_name(&panes, "eCounter");
+        let pie = by_name(&panes, "pie");
+        assert_eq!(e.rect(), Rect::new(1734, 832, 93, 28));
+        assert_eq!(pie.rect(), Rect::new(1734, 884, 162, 172));
+        // Both are scaled uniformly and remain at or above half their base.
+        assert!(e.rect().w >= 184 / 2 && e.rect().h >= 56 / 2);
+        assert!(pie.rect().w >= 319 / 2 && pie.rect().h >= 338 / 2);
+    }
+
+    #[test]
+    fn left_right_fallback_drops_the_pie_but_keeps_the_percentages() {
+        let settings = ModeProjector::default();
+        let geometry = geometry((1500, 1080), (1500, 1080), (0, 0), (1920, 1080));
+        let game = game_rect(&geometry, true, false);
+        let (panes, warnings) = place(
+            "narrow",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &["eCounter", "pie", "piePercent"], &geometry, 1),
+            ProjectorLayout::LeftRight,
+        );
+        assert_eq!(warnings, ["pie does not fit in mode narrow"]);
+        assert_eq!(panes.len(), 2);
+        let e = by_name(&panes, "eCounter");
+        let percent = by_name(&panes, "piePercent");
+        assert_eq!(e.rect(), Rect::new(1734, 765, 162, 49));
+        assert_eq!(percent.rect(), Rect::new(1734, 838, 77, 218));
+        assert!(e.rect().w >= 184 / 2 && e.rect().h >= 56 / 2);
+        assert!(percent.rect().w >= 88 / 2 && percent.rect().h >= 248 / 2);
+    }
+
+    #[test]
+    fn fixed_slots_drop_largest_widgets_below_the_minimum_scale() {
         let settings = ModeProjector::default();
         let geometry = geometry((1920, 900), (1920, 1080), (0, 90), (1920, 1080));
         let game = game_rect(&geometry, false, true);
@@ -3043,26 +3269,58 @@ mod tests {
             &build_specs(&settings, &names, &geometry, 1),
             ProjectorLayout::AboveBelow,
         );
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(panes.len(), names.len());
+        // The 90 px bands force a factor far below 0.5. Slots are dropped
+        // largest first until the rest fits at >= MIN_SLOT_SCALE: pie,
+        // piePercent, then cCounter; eCounter and coords remain at 0.75.
+        assert_eq!(
+            warnings,
+            [
+                "pie does not fit in mode wide",
+                "piePercent does not fit in mode wide",
+                "cCounter does not fit in mode wide"
+            ]
+        );
+        assert_eq!(panes.len(), 2);
         let regions = free_regions(geometry.projector, game, ProjectorLayout::AboveBelow);
         assert_eq!(regions.len(), 2);
         assert_eq!(regions[0].h, 90);
         assert_eq!(regions[1].h, 90);
 
-        let c = by_name(&panes, "cCounter");
         let e = by_name(&panes, "eCounter");
         let coords = by_name(&panes, "coords");
-        let pie = by_name(&panes, "pie");
-        let percent = by_name(&panes, "piePercent");
-        assert_eq!(c.rect(), Rect::new(24, 26, 47, 7));
-        assert_eq!(e.rect(), Rect::new(24, 57, 23, 7));
-        assert_eq!(coords.rect(), Rect::new(934, 61, 53, 5));
-        assert_eq!(pie.rect(), Rect::new(1821, 1014, 40, 42));
-        assert_eq!(percent.rect(), Rect::new(1885, 1019, 11, 31));
+        assert_eq!(e.rect(), Rect::new(24, 24, 138, 42));
+        assert_eq!(coords.rect(), Rect::new(801, 37, 318, 29));
+        // Both survivors are at least half their base slot size.
+        assert!(e.rect().w >= 184 / 2 && e.rect().h >= 56 / 2);
+        assert!(coords.rect().w >= 424 / 2 && coords.rect().h >= 38 / 2);
         assert_eq!(coords.rect().bottom(), 90 - 24);
-        assert_eq!(pie.rect().bottom(), 1080 - 24);
-        assert_eq!(percent.rect().right(), 1920 - 24);
+    }
+
+    #[test]
+    fn tall_mode_above_below_drops_widgets_below_the_minimum_scale() {
+        let settings = ModeProjector::default();
+        let geometry = geometry((350, 750), (1920, 1080), (785, 165), (1920, 1080));
+        let game = game_rect(&geometry, false, true);
+        assert_eq!(game, Some(Rect::new(785, 165, 350, 750)));
+        let (panes, warnings) = place(
+            "tall",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &["eCounter", "pie", "piePercent"], &geometry, 1),
+            ProjectorLayout::AboveBelow,
+        );
+        assert_eq!(
+            warnings,
+            [
+                "pie does not fit in mode tall",
+                "piePercent does not fit in mode tall"
+            ]
+        );
+        assert_eq!(panes.len(), 1);
+        assert_eq!(
+            by_name(&panes, "eCounter").rect(),
+            Rect::new(24, 54, 184, 56)
+        );
     }
 
     #[test]
