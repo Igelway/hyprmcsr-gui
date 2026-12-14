@@ -912,11 +912,18 @@ pub enum Message {
         /// is pinned by the drag. `None` keeps the widget's configured zoom.
         zoom: Option<[u32; 2]>,
     },
+    #[cfg(test)]
     PreviewResize {
         name: String,
         /// Exact output size in projector pixels. It replaces `zoom`, so the
         /// size can be adjusted in fine steps while keeping the aspect ratio.
         size: [u32; 2],
+    },
+    PreviewResizePlaced {
+        name: String,
+        size: [u32; 2],
+        anchor: ProjectorAnchor,
+        offset: [i32; 2],
     },
     PreviewSnap(bool),
     PreviewZoom(f32),
@@ -2605,23 +2612,18 @@ impl Tab {
                 self.refresh_editor_size_fields(data, monitors);
                 Task::none()
             }
+            #[cfg(test)]
             Message::PreviewResize { name, size } => {
-                if name == "game" {
-                    return Task::none();
-                }
-                self.edit_draft(|draft| {
-                    if let Some(widget) =
-                        draft.widgets.iter_mut().find(|widget| widget.name == name)
-                    {
-                        widget.size = Some(size);
-                        // An explicit size replaces the integer zoom.
-                        widget.zoom = None;
-                    }
-                });
-                if self.detail_widget == name {
-                    self.load_detail_form();
-                }
-                self.refresh_editor_size_fields(data, monitors);
+                self.apply_preview_resize(data, monitors, &name, size, None);
+                Task::none()
+            }
+            Message::PreviewResizePlaced {
+                name,
+                size,
+                anchor,
+                offset,
+            } => {
+                self.apply_preview_resize(data, monitors, &name, size, Some((anchor, offset)));
                 Task::none()
             }
             Message::PreviewSnap(value) => {
@@ -4004,6 +4006,34 @@ impl Tab {
         self.active_draft()
             .map(ModeDraft::widget_names)
             .unwrap_or_default()
+    }
+
+    fn apply_preview_resize(
+        &mut self,
+        data: &mut Data,
+        monitors: &[MonitorInfo],
+        name: &str,
+        size: [u32; 2],
+        placement: Option<(ProjectorAnchor, [i32; 2])>,
+    ) {
+        if name == "game" {
+            return;
+        }
+        self.edit_draft(|draft| {
+            if let Some(widget) = draft.widgets.iter_mut().find(|widget| widget.name == name) {
+                widget.size = Some(size);
+                // An explicit size replaces the integer zoom.
+                widget.zoom = None;
+                if let Some((anchor, offset)) = placement {
+                    widget.anchor = Some(anchor);
+                    widget.offset = Some(offset);
+                }
+            }
+        });
+        if self.detail_widget == name {
+            self.load_detail_form();
+        }
+        self.refresh_editor_size_fields(data, monitors);
     }
 
     fn preview_editor(&self, data: &Data, monitors: &[MonitorInfo]) -> ProjectorEditor {
@@ -5461,6 +5491,31 @@ mod tests {
             modes["tall"].projector.as_ref().unwrap().widgets[0].zoom,
             Some([1, 1])
         );
+    }
+
+    #[test]
+    fn placing_resize_pins_the_anchor_and_offset() {
+        let mut data = data_with(profile_with_modes(&[("boat", setup_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(
+            &mut tab,
+            Message::PreviewResizePlaced {
+                name: "pie".into(),
+                size: [400, 400],
+                anchor: ProjectorAnchor::TopLeft,
+                offset: [12, 34],
+            },
+            &mut data,
+            &mut shared,
+        );
+        let pie = widget(&tab.mode_drafts["boat"], "pie");
+        assert_eq!(pie.size, Some([400, 400]));
+        assert_eq!(pie.zoom, None);
+        assert_eq!(pie.anchor, Some(ProjectorAnchor::TopLeft));
+        assert_eq!(pie.offset, Some([12, 34]));
     }
 
     #[test]

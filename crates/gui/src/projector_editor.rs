@@ -178,14 +178,21 @@ impl ProjectorEditor {
             if !widget.resizable {
                 return None;
             }
-            corner_positions(widget.dst, widget.size)
-                .into_iter()
-                .find(|(_, position)| {
-                    (x - position[0]).abs() <= threshold && (y - position[1]).abs() <= threshold
-                })
-                .map(|(corner, _)| (widget, corner))
+            nearest_corner(widget.dst, widget.size, x, y, threshold).map(|corner| (widget, corner))
         })
     }
+}
+
+fn nearest_corner(dst: [f64; 2], size: [f64; 2], x: f64, y: f64, threshold: f64) -> Option<Corner> {
+    corner_positions(dst, size)
+        .into_iter()
+        .filter_map(|(corner, position)| {
+            let dx = x - position[0];
+            let dy = y - position[1];
+            (dx.abs() <= threshold && dy.abs() <= threshold).then_some((corner, dx * dx + dy * dy))
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(corner, _)| corner)
 }
 
 /// The four corner positions of a widget, in projector-monitor pixels.
@@ -284,21 +291,38 @@ impl canvas::Program<Message> for ProjectorEditor {
                             .and_capture(),
                         )
                     }
-                    DragKind::Resize(_) => {
-                        let target = resize_target(
-                            drag.anchor,
-                            drag.orig_dst,
-                            drag.size,
-                            [world_x, world_y],
-                        );
+                    DragKind::Resize(corner) => {
+                        let target =
+                            resize_target(corner, drag.orig_dst, drag.size, [world_x, world_y]);
                         // One uniform factor on both axes keeps the current
                         // width:height ratio. The target is stored as pixel
                         // dimensions, so the size can be changed in 1-px steps.
                         let size = scale_size(drag.size, resize_scale(drag.size, target));
+                        let dst = resize_dst(
+                            corner,
+                            drag.orig_dst,
+                            drag.size,
+                            [size[0] as f64, size[1] as f64],
+                        );
+                        let monitor_px = (
+                            self.monitor.0.round().max(1.0) as u32,
+                            self.monitor.1.round().max(1.0) as u32,
+                        );
+                        let target = (size[0] as i64, size[1] as i64);
+                        let dst = [dst[0].round() as i64, dst[1].round() as i64];
+                        let anchor = drag
+                            .anchor
+                            .unwrap_or_else(|| anchor_for_dst(monitor_px, target, dst));
+                        let offset = to_1080p(
+                            monitor_px.1,
+                            offset_for_anchor(monitor_px, target, anchor, dst),
+                        );
                         Some(
-                            Action::publish(Message::PreviewResize {
+                            Action::publish(Message::PreviewResizePlaced {
                                 name: drag.name.clone(),
                                 size,
+                                anchor,
+                                offset,
                             })
                             .and_capture(),
                         )
@@ -536,28 +560,30 @@ pub fn freeze_zoom(source: [f64; 2], size: [f64; 2]) -> Option<[u32; 2]> {
     Some([axis(source[0], size[0])?, axis(source[1], size[1])?])
 }
 
-/// The target size for a resize, keeping the widget's anchor reference fixed.
-/// Auto-placed widgets use their centre, like the automatic layout.
-pub fn resize_target(
-    anchor: Option<ProjectorAnchor>,
-    dst: [f64; 2],
-    size: [f64; 2],
-    pointer: [f64; 2],
-) -> [f64; 2] {
-    let (reference, symmetric) = match anchor {
-        Some(ProjectorAnchor::TopLeft) => (dst, false),
-        Some(ProjectorAnchor::TopRight) => ([dst[0] + size[0], dst[1]], false),
-        Some(ProjectorAnchor::BottomLeft) => ([dst[0], dst[1] + size[1]], false),
-        Some(ProjectorAnchor::BottomRight) => ([dst[0] + size[0], dst[1] + size[1]], false),
-        Some(ProjectorAnchor::Center) | None => {
-            ([dst[0] + size[0] / 2.0, dst[1] + size[1] / 2.0], true)
-        }
-    };
-    let factor = if symmetric { 2.0 } else { 1.0 };
-    [
-        (pointer[0] - reference[0]).abs() * factor,
-        (pointer[1] - reference[1]).abs() * factor,
-    ]
+fn opposite_corner(corner: Corner, dst: [f64; 2], size: [f64; 2]) -> [f64; 2] {
+    match corner {
+        Corner::TopLeft => [dst[0] + size[0], dst[1] + size[1]],
+        Corner::TopRight => [dst[0], dst[1] + size[1]],
+        Corner::BottomLeft => [dst[0] + size[0], dst[1]],
+        Corner::BottomRight => dst,
+    }
+}
+
+/// The target size for a resize, keeping the corner opposite `corner` fixed.
+pub fn resize_target(corner: Corner, dst: [f64; 2], size: [f64; 2], pointer: [f64; 2]) -> [f64; 2] {
+    let fixed = opposite_corner(corner, dst, size);
+    [(pointer[0] - fixed[0]).abs(), (pointer[1] - fixed[1]).abs()]
+}
+
+/// The new top-left corner that keeps the corner opposite `corner` fixed.
+pub fn resize_dst(corner: Corner, dst: [f64; 2], size: [f64; 2], new_size: [f64; 2]) -> [f64; 2] {
+    let fixed = opposite_corner(corner, dst, size);
+    match corner {
+        Corner::TopLeft => [fixed[0] - new_size[0], fixed[1] - new_size[1]],
+        Corner::TopRight => [fixed[0], fixed[1] - new_size[1]],
+        Corner::BottomLeft => [fixed[0] - new_size[0], fixed[1]],
+        Corner::BottomRight => fixed,
+    }
 }
 
 /// The offset in monitor pixels that puts `target` at `dst` for `anchor`.
@@ -954,31 +980,74 @@ mod tests {
     }
 
     #[test]
-    fn resize_keeps_the_anchor_reference_fixed() {
-        // Centre anchor: both sides grow symmetrically.
+    fn resize_keeps_the_opposite_corner_fixed() {
+        let dst = [100.0, 100.0];
+        let size = [200.0, 100.0];
         assert_eq!(
-            resize_target(
-                Some(ProjectorAnchor::Center),
-                [100.0, 100.0],
-                [200.0, 100.0],
-                [400.0, 200.0]
-            ),
-            [400.0, 100.0]
-        );
-        // Top-left anchor: the dragged bottom-right corner sets the size.
-        assert_eq!(
-            resize_target(
-                Some(ProjectorAnchor::TopLeft),
-                [100.0, 100.0],
-                [200.0, 100.0],
-                [400.0, 350.0]
-            ),
+            resize_target(Corner::BottomRight, dst, size, [400.0, 350.0]),
             [300.0, 250.0]
         );
-        // Auto placement behaves like a centre anchor.
         assert_eq!(
-            resize_target(None, [100.0, 100.0], [200.0, 100.0], [400.0, 200.0]),
-            [400.0, 100.0]
+            resize_target(Corner::TopLeft, dst, size, [50.0, 60.0]),
+            [250.0, 140.0]
         );
+        assert_eq!(
+            resize_target(Corner::TopRight, dst, size, [400.0, 60.0]),
+            [300.0, 140.0]
+        );
+        assert_eq!(
+            resize_target(Corner::BottomLeft, dst, size, [50.0, 350.0]),
+            [250.0, 250.0]
+        );
+    }
+
+    #[test]
+    fn resize_dst_keeps_the_opposite_corner_in_place() {
+        let dst = [100.0, 100.0];
+        let size = [200.0, 100.0];
+        let new_size = [300.0, 150.0];
+        for corner in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            let fixed = opposite_corner(corner, dst, size);
+            let next = resize_dst(corner, dst, size, new_size);
+            assert_eq!(opposite_corner(corner, next, new_size), fixed, "{corner:?}");
+        }
+    }
+
+    #[test]
+    fn small_widgets_grab_the_nearest_corner() {
+        let editor = ProjectorEditor {
+            monitor: (1920.0, 1080.0),
+            widgets: vec![WidgetBox {
+                name: "pie".into(),
+                dst: [10.0, 20.0],
+                size: [4.0, 4.0],
+                source_size: [4.0, 4.0],
+                anchor: None,
+                movable: true,
+                resizable: true,
+            }],
+            not_placed: Vec::new(),
+            selected: None,
+            snap: false,
+        };
+        let positions = [
+            (Corner::TopLeft, [10.0, 20.0]),
+            (Corner::TopRight, [14.0, 20.0]),
+            (Corner::BottomLeft, [10.0, 24.0]),
+            (Corner::BottomRight, [14.0, 24.0]),
+        ];
+        for (corner, position) in positions {
+            let hit = editor
+                .handle_at(position[0], position[1], 10.0)
+                .map(|(_, corner)| corner);
+            assert_eq!(hit, Some(corner), "{corner:?} at {position:?}");
+        }
+        let hit = editor.handle_at(13.0, 20.5, 10.0).map(|(_, corner)| corner);
+        assert_eq!(hit, Some(Corner::TopRight));
     }
 }
