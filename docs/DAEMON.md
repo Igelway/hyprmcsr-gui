@@ -113,7 +113,9 @@ actually changes (toggle math no-op is preserved).
 
 Changing `binds.*` or `modeSwitch.*` through `binds.set`/`binds.remove`/
 `config.set`/`config.replace` refreshes the installed Hyprland binds while a
-session is running (old keys are unbound first). `mode.apply` applies a mode
+session is running (old keys are unbound first). `config.set`/`config.replace`
+also rewrite the active mode's projector control file so saved projector
+settings and backgrounds apply without a manual mode switch. `mode.apply` applies a mode
 exactly without the “same key again → normal” toggle and is used by
 `hyprmcsr mode apply` (testing/automation).
 
@@ -269,7 +271,7 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
 
 Session start/destroy applies the `monitors` layout before `onStart` and
 restores it after `onDestroy` when `monitors.enabled` is true. When at least
-one mode can show a projector widget, `session.start` also starts
+one mode can show a projector widget or background, `session.start` also starts
 `hyprmcsr-viewer` as its last step, without waiting for the game window (a
 failed start leaves no viewer behind); mode changes only rewrite its control
 file and `session.stop` stops it. On destroy, automatic world cleanup runs once

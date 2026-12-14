@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::num::NonZeroU32;
+use std::time::SystemTime;
 
 use glutin::context::PossiblyCurrentContext;
 use glutin::surface::{GlSurface, Surface, WindowSurface};
@@ -38,6 +39,25 @@ struct PngTex {
     size: (u32, u32),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PngStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn png_stamp(path: &str) -> Option<PngStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(PngStamp {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+    })
+}
+
+struct PngEntry {
+    stamp: Option<PngStamp>,
+    tex: Option<PngTex>,
+}
+
 pub struct Gfx {
     ctx: PossiblyCurrentContext,
     surf: Surface<WindowSurface>,
@@ -48,7 +68,9 @@ pub struct Gfx {
     /// Generated EyeZoom rulers, keyed by target size, source width,
     /// `overlayWidth` and box height; regenerated when any of those changes.
     eyezooms: HashMap<(u32, u32, u32, u32, u32), u32>,
-    pngs: HashMap<String, Option<PngTex>>,
+    /// Loaded PNGs keyed by path and file metadata; a changed or newly
+    /// appearing/replaced file is reloaded on the next draw.
+    pngs: HashMap<String, PngEntry>,
 }
 
 const VS: &str =
@@ -120,34 +142,25 @@ fn upload_texture(width: u32, height: u32, format: u32, pixels: &[u8]) -> u32 {
     t
 }
 
-fn load_overlay(path: &str) -> Option<PngTex> {
-    let Ok(file) = std::fs::File::open(path) else {
-        eprintln!("cannot open overlay {path:?}");
-        return None;
-    };
+fn load_png(path: &str) -> Result<PngTex, String> {
+    let file = std::fs::File::open(path).map_err(|err| format!("cannot open: {err}"))?;
     let dec = png::Decoder::new(std::io::BufReader::new(file));
-    let Ok(mut r) = dec.read_info() else {
-        eprintln!("cannot read overlay {path:?}");
-        return None;
-    };
-    let Some(size) = r.output_buffer_size() else {
-        eprintln!("overlay {path:?} is too large");
-        return None;
-    };
+    let mut r = dec
+        .read_info()
+        .map_err(|err| format!("cannot read: {err}"))?;
+    let size = r
+        .output_buffer_size()
+        .ok_or_else(|| "image is too large".to_string())?;
     let mut buf = vec![0; size];
-    let Ok(info) = r.next_frame(&mut buf) else {
-        eprintln!("cannot decode overlay {path:?}");
-        return None;
-    };
+    let info = r
+        .next_frame(&mut buf)
+        .map_err(|err| format!("cannot decode: {err}"))?;
     let fmt = match info.color_type {
         png::ColorType::Rgba => gl::RGBA,
         png::ColorType::Rgb => gl::RGB,
-        _ => {
-            eprintln!("overlay {path:?} must be RGB or RGBA");
-            return None;
-        }
+        other => return Err(format!("must be RGB or RGBA, got {other:?}")),
     };
-    Some(PngTex {
+    Ok(PngTex {
         id: upload_texture(info.width, info.height, fmt, &buf),
         size: (info.width, info.height),
     })
@@ -327,27 +340,43 @@ impl Gfx {
     }
 
     /// The control file's `background`: absent/blank draws nothing, otherwise
-    /// the PNG is loaded and cached once. A missing or broken file is logged
-    /// and ignored, never an error.
+    /// the PNG is loaded and cached by path plus file metadata. A missing or
+    /// broken file is logged once per file state and ignored, never an error.
     pub fn background(&mut self, path: Option<&str>) -> Option<(u32, u32, u32)> {
         let path = path?.trim();
         if path.is_empty() {
             return None;
         }
-        self.png_tex(path)
+        self.png_tex(path, "background")
             .map(|png| (png.id, png.size.0, png.size.1))
     }
 
     fn png(&mut self, path: &str) -> u32 {
-        self.png_tex(path).map(|png| png.id).unwrap_or(0)
+        self.png_tex(path, "overlay").map(|png| png.id).unwrap_or(0)
     }
 
-    fn png_tex(&mut self, path: &str) -> Option<PngTex> {
-        if let Some(png) = self.pngs.get(path) {
-            return *png;
+    fn png_tex(&mut self, path: &str, kind: &str) -> Option<PngTex> {
+        let stamp = png_stamp(path);
+        if self
+            .pngs
+            .get(path)
+            .is_some_and(|entry| entry.stamp == stamp)
+        {
+            return self.pngs.get(path).and_then(|entry| entry.tex);
         }
-        let png = load_overlay(path);
-        self.pngs.insert(path.to_string(), png);
-        png
+        let tex = match load_png(path) {
+            Ok(png) => Some(png),
+            Err(err) => {
+                eprintln!("projector: ignoring {kind} PNG {path:?}: {err}");
+                None
+            }
+        };
+        if let Some(old) = self.pngs.get(path).and_then(|entry| entry.tex) {
+            unsafe {
+                gl::DeleteTextures(1, &old.id);
+            }
+        }
+        self.pngs.insert(path.to_string(), PngEntry { stamp, tex });
+        tex
     }
 }

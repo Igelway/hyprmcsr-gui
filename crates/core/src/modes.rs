@@ -551,6 +551,85 @@ pub fn hooks(profile: &Profile, mode: &str, entering: bool) -> Vec<crate::config
     }
 }
 
+/// Rewrites the control file for the mode recorded as active. Called after a
+/// profile save so a changed projector setup or background reaches the running
+/// viewer without a manual mode switch. Failures keep the previous control
+/// file on screen.
+pub fn refresh_projector(hypr: &Hyprland, store: &StateStore, profile: &Profile) {
+    let mode = match store.current_mode() {
+        Ok(mode) if !mode.trim().is_empty() => mode,
+        Ok(_) => return,
+        Err(err) => {
+            warn!(%err, "could not read the active mode to refresh the projector");
+            return;
+        }
+    };
+    let Some(address) = store
+        .window_address()
+        .ok()
+        .flatten()
+        .filter(|address| !address.trim().is_empty())
+    else {
+        return;
+    };
+    let client = match hypr.window(&address) {
+        Ok(Some(client)) => client,
+        Ok(None) => return,
+        Err(err) => {
+            warn!(%err, "could not read the game window to refresh the projector");
+            return;
+        }
+    };
+    let target = resolved_mode(profile, &mode);
+    let Some(size) = target
+        .size
+        .as_deref()
+        .map(str::trim)
+        .filter(|size| !size.is_empty())
+    else {
+        warn!(mode, "projector: no size for the active mode");
+        return;
+    };
+    if let Err(err) = validate_size(size) {
+        warn!(%err, %mode, "projector: invalid mode size");
+        return;
+    }
+    let target_virtual = size != "fullscreen" && is_virtual(profile, &mode);
+    let monitors = match hypr.monitors() {
+        Ok(monitors) => monitors,
+        Err(err) => {
+            warn!(%err, "could not read monitors to refresh the projector");
+            return;
+        }
+    };
+    let Some(monitor_id) = client.monitor.as_deref() else {
+        warn!(%mode, "cannot determine the monitor of the Minecraft window");
+        return;
+    };
+    let Some(monitor) = crate::hyprland::monitor_in(&monitors, monitor_id) else {
+        warn!(monitor = %monitor_id, "projector monitor not found");
+        return;
+    };
+    let game_monitor = if target_virtual {
+        virtual_output::last_monitor_name_in(&monitors, store)
+            .ok()
+            .flatten()
+    } else {
+        Some(monitor.name.clone())
+    };
+    update_projector(
+        profile,
+        &mode,
+        &monitors,
+        store,
+        size,
+        target_virtual,
+        game_monitor.as_deref(),
+        monitor,
+        client.at,
+    );
+}
+
 /// Writes the projector's control file for the mode just entered: the layout's
 /// panes with the capture geometry of this mode, or black when the mode has no
 /// layout. Never starts or re-maps the projector (only session start does
@@ -582,7 +661,7 @@ fn update_projector(
         );
         setup.widgets.retain(|widget| widget.name != "game");
     }
-    if setup.widgets.is_empty() {
+    if setup.widgets.is_empty() && !setup.has_background() {
         if let Err(err) = projector_process::write_control(store, &ControlFile::hidden()) {
             warn!(%err, "could not hide the projector");
         }

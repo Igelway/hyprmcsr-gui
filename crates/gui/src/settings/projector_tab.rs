@@ -4630,6 +4630,37 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_background_only_mode_writes_the_background_and_no_widgets() {
+        let mut data = data_with(profile_with_modes(&[(
+            "tall",
+            ModeConfig {
+                size: Some("350x750".into()),
+                projector: Some(ModeProjector::default()),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let _ = update(
+            &mut tab,
+            Message::Background("/home/player/bg.png".into()),
+            &mut data,
+            &mut Shared::default(),
+        );
+        let shared = save(&mut tab, &mut data);
+        assert!(shared.busy, "{}", shared.error_text());
+
+        let profile = data.config.as_ref().unwrap();
+        let setup = profile.mode_switch.modes["tall"]
+            .projector
+            .as_ref()
+            .expect("background-only setup saved");
+        assert!(setup.widgets.is_empty());
+        assert_eq!(setup.background.as_deref(), Some("/home/player/bg.png"));
+        assert!(profile.wants_projector());
+    }
+
+    #[test]
     fn saving_writes_only_monitor_and_fps_globally() {
         let mut data = data_with(Profile {
             projector: Some(ProjectorConfig {
