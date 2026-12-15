@@ -1342,10 +1342,9 @@ pub fn flow_drop_target_with_modifiers(
         });
     }
 
-    let half_gap = layout.metrics.gap_px.max(0.0) / 2.0;
     let mut active_row: Option<&DropRow> = None;
     for row in &rows {
-        if pointer.1 < row.top - half_gap || pointer.1 > row.bottom + half_gap {
+        if pointer.1 < row.top || pointer.1 > row.bottom {
             continue;
         }
         match active_row {
@@ -1426,7 +1425,7 @@ pub fn flow_drop_target_with_modifiers(
         );
     }
 
-    let row_index = rows.iter().filter(|row| pointer.1 > row.center_y).count();
+    let row_index = rows.iter().filter(|row| pointer.1 > row.bottom).count();
     FlowDropTarget::NewRow { zone, row_index }
 }
 
@@ -5244,6 +5243,166 @@ mod tests {
         assert_eq!(
             flow_token_location(&flow, "eCounter"),
             Some(("right".to_string(), 0, 0))
+        );
+    }
+
+    #[test]
+    fn drop_target_vertical_gaps_return_new_row_and_insert_between_rows() {
+        let monitor = (1920, 1080);
+        let game = boat_game(monitor);
+        let fresh = || {
+            let flow = default_boat_flow();
+            let layout = layout_for(&flow, monitor, game, (384, 16384));
+            (flow, layout)
+        };
+
+        let (mut flow, layout) = fresh();
+        let coords = placement_rect(&layout, "coords");
+        let pie = placement_rect(&layout, "pie");
+        assert_eq!((coords.y + coords.h, pie.y), (458, 482));
+        let target = flow_drop_target(&flow, &layout, "eCounter", (1400.0, 470.0));
+        assert_eq!(
+            target,
+            FlowDropTarget::NewRow {
+                zone: "right".to_string(),
+                row_index: 3,
+            }
+        );
+        assert!(apply_flow_drop(&mut flow, "eCounter", &target).unwrap());
+        assert_eq!(
+            flow.zones["right"]
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|token| token.widget.as_str())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                vec!["cCounter"],
+                vec!["coords"],
+                vec!["eCounter"],
+                vec!["pie", "piePercent"],
+            ]
+        );
+        assert_eq!(
+            flow_token_location(&flow, "eCounter"),
+            Some(("right".to_string(), 2, 0))
+        );
+
+        let (mut shifted, shifted_layout) = fresh();
+        let target = flow_drop_target(&shifted, &shifted_layout, "piePercent", (1400.0, 470.0));
+        assert_eq!(
+            target,
+            FlowDropTarget::NewRow {
+                zone: "right".to_string(),
+                row_index: 3,
+            }
+        );
+        assert!(apply_flow_drop(&mut shifted, "piePercent", &target).unwrap());
+        assert_eq!(
+            flow_token_location(&shifted, "piePercent"),
+            Some(("right".to_string(), 3, 0))
+        );
+        assert_eq!(
+            flow_token_location(&shifted, "pie"),
+            Some(("right".to_string(), 4, 0))
+        );
+
+        let (mut flow, layout) = fresh();
+        let target = flow_drop_target(&flow, &layout, "coords", (1400.0, 328.0));
+        assert_eq!(
+            target,
+            FlowDropTarget::NewRow {
+                zone: "right".to_string(),
+                row_index: 1,
+            }
+        );
+        assert!(apply_flow_drop(&mut flow, "coords", &target).unwrap());
+        assert_eq!(
+            flow.zones["right"]
+                .iter()
+                .map(|row| row[0].widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["cCounter", "coords", "eCounter", "pie"]
+        );
+
+        let (flow, layout) = fresh();
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "coords", (1400.0, 240.0)),
+            FlowDropTarget::NewRow {
+                zone: "right".to_string(),
+                row_index: 0,
+            }
+        );
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "coords", (1400.0, 900.0)),
+            FlowDropTarget::NewRow {
+                zone: "right".to_string(),
+                row_index: 4,
+            }
+        );
+
+        let (mut locked, _) = fresh();
+        let specs = all_specs((384, 16384), monitor);
+        lock_token(
+            &mut locked,
+            "pie",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let locked_layout = layout_for(&locked, monitor, game, (384, 16384));
+        assert_eq!(
+            flow_drop_target(&locked, &locked_layout, "coords", (1400.0, 470.0)),
+            FlowDropTarget::NewRow {
+                zone: "right".to_string(),
+                row_index: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn drop_target_inside_row_span_docks_beside_and_at_token_center() {
+        let monitor = (1920, 1080);
+        let game = boat_game(monitor);
+        let flow = default_boat_flow();
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+
+        let c_counter = placement_rect(&layout, "cCounter");
+        let row_y = c_counter.y as f64 + c_counter.h as f64 / 2.0;
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "coords", (1740.0, row_y)),
+            FlowDropTarget::Dock {
+                zone: "right".to_string(),
+                target_uid: "cCounter".to_string(),
+                side: FlowDropSide::After,
+            }
+        );
+
+        let pie = placement_rect(&layout, "pie");
+        let between_tokens_y = pie.y as f64 + pie.h as f64 / 2.0;
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "coords", (1650.0, between_tokens_y)),
+            FlowDropTarget::Dock {
+                zone: "right".to_string(),
+                target_uid: "pie".to_string(),
+                side: FlowDropSide::After,
+            }
+        );
+
+        let pie_center = (
+            pie.x as f64 + pie.w as f64 / 2.0,
+            pie.y as f64 + pie.h as f64 / 2.0,
+        );
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "coords", pie_center),
+            FlowDropTarget::Dock {
+                zone: "right".to_string(),
+                target_uid: "pie".to_string(),
+                side: FlowDropSide::After,
+            }
         );
     }
 
