@@ -121,8 +121,6 @@ fn preset_matches(draft: &ModeDraft, virtual_output: bool) -> Option<&'static st
         .map(|preset| preset.name)
 }
 
-const SYNC_MODES_KEY: &str = "syncModes";
-const FLOW_OVERRIDE_KEY: &str = "flowOverride";
 const MANUAL_MODE_KEY: &str = "manualMode";
 const MANUAL_ASPECT_LOCK_KEY: &str = "manualAspectLocked";
 const MANUAL_ASPECT_RATIO_KEY: &str = "manualAspectRatio";
@@ -219,25 +217,6 @@ fn aspect_locked_driver(current: [f64; 2], entered: [f64; 2]) -> SizeAxis {
     } else {
         SizeAxis::Height
     }
-}
-
-fn sync_modes_from_extra(extra: &BTreeMap<String, Value>) -> bool {
-    extra
-        .get(SYNC_MODES_KEY)
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-}
-
-fn flow_sync_group(draft: &ModeDraft) -> Option<&'static str> {
-    matches!(draft.base_preset.as_deref(), Some("Boat Eye" | "Tall")).then_some("boat-tall")
-}
-
-fn draft_flow_override(draft: &ModeDraft) -> bool {
-    draft
-        .extra
-        .get(FLOW_OVERRIDE_KEY)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
 }
 
 /// Human-readable provenance for a mode: the active template, a custom layout
@@ -1206,7 +1185,6 @@ pub struct Tab {
     picker: Option<BackgroundPicker>,
     had_block: bool,
     global_extra: BTreeMap<String, Value>,
-    sync_modes: bool,
     detail_widget: String,
     pub mode: String,
     mode_drafts: BTreeMap<String, ModeDraft>,
@@ -1265,7 +1243,6 @@ impl Default for Tab {
             picker: None,
             had_block: false,
             global_extra: BTreeMap::new(),
-            sync_modes: true,
             detail_widget: String::new(),
             mode: String::new(),
             mode_drafts: BTreeMap::new(),
@@ -1323,10 +1300,6 @@ pub enum Message {
         name: String,
         selected: bool,
     },
-    #[cfg(test)]
-    SyncModes(bool),
-    #[cfg(test)]
-    FlowOverride(bool),
     ModeLayout(ProjectorLayout),
     ModeVirtualOutput(bool),
     PresetSelected(String),
@@ -1500,7 +1473,6 @@ impl Tab {
             .fps
             .map(|value| value.to_string())
             .unwrap_or_default();
-        self.sync_modes = sync_modes_from_extra(&settings.extra);
         self.global_extra = settings.extra.clone();
         self.picker = None;
         self.reset_flow_interaction();
@@ -2010,96 +1982,6 @@ impl Tab {
         ensure_game_widget(draft);
     }
 
-    fn mirror_flow_change(&mut self, source_mode: &str) {
-        if !self.sync_modes {
-            return;
-        }
-        let Some(source) = self.mode_drafts.get(source_mode) else {
-            return;
-        };
-        let Some(group) = flow_sync_group(source) else {
-            return;
-        };
-        if draft_flow_override(source) {
-            return;
-        }
-        let flow = source.flow.clone();
-        let targets: Vec<String> = self
-            .mode_drafts
-            .iter()
-            .filter(|(name, draft)| {
-                name.as_str() != source_mode
-                    && flow_sync_group(draft) == Some(group)
-                    && !draft_flow_override(draft)
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in targets {
-            let Some(target) = self.mode_drafts.get_mut(&name) else {
-                continue;
-            };
-            target.flow = flow.clone();
-            if target.flow.is_some() {
-                sync_widgets_from_flow(target);
-            }
-            target.dirty = true;
-        }
-    }
-
-    fn mirror_widget_change(&mut self, source_mode: &str) {
-        if !self.sync_modes {
-            return;
-        }
-        let Some(source) = self.mode_drafts.get(source_mode) else {
-            return;
-        };
-        let Some(group) = flow_sync_group(source) else {
-            return;
-        };
-        if draft_flow_override(source) {
-            return;
-        }
-        let mirror_flow = source.flow.is_some();
-        let widgets = source.widgets.clone();
-        if mirror_flow {
-            self.mirror_flow_change(source_mode);
-        }
-        let targets: Vec<String> = self
-            .mode_drafts
-            .iter()
-            .filter(|(name, draft)| {
-                name.as_str() != source_mode
-                    && flow_sync_group(draft) == Some(group)
-                    && !draft_flow_override(draft)
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in targets {
-            let Some(target) = self.mode_drafts.get_mut(&name) else {
-                continue;
-            };
-            let old_by_name: BTreeMap<String, ProjectorWidget> = target
-                .widgets
-                .iter()
-                .cloned()
-                .map(|widget| (widget.name.clone(), widget))
-                .collect();
-            target.widgets = widgets
-                .iter()
-                .map(|widget| {
-                    old_by_name
-                        .get(&widget.name)
-                        .cloned()
-                        .unwrap_or_else(|| widget.clone())
-                })
-                .collect();
-            if !mirror_flow {
-                target.flow = None;
-            }
-            target.dirty = true;
-        }
-    }
-
     fn preview_inputs_for(
         &self,
         data: &Data,
@@ -2393,9 +2275,7 @@ impl Tab {
             token.lock_rect = Some(capture.lock_rect);
             token.lock_output = Some(capture.lock_output);
         }
-        let mode = self.mode.clone();
         self.edit_draft(|draft| draft.flow = Some(candidate));
-        self.mirror_flow_change(&mode);
         Ok(())
     }
 
@@ -3168,7 +3048,6 @@ impl Tab {
             .fps
             .map(|value| value.to_string())
             .unwrap_or_default();
-        self.sync_modes = sync_modes_from_extra(&settings.extra);
         self.global_extra = settings.extra.clone();
         self.default_virtual_output = profile.mode_switch.default.virtual_output.unwrap_or(false);
         self.enabled = settings.enabled();
@@ -3420,62 +3299,8 @@ impl Tab {
                     }
                     sort_widgets(&order, &mut draft.widgets);
                 });
-                let mode = self.mode.clone();
-                self.mirror_widget_change(&mode);
                 if self.detail_widget.is_empty() || self.detail_widget == name {
                     self.select_first_widget();
-                }
-                Task::none()
-            }
-            #[cfg(test)]
-            Message::SyncModes(enabled) => {
-                self.sync_modes = enabled;
-                self.global_extra
-                    .insert(SYNC_MODES_KEY.to_string(), Value::Bool(enabled));
-                if enabled {
-                    let before = self.history_snapshot();
-                    let mode = self.mode.clone();
-                    self.mirror_widget_change(&mode);
-                    self.finish_history_edit(before);
-                }
-                Task::none()
-            }
-            #[cfg(test)]
-            Message::FlowOverride(on) => {
-                let Some(draft) = self.active_draft().cloned() else {
-                    return Task::none();
-                };
-                if flow_sync_group(&draft).is_none() || !self.sync_modes {
-                    return Task::none();
-                }
-                if on {
-                    let flow = self.ensured_effective_flow(data, monitors, &draft);
-                    self.edit_draft(|draft| {
-                        draft.flow = Some(flow);
-                        draft
-                            .extra
-                            .insert(FLOW_OVERRIDE_KEY.to_string(), Value::Bool(true));
-                        sync_widgets_from_flow(draft);
-                    });
-                } else {
-                    let group = flow_sync_group(&draft);
-                    let sibling_flow = self
-                        .mode_drafts
-                        .iter()
-                        .find(|(name, sibling)| {
-                            name.as_str() != self.mode
-                                && flow_sync_group(sibling) == group
-                                && !draft_flow_override(sibling)
-                        })
-                        .map(|(_, sibling)| sibling.flow.clone());
-                    let adopt = sibling_flow.flatten();
-                    self.edit_draft(|draft| {
-                        draft.extra.remove(FLOW_OVERRIDE_KEY);
-                        draft.flow = adopt;
-                        if draft.flow.is_some() {
-                            sync_widgets_from_flow(draft);
-                        }
-                    });
                 }
                 Task::none()
             }
@@ -3485,14 +3310,7 @@ impl Tab {
             }
             Message::ModeVirtualOutput(on) => {
                 let value = (on != self.default_virtual_output).then_some(on);
-                let had_game = self
-                    .active_draft()
-                    .is_some_and(|draft| draft.widgets.iter().any(|widget| widget.name == "game"));
-                let mode = self.mode.clone();
                 self.edit_draft(|draft| draft.virtual_output = value);
-                if !on && !had_game {
-                    self.mirror_widget_change(&mode);
-                }
                 Task::none()
             }
             Message::PresetSelected(name) => {
@@ -3606,9 +3424,7 @@ impl Tab {
             }
             #[cfg(test)]
             Message::FlowResetAuto => {
-                let mode = self.mode.clone();
                 self.edit_draft(|draft| draft.flow = None);
-                self.mirror_flow_change(&mode);
                 self.flow_error = None;
                 self.reset_flow_interaction();
                 self.refresh_editor_size_fields(data, monitors);
@@ -3643,12 +3459,10 @@ impl Tab {
                     (size[0], size[1]),
                 ) {
                     Ok(true) => {
-                        let mode = self.mode.clone();
                         self.edit_draft(|draft| {
                             draft.flow = Some(flow);
                             sync_widgets_from_flow(draft);
                         });
-                        self.mirror_flow_change(&mode);
                         self.flow_error = None;
                     }
                     Ok(false) => {
@@ -3667,12 +3481,10 @@ impl Tab {
                 let mut flow = self.ensured_effective_flow(data, monitors, &draft);
                 match projector_flow::reset_flow_token_size(&mut flow, &uid) {
                     Ok(true) => {
-                        let mode = self.mode.clone();
                         self.edit_draft(|draft| {
                             draft.flow = Some(flow);
                             sync_widgets_from_flow(draft);
                         });
-                        self.mirror_flow_change(&mode);
                         self.flow_error = None;
                     }
                     Ok(false) => {
@@ -3731,12 +3543,10 @@ impl Tab {
                 }
                 match projector_flow::apply_flow_drop(&mut flow, &uid, &target) {
                     Ok(true) => {
-                        let mode = self.mode.clone();
                         self.edit_draft(move |draft| {
                             draft.flow = Some(flow);
                             sync_widgets_from_flow(draft);
                         });
-                        self.mirror_flow_change(&mode);
                         self.flow_error = None;
                     }
                     Ok(false) => {
@@ -3777,9 +3587,7 @@ impl Tab {
                                 token.lock_rect = None;
                                 token.lock_output = None;
                             }
-                            let mode = self.mode.clone();
                             self.edit_draft(|draft| draft.flow = Some(flow));
-                            self.mirror_flow_change(&mode);
                         }
                         self.flow_error = None;
                     }
@@ -3801,9 +3609,7 @@ impl Tab {
                 if let Some(token) = flow_token_at_mut(&mut flow, &zone, row, col) {
                     token.locks.size = !token.locks.size;
                 }
-                let mode = self.mode.clone();
                 self.edit_draft(|draft| draft.flow = Some(flow));
-                self.mirror_flow_change(&mode);
                 self.flow_error = None;
                 Task::none()
             }
@@ -11850,191 +11656,16 @@ mod tests {
         }
     }
 
-    fn boat_tall_profile(sync: Option<bool>) -> Profile {
-        let mut profile = profile_with_modes(&[
+    fn boat_tall_profile() -> Profile {
+        profile_with_modes(&[
             ("boat", boat_eye_preset_mode()),
             ("tall", tall_preset_mode()),
-        ]);
-        if let Some(sync) = sync {
-            profile.projector = Some(ProjectorConfig {
-                extra: BTreeMap::from([(SYNC_MODES_KEY.to_string(), Value::Bool(sync))]),
-                ..ProjectorConfig::default()
-            });
-        }
-        profile
+        ])
     }
 
     #[test]
-    fn sync_modes_defaults_on_loads_persisted_and_tracks_global_extra() {
-        let mut data = data_with(boat_tall_profile(None));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let mut shared = Shared::default();
-
-        assert!(tab.sync_modes);
-        assert_eq!(flow_sync_group(&tab.mode_drafts["boat"]), Some("boat-tall"));
-        assert_eq!(flow_sync_group(&tab.mode_drafts["tall"]), Some("boat-tall"));
-        assert!(!tab.has_unsaved_changes(&data));
-
-        let _ = update(&mut tab, Message::SyncModes(false), &mut data, &mut shared);
-        assert!(!tab.sync_modes);
-        assert_eq!(
-            tab.global_extra.get(SYNC_MODES_KEY),
-            Some(&Value::Bool(false))
-        );
-        assert!(tab.has_unsaved_changes(&data));
-
-        let _ = update(&mut tab, Message::Revert, &mut data, &mut shared);
-        assert!(tab.sync_modes);
-        assert_eq!(tab.global_extra.get(SYNC_MODES_KEY), None);
-        assert!(!tab.has_unsaved_changes(&data));
-
-        let persisted_off = data_with(boat_tall_profile(Some(false)));
-        let mut tab = Tab::default();
-        tab.sync(&persisted_off.config);
-        assert!(!tab.sync_modes);
-
-        let mut custom = ModeDraft {
-            base_preset: Some("Boat Eye".into()),
-            ..ModeDraft::default()
-        };
-        assert_eq!(flow_sync_group(&custom), Some("boat-tall"));
-        custom.base_preset = None;
-        assert_eq!(flow_sync_group(&custom), None);
-    }
-
-    #[test]
-    fn flow_changes_mirror_to_the_sync_group_and_reset_clears_both() {
-        let mut data = data_with(boat_tall_profile(None));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let monitors = flow_monitors();
-        let mut shared = Shared::default();
-
-        let _ = update(
-            &mut tab,
-            Message::FlowTokenDrop {
-                uid: "pie".into(),
-                pointer: [1600.0, 20.0],
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(tab.flow_error.is_none());
-        let boat_flow = tab.mode_drafts["boat"]
-            .flow
-            .clone()
-            .expect("drop materializes the flow");
-        assert_eq!(tab.mode_drafts["tall"].flow.as_ref(), Some(&boat_flow));
-        assert!(tab.mode_drafts["tall"].dirty);
-        assert_eq!(
-            projector_flow::flow_token_location(&boat_flow, "pie").unwrap(),
-            ("right".into(), 0, 0)
-        );
-
-        let _ = update(&mut tab, Message::FlowResetAuto, &mut data, &mut shared);
-        assert!(tab.mode_drafts["boat"].flow.is_none());
-        assert!(tab.mode_drafts["tall"].flow.is_none());
-
-        let _ = update(
-            &mut tab,
-            Message::FlowLockSize {
-                zone: "right".into(),
-                row: 0,
-                col: 0,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(tab.mode_drafts["tall"].flow.is_some());
-        assert_eq!(tab.mode_drafts["tall"].flow, tab.mode_drafts["boat"].flow);
-        let boat_probe = tab.mode;
-        tab.mode = "tall".into();
-        let tall_editor = tab.preview_editor(&data, &monitors);
-        assert!(tall_editor.flow.is_some());
-        tab.mode = boat_probe;
-    }
-
-    #[test]
-    fn position_and_size_locks_mirror_exact_rects_and_layouts() {
-        let mut data = data_with(boat_tall_profile(None));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let monitors = flow_monitors();
-        let mut shared = Shared::default();
-        let effective = tab.effective_flow(&data, &monitors, &tab.mode_drafts["boat"]);
-        let (zone, row, col) = token_pos(&effective, "eCounter");
-
-        let _ = update(
-            &mut tab,
-            Message::FlowLockPosition {
-                zone: zone.clone(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(tab.flow_error.is_none());
-        let boat_flow = tab.mode_drafts["boat"].flow.clone().unwrap();
-        let boat_token = &boat_flow.zones[&zone][row][col];
-        assert!(boat_token.locks.position);
-        assert!(boat_token.lock_rect.is_some());
-        assert!(boat_token.lock_output.is_some());
-        assert_eq!(tab.mode_drafts["tall"].flow.as_ref(), Some(&boat_flow));
-        let tall_token = &tab.mode_drafts["tall"].flow.as_ref().unwrap().zones[&zone][row][col];
-        assert_eq!(tall_token.lock_rect, boat_token.lock_rect);
-        assert_eq!(tall_token.lock_output, boat_token.lock_output);
-
-        let boat_layout = tab
-            .preview_flow_layout(&data, &monitors, &tab.mode_drafts["boat"])
-            .unwrap();
-        let boat_rect = placement_rect(&boat_layout, "eCounter").to_array();
-        let boat_mode = tab.mode.clone();
-        tab.mode = "tall".into();
-        let tall_layout = tab
-            .preview_flow_layout(&data, &monitors, &tab.mode_drafts["tall"])
-            .unwrap();
-        let tall_rect = placement_rect(&tall_layout, "eCounter").to_array();
-        tab.mode = boat_mode;
-        assert_eq!(boat_rect, tall_rect);
-
-        let _ = update(
-            &mut tab,
-            Message::FlowLockSize {
-                zone: zone.clone(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert_eq!(tab.mode_drafts["tall"].flow, tab.mode_drafts["boat"].flow);
-        assert!(
-            tab.mode_drafts["tall"].flow.as_ref().unwrap().zones[&zone][row][col]
-                .locks
-                .size
-        );
-
-        let _ = update(
-            &mut tab,
-            Message::FlowLockPosition {
-                zone: zone.clone(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let tall_token = &tab.mode_drafts["tall"].flow.as_ref().unwrap().zones[&zone][row][col];
-        assert!(!tall_token.locks.position);
-        assert!(tall_token.lock_rect.is_none());
-        assert!(tall_token.locks.size);
-    }
-
-    #[test]
-    fn sync_off_leaves_the_other_mode_untouched() {
-        let mut data = data_with(boat_tall_profile(Some(false)));
+    fn mode_edits_leave_the_other_mode_untouched() {
+        let mut data = data_with(boat_tall_profile());
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let monitors = flow_monitors();
@@ -12070,186 +11701,8 @@ mod tests {
     }
 
     #[test]
-    fn per_mode_override_stops_mirroring_and_respects_sibling_override() {
-        let mut data = data_with(boat_tall_profile(None));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let monitors = flow_monitors();
-        let mut shared = Shared::default();
-
-        let _ = update(
-            &mut tab,
-            Message::FlowOverride(true),
-            &mut data,
-            &mut shared,
-        );
-        assert!(draft_flow_override(&tab.mode_drafts["boat"]));
-        assert!(tab.mode_drafts["boat"].flow.is_some());
-        assert!(tab.mode_drafts["tall"].flow.is_none());
-        assert!(!tab.mode_drafts["tall"].dirty);
-        assert!(tab.mode_drafts["boat"].dirty);
-
-        let effective = tab.effective_flow(&data, &monitors, &tab.mode_drafts["boat"]);
-        let (zone, row, col) = token_pos(&effective, "pie");
-        let boat_before = tab.mode_drafts["boat"].flow.clone();
-        let _ = update(
-            &mut tab,
-            Message::FlowLockSize {
-                zone: zone.clone(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert_ne!(tab.mode_drafts["boat"].flow, boat_before);
-        assert!(tab.mode_drafts["tall"].flow.is_none());
-
-        let _ = update(
-            &mut tab,
-            Message::ModeSelected("tall".into()),
-            &mut data,
-            &mut shared,
-        );
-        let tall_token_pos = token_pos(
-            &tab.effective_flow(&data, &monitors, &tab.mode_drafts["tall"]),
-            "pie",
-        );
-        let boat_flow_before_tall_edit = tab.mode_drafts["boat"].flow.clone();
-        let _ = update(
-            &mut tab,
-            Message::FlowLockSize {
-                zone: tall_token_pos.0,
-                row: tall_token_pos.1,
-                col: tall_token_pos.2,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(tab.mode_drafts["tall"].flow.is_some());
-        assert_eq!(
-            tab.mode_drafts["boat"].flow, boat_flow_before_tall_edit,
-            "the overridden sibling must not be overwritten"
-        );
-    }
-
-    #[test]
-    fn override_off_adopts_the_group_flow_or_returns_to_auto() {
-        let mut data = data_with(boat_tall_profile(None));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let monitors = flow_monitors();
-        let mut shared = Shared::default();
-
-        let _ = update(
-            &mut tab,
-            Message::FlowOverride(true),
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(
-            &mut tab,
-            Message::ModeSelected("tall".into()),
-            &mut data,
-            &mut shared,
-        );
-        let (zone, row, col) = token_pos(
-            &tab.effective_flow(&data, &monitors, &tab.mode_drafts["tall"]),
-            "pie",
-        );
-        let _ = update(
-            &mut tab,
-            Message::FlowLockSize { zone, row, col },
-            &mut data,
-            &mut shared,
-        );
-        let group_flow = tab.mode_drafts["tall"].flow.clone().unwrap();
-
-        let _ = update(
-            &mut tab,
-            Message::ModeSelected("boat".into()),
-            &mut data,
-            &mut shared,
-        );
-        let boat_flow_before = tab.mode_drafts["boat"].flow.clone();
-        let _ = update(
-            &mut tab,
-            Message::FlowOverride(false),
-            &mut data,
-            &mut shared,
-        );
-        assert!(!draft_flow_override(&tab.mode_drafts["boat"]));
-        assert_eq!(tab.mode_drafts["boat"].flow.as_ref(), Some(&group_flow));
-        assert_ne!(tab.mode_drafts["boat"].flow, boat_flow_before);
-
-        let _ = update(
-            &mut tab,
-            Message::FlowOverride(true),
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(
-            &mut tab,
-            Message::ModeSelected("tall".into()),
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(&mut tab, Message::FlowResetAuto, &mut data, &mut shared);
-        assert!(tab.mode_drafts["tall"].flow.is_none());
-        assert!(tab.mode_drafts["boat"].flow.is_some());
-        let _ = update(
-            &mut tab,
-            Message::ModeSelected("boat".into()),
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(
-            &mut tab,
-            Message::FlowOverride(false),
-            &mut data,
-            &mut shared,
-        );
-        assert!(tab.mode_drafts["boat"].flow.is_none());
-    }
-
-    #[test]
-    fn enabling_sync_aligns_the_group_and_disabling_makes_modes_independent() {
-        let mut data = data_with(boat_tall_profile(Some(false)));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let monitors = flow_monitors();
-        let mut shared = Shared::default();
-        let (zone, row, col) = token_pos(
-            &tab.effective_flow(&data, &monitors, &tab.mode_drafts["boat"]),
-            "pie",
-        );
-        let _ = update(
-            &mut tab,
-            Message::FlowLockSize {
-                zone: zone.clone(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(tab.mode_drafts["boat"].flow.is_some());
-        assert!(tab.mode_drafts["tall"].flow.is_none());
-
-        let _ = update(&mut tab, Message::SyncModes(true), &mut data, &mut shared);
-        assert_eq!(tab.mode_drafts["tall"].flow, tab.mode_drafts["boat"].flow);
-        assert!(tab.mode_drafts["tall"].dirty);
-
-        let tall_flow = tab.mode_drafts["tall"].flow.clone();
-        let _ = update(&mut tab, Message::SyncModes(false), &mut data, &mut shared);
-        let _ = update(&mut tab, Message::FlowResetAuto, &mut data, &mut shared);
-        assert!(tab.mode_drafts["boat"].flow.is_none());
-        assert_eq!(tab.mode_drafts["tall"].flow, tall_flow);
-    }
-
-    #[test]
     fn widget_checklist_syncs_flow_removals_and_auto_selection() {
-        let mut data = data_with(boat_tall_profile(None));
+        let mut data = data_with(profile_with_modes(&[("boat", flow_boat_mode())]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let monitors = flow_monitors();
@@ -12278,40 +11731,26 @@ mod tests {
             &mut data,
             &mut shared,
         );
-        assert_eq!(tab.mode_drafts["tall"].flow, tab.mode_drafts["boat"].flow);
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
         assert!(
-            !tab.mode_drafts["tall"]
+            !tab.mode_drafts["boat"]
                 .widget_names()
                 .contains(&"eCounter".to_string())
         );
-        let tall_flow = tab.mode_drafts["tall"].flow.as_ref().unwrap();
         assert!(
-            tall_flow
-                .zones
+            flow.zones
                 .values()
                 .flat_map(|rows| rows.iter())
                 .flatten()
                 .all(|token| token.widget != "eCounter" && token.kind != FlowTokenKind::Gap)
         );
-        assert_eq!(
-            tall_flow.zones["right"]
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|token| token.widget.as_str())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>(),
-            vec![vec!["pie", "piePercent"]]
-        );
         assert!(
-            tall_flow
-                .zones
+            flow.zones
                 .values()
                 .all(|rows| !rows.is_empty() && rows.iter().all(|row| !row.is_empty()))
         );
-        let (zone, row, col) = projector_flow::flow_token_location(tall_flow, "pie").unwrap();
-        assert!(tall_flow.zones[&zone][row][col].locks.size);
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "pie").unwrap();
+        assert!(flow.zones[&zone][row][col].locks.size);
 
         let _ = update(
             &mut tab,
@@ -12323,31 +11762,18 @@ mod tests {
             &mut shared,
         );
         assert!(
-            tab.mode_drafts["tall"]
+            tab.mode_drafts["boat"]
                 .widget_names()
                 .contains(&"eCounter".to_string())
         );
-        assert_eq!(tab.mode_drafts["tall"].flow, tab.mode_drafts["boat"].flow);
-        let tall_flow = tab.mode_drafts["tall"].flow.as_ref().unwrap();
-        assert_eq!(
-            tall_flow.zones["right"]
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|token| token.widget.as_str())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>(),
-            vec![vec!["pie", "piePercent"], vec!["eCounter"]]
-        );
-        let (zone, row, col) = projector_flow::flow_token_location(tall_flow, "eCounter").unwrap();
-        let token = &tall_flow.zones[&zone][row][col];
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "eCounter").unwrap();
+        let token = &flow.zones[&zone][row][col];
         assert_eq!(token.kind, FlowTokenKind::Widget);
         assert_eq!(token.uid.as_deref(), Some("eCounter"));
 
         let _ = update(&mut tab, Message::FlowResetAuto, &mut data, &mut shared);
         assert!(tab.mode_drafts["boat"].flow.is_none());
-        assert!(tab.mode_drafts["tall"].flow.is_none());
         let _ = update(
             &mut tab,
             Message::ModeWidget {
@@ -12358,18 +11784,12 @@ mod tests {
             &mut shared,
         );
         assert!(
-            !tab.mode_drafts["tall"]
-                .widget_names()
-                .contains(&"pie".to_string())
-        );
-        assert!(
             !tab.mode_drafts["boat"]
                 .widget_names()
                 .contains(&"pie".to_string())
         );
-        assert!(tab.mode_drafts["tall"].flow.is_none());
-        assert!(tab.mode_drafts["tall"].dirty);
-        let auto = tab.effective_flow(&data, &monitors, &tab.mode_drafts["tall"]);
+        assert!(tab.mode_drafts["boat"].dirty);
+        let auto = tab.effective_flow(&data, &monitors, &tab.mode_drafts["boat"]);
         assert!(
             auto.zones
                 .values()
@@ -12377,70 +11797,6 @@ mod tests {
                 .flatten()
                 .all(|token| token.widget != "pie" && token.kind != FlowTokenKind::Gap)
         );
-    }
-
-    #[test]
-    fn sync_modes_and_flow_override_persist_and_revert() {
-        let mut data = data_with(boat_tall_profile(None));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let mut shared = Shared::default();
-
-        let _ = update(&mut tab, Message::SyncModes(false), &mut data, &mut shared);
-        let saved = save(&mut tab, &mut data);
-        assert!(saved.busy, "{}", saved.error_text());
-        assert_eq!(
-            data.config
-                .as_ref()
-                .unwrap()
-                .projector_settings()
-                .extra
-                .get(SYNC_MODES_KEY),
-            Some(&Value::Bool(false))
-        );
-        let mut reloaded = Tab::default();
-        reloaded.sync(&data.config);
-        assert!(!reloaded.sync_modes);
-
-        let mut data2 = data_with(boat_tall_profile(None));
-        let mut tab = Tab::default();
-        tab.sync(&data2.config);
-        let mut shared = Shared::default();
-        let _ = update(
-            &mut tab,
-            Message::FlowOverride(true),
-            &mut data2,
-            &mut shared,
-        );
-        let saved = save(&mut tab, &mut data2);
-        assert!(saved.busy, "{}", saved.error_text());
-        let persisted_extra = &data2.config.as_ref().unwrap().mode_switch.modes["boat"]
-            .projector
-            .as_ref()
-            .unwrap()
-            .extra;
-        assert_eq!(
-            persisted_extra.get(FLOW_OVERRIDE_KEY),
-            Some(&Value::Bool(true))
-        );
-
-        let mut reloaded = Tab::default();
-        reloaded.sync(&data2.config);
-        assert!(draft_flow_override(&reloaded.mode_drafts["boat"]));
-        let persisted_flow = reloaded.mode_drafts["boat"].flow.clone();
-        let mut shared = Shared::default();
-        let _ = update(
-            &mut reloaded,
-            Message::FlowOverride(false),
-            &mut data2,
-            &mut shared,
-        );
-        assert!(!draft_flow_override(&reloaded.mode_drafts["boat"]));
-        assert!(reloaded.mode_drafts["boat"].dirty);
-        let _ = update(&mut reloaded, Message::Revert, &mut data2, &mut shared);
-        assert!(draft_flow_override(&reloaded.mode_drafts["boat"]));
-        assert_eq!(reloaded.mode_drafts["boat"].flow, persisted_flow);
-        assert!(!reloaded.mode_drafts["boat"].dirty);
     }
 
     #[test]
@@ -12698,8 +12054,8 @@ mod tests {
     }
 
     #[test]
-    fn flow_resize_mirrors_to_sync_group_and_respects_override() {
-        let mut data = data_with(boat_tall_profile(None));
+    fn flow_resize_stays_per_mode() {
+        let mut data = data_with(boat_tall_profile());
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
@@ -12714,15 +12070,11 @@ mod tests {
         );
         assert!(tab.flow_error.is_none(), "{:?}", tab.flow_error);
         let boat = tab.mode_drafts["boat"].flow.clone().expect("boat flow");
-        let tall = tab.mode_drafts["tall"].flow.clone().expect("tall flow");
-        assert_eq!(boat, tall, "resize must mirror to Tall");
+        assert!(tab.mode_drafts["tall"].flow.is_none());
+        assert!(!tab.mode_drafts["tall"].dirty);
         let (zone, row, col) = projector_flow::flow_token_location(&boat, "eCounter").unwrap();
         assert_eq!(
             boat.zones[&zone][row][col].size,
-            Some(projector_flow::FlowSize { w: 230.0, h: 70.0 })
-        );
-        assert_eq!(
-            tall.zones[&zone][row][col].size,
             Some(projector_flow::FlowSize { w: 230.0, h: 70.0 })
         );
 
@@ -12735,39 +12087,9 @@ mod tests {
             &mut shared,
         );
         let boat = tab.mode_drafts["boat"].flow.clone().expect("boat flow");
-        let tall = tab.mode_drafts["tall"].flow.clone().expect("tall flow");
-        assert_eq!(boat, tall, "reset must mirror to Tall");
         let (zone, row, col) = projector_flow::flow_token_location(&boat, "eCounter").unwrap();
         assert_eq!(boat.zones[&zone][row][col].size, None);
-
-        let _ = update(
-            &mut tab,
-            Message::FlowOverride(true),
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(
-            &mut tab,
-            Message::FlowResizeCommit {
-                uid: "eCounter".into(),
-                size: [230.0, 70.0],
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(tab.flow_error.is_none(), "{:?}", tab.flow_error);
-        let boat = tab.mode_drafts["boat"].flow.as_ref().unwrap();
-        let tall = tab.mode_drafts["tall"].flow.as_ref().unwrap();
-        let boat_token = &boat.zones[&zone][row][col];
-        let tall_token = &tall.zones[&zone][row][col];
-        assert_eq!(
-            boat_token.size,
-            Some(projector_flow::FlowSize { w: 230.0, h: 70.0 })
-        );
-        assert_eq!(
-            tall_token.size, None,
-            "an overridden mode must not mirror its resize"
-        );
+        assert!(tab.mode_drafts["tall"].flow.is_none());
     }
 
     #[test]
@@ -13028,105 +12350,8 @@ mod tests {
     }
 
     #[test]
-    fn checklist_override_sibling_is_protected_in_both_directions() {
-        let mut data = data_with(boat_tall_profile(None));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let mut shared = Shared::default();
-
-        let _ = update(
-            &mut tab,
-            Message::ModeSelected("tall".into()),
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(
-            &mut tab,
-            Message::FlowOverride(true),
-            &mut data,
-            &mut shared,
-        );
-        assert!(draft_flow_override(&tab.mode_drafts["tall"]));
-        let tall_flow_before = tab.mode_drafts["tall"].flow.clone().expect("override flow");
-        let tall_widgets_before = tab.mode_drafts["tall"].widget_names();
-
-        let _ = update(
-            &mut tab,
-            Message::ModeSelected("boat".into()),
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(
-            &mut tab,
-            Message::ModeWidget {
-                name: "eCounter".into(),
-                selected: false,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(
-            !tab.mode_drafts["boat"]
-                .widget_names()
-                .contains(&"eCounter".to_string())
-        );
-        assert_eq!(
-            tab.mode_drafts["tall"].flow.as_ref(),
-            Some(&tall_flow_before)
-        );
-        assert_eq!(tab.mode_drafts["tall"].widget_names(), tall_widgets_before);
-        assert!(
-            tab.mode_drafts["tall"]
-                .widget_names()
-                .contains(&"eCounter".to_string())
-        );
-
-        let boat_widgets_before = tab.mode_drafts["boat"].widget_names();
-        let boat_flow_before = tab.mode_drafts["boat"].flow.clone();
-        let _ = update(
-            &mut tab,
-            Message::ModeSelected("tall".into()),
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(
-            &mut tab,
-            Message::ModeWidget {
-                name: "pie".into(),
-                selected: false,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(
-            !tab.mode_drafts["tall"]
-                .widget_names()
-                .contains(&"pie".to_string())
-        );
-        let tall_flow = tab.mode_drafts["tall"]
-            .flow
-            .as_ref()
-            .expect("override flow stays");
-        assert!(
-            tall_flow
-                .zones
-                .values()
-                .flat_map(|rows| rows.iter())
-                .flatten()
-                .all(|token| token.widget != "pie" && token.kind != FlowTokenKind::Gap)
-        );
-        assert_eq!(tab.mode_drafts["boat"].widget_names(), boat_widgets_before);
-        assert_eq!(tab.mode_drafts["boat"].flow, boat_flow_before);
-        assert!(
-            tab.mode_drafts["boat"]
-                .widget_names()
-                .contains(&"pie".to_string())
-        );
-    }
-
-    #[test]
-    fn synced_last_widget_removal_clears_flow_and_widgets_in_both_modes() {
-        let mut data = data_with(boat_tall_profile(None));
+    fn last_widget_removal_clears_flow_and_widgets_in_active_mode_only() {
+        let mut data = data_with(boat_tall_profile());
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
@@ -13157,12 +12382,14 @@ mod tests {
             &mut data,
             &mut shared,
         );
-        for mode in ["boat", "tall"] {
-            let draft = &tab.mode_drafts[mode];
-            assert!(draft.flow.is_none(), "{mode} flow must be cleared");
-            assert!(draft.widgets.is_empty(), "{mode} widgets must be cleared");
-            assert!(draft.dirty, "{mode} must be dirty");
-        }
+        let boat = &tab.mode_drafts["boat"];
+        assert!(boat.flow.is_none());
+        assert!(boat.widgets.is_empty());
+        assert!(boat.dirty);
+        let tall = &tab.mode_drafts["tall"];
+        assert_eq!(tall.flow.as_ref(), Some(&flow));
+        assert_eq!(tall.widgets.len(), 1);
+        assert!(!tall.dirty);
     }
 
     #[test]
@@ -13237,8 +12464,8 @@ mod tests {
     }
 
     #[test]
-    fn history_restores_synced_mode_drafts_together() {
-        let mut data = data_with(boat_tall_profile(None));
+    fn history_restores_the_active_mode_draft_only() {
+        let mut data = data_with(boat_tall_profile());
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
@@ -13263,7 +12490,7 @@ mod tests {
                 .contains(&"pie".into())
         );
         assert!(
-            !tab.mode_drafts["tall"]
+            tab.mode_drafts["tall"]
                 .widget_names()
                 .contains(&"pie".into())
         );
@@ -13279,7 +12506,7 @@ mod tests {
                 .contains(&"pie".into())
         );
         assert!(
-            !tab.mode_drafts["tall"]
+            tab.mode_drafts["tall"]
                 .widget_names()
                 .contains(&"pie".into())
         );

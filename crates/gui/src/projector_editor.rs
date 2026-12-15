@@ -396,23 +396,22 @@ pub fn is_compact_lock_token(rect: [f64; 4]) -> bool {
 }
 
 /// Whether the lock toolbar for a token is visible. Gaps never show lock
-/// chrome; standard tokens show it on hover/selection/active lock, compact
-/// tokens only on selection or active lock (hover shows only an outline).
+/// chrome; standard tokens show it on hover/selection, compact tokens only on
+/// selection (hover shows only an outline). A locked token keeps its lock
+/// border/inset but does not keep the toolbar on screen permanently.
 pub fn lock_chrome_visible(
     kind: FlowTokenKind,
     compact: bool,
     hovered: bool,
     selected: bool,
-    locks: FlowLocks,
 ) -> bool {
     if kind != FlowTokenKind::Widget {
         return false;
     }
-    let any_lock = locks.position || locks.size;
     if compact {
-        selected || any_lock
+        selected
     } else {
-        hovered || selected || any_lock
+        hovered || selected
     }
 }
 
@@ -518,7 +517,6 @@ pub fn lock_chrome_layout(
     token_output: [f64; 4],
     token_local: [f64; 4],
     kind: FlowTokenKind,
-    locks: FlowLocks,
     hovered: bool,
     selected: bool,
     game_local: Option<[f64; 4]>,
@@ -528,7 +526,7 @@ pub fn lock_chrome_layout(
         return None;
     }
     let compact = is_compact_lock_token(token_output);
-    if !lock_chrome_visible(kind, compact, hovered, selected, locks) {
+    if !lock_chrome_visible(kind, compact, hovered, selected) {
         return None;
     }
     let (mode, placement, toolbar) = if compact {
@@ -703,7 +701,6 @@ impl ProjectorEditor {
                 token_output,
                 token_local,
                 flow.kind,
-                flow.locks,
                 hovered,
                 selected,
                 game_local,
@@ -2095,7 +2092,6 @@ fn draw_flow_lock_chrome(
             token_output,
             token_local,
             flow.kind,
-            flow.locks,
             hovered,
             selected,
             game_local,
@@ -3185,60 +3181,42 @@ mod tests {
 
     #[test]
     fn lock_chrome_visibility_is_adaptive() {
-        let none = FlowLocks::default();
-        let locked = FlowLocks {
-            position: true,
-            size: false,
-        };
         assert!(lock_chrome_visible(
             FlowTokenKind::Widget,
             false,
             true,
-            false,
-            none
+            false
         ));
         assert!(lock_chrome_visible(
             FlowTokenKind::Widget,
             false,
             false,
-            true,
-            none
-        ));
-        assert!(lock_chrome_visible(
-            FlowTokenKind::Widget,
-            false,
-            false,
-            false,
-            locked
+            true
         ));
         assert!(!lock_chrome_visible(
             FlowTokenKind::Widget,
             true,
             true,
-            false,
-            none
+            false
         ));
         assert!(lock_chrome_visible(
             FlowTokenKind::Widget,
             true,
             false,
-            true,
-            none
+            true
         ));
-        assert!(lock_chrome_visible(
+        assert!(!lock_chrome_visible(FlowTokenKind::Gap, false, true, true));
+        // A lock keeps its border/inset, not the toolbar.
+        let locked_layout = lock_chrome_layout(
+            [0.0, 0.0, 376.0, 120.0],
+            [0.0, 0.0, 376.0, 120.0],
             FlowTokenKind::Widget,
-            true,
             false,
             false,
-            locked
-        ));
-        assert!(!lock_chrome_visible(
-            FlowTokenKind::Gap,
-            false,
-            true,
-            true,
-            locked
-        ));
+            None,
+            [1000.0, 800.0],
+        );
+        assert!(locked_layout.is_none());
     }
 
     #[test]
@@ -3258,7 +3236,6 @@ mod tests {
             token,
             token,
             FlowTokenKind::Widget,
-            FlowLocks::default(),
             true,
             false,
             None,
@@ -4002,7 +3979,6 @@ mod tests {
             token,
             token,
             FlowTokenKind::Widget,
-            FlowLocks::default(),
             true,
             true,
             None,
