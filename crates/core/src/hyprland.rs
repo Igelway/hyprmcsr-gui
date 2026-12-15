@@ -75,6 +75,7 @@ pub struct Client {
     pub class: Option<String>,
     pub title: Option<String>,
     pub monitor: Option<String>,
+    pub floating: bool,
     /// 0 = normal, 1 = maximized, 2 = fullscreen, 3 = both.
     pub fullscreen: i64,
     /// Top-left corner in the global layout (logical pixels).
@@ -125,6 +126,8 @@ struct RawClient {
     title: Option<String>,
     #[serde(default)]
     monitor: Option<Value>,
+    #[serde(default)]
+    floating: bool,
     #[serde(default)]
     fullscreen: i64,
     #[serde(default)]
@@ -781,8 +784,9 @@ pub fn float_rule_call(mode: IpcMode, name: &str, class: &str, enabled: bool) ->
     }
 }
 
-/// Leaves fullscreen. Lua uses the `fullscreen` toggle (called only while the
-/// window is fullscreen), legacy the explicit `fullscreenstate 0 0`.
+/// Leaves fullscreen/maximized state. Legacy uses the explicit
+/// `fullscreenstate 0 0`; Lua sets the fullscreen state to `0/0` explicitly so
+/// maximized (1) and fullscreen+maximized (3) are cleared as well, not toggled.
 pub fn unset_fullscreen_call(mode: IpcMode, address: &str) -> Vec<String> {
     match mode {
         IpcMode::Legacy => vec![
@@ -795,7 +799,7 @@ pub fn unset_fullscreen_call(mode: IpcMode, address: &str) -> Vec<String> {
             "-q".into(),
             "eval".into(),
             format!(
-                "hl.dispatch(hl.dsp.window.fullscreen({{ window = {} }}))",
+                "hl.dispatch(hl.dsp.window.fullscreen_state({{ internal = 0, client = 0, action = [==[set]==], window = {} }}))",
                 lua_string(&format!("address:{address}"))
             ),
         ],
@@ -916,6 +920,7 @@ pub fn parse_clients(raw: &str) -> Result<Vec<Client>> {
                 Value::String(s) => s,
                 other => other.to_string(),
             }),
+            floating: client.floating,
             fullscreen: client.fullscreen,
             at: client.at.map(|[x, y]| (x, y)),
             size: client.size.map(|[w, h]| (w, h)),
@@ -1249,7 +1254,7 @@ mod tests {
             vec![
                 "-q",
                 "eval",
-                "hl.dispatch(hl.dsp.window.fullscreen({ window = [==[address:0x1]==] }))"
+                "hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = [==[set]==], window = [==[address:0x1]==] }))"
             ]
         );
         assert_eq!(
