@@ -1777,22 +1777,23 @@ impl Tab {
                 let name = spec.name();
                 let custom = draft.custom.iter().find(|custom| custom.name == name);
                 let widget = draft.widgets.iter().find(|widget| widget.name == name);
-                let rect =
-                    match widget.and_then(|widget| projector::resolve_reference(widget, custom)) {
-                        // Draw the stored reference directly so the guide no
-                        // longer drifts after a geometry change.
-                        Some((reference_rect, _)) => reference_rect,
-                        None => {
-                            let mapping = RegionMapping::for_widget(name);
-                            projector::mode_to_reference_region(
-                                spec.source_rect(),
-                                mapping,
-                                reference,
-                                &geometry,
-                                gui_scale,
-                            )
-                        }
-                    };
+                let rect = match widget
+                    .and_then(|widget| projector::resolve_reference(widget, custom, reference))
+                {
+                    // Draw the stored reference directly so the guide no
+                    // longer drifts after a geometry change.
+                    Some((reference_rect, _)) => reference_rect,
+                    None => {
+                        let mapping = RegionMapping::for_widget(name);
+                        projector::mode_to_reference_region(
+                            spec.source_rect(),
+                            mapping,
+                            reference,
+                            &geometry,
+                            gui_scale,
+                        )
+                    }
+                };
                 Guide {
                     name: name.to_string(),
                     rect: [
@@ -2351,25 +2352,20 @@ impl Tab {
             self.region_form = RegionForm::default();
             return;
         }
+        let reference = self.reference_frame(data, monitors);
         // A custom definition may exist without being in the mode's widget
         // list (unchecked). It is still editable/deletable here; the reference
         // and placement then come from the definition.
         let resolved = match widget {
-            Some(widget) => projector::resolve_reference(widget, custom),
-            None => custom.and_then(|custom| {
-                custom.reference.map(|reference| {
-                    let mapping = custom
-                        .reference_mapping
-                        .unwrap_or_else(|| RegionMapping::for_widget(name));
-                    (reference, mapping)
-                })
-            }),
+            Some(widget) => projector::resolve_reference(widget, custom, reference),
+            None => {
+                custom.and_then(|custom| projector::resolve_custom_reference(custom, reference))
+            }
         };
         let mapping = resolved
             .map(|(_, mapping)| mapping)
             .unwrap_or_else(|| RegionMapping::for_widget(name));
         let source_anchor = SourceAnchorChoice::nearest(mapping);
-        let reference = self.reference_frame(data, monitors);
         // A stored reference is shown verbatim; a legacy widget is mapped back
         // from its effective `src` with its default policy.
         let reference_rect = match resolved {
@@ -9497,6 +9493,63 @@ mod tests {
             .find(|widget| widget.name == "eCounter")
             .unwrap();
         assert_eq!(widget.src, Some([14, 38, 23, 7]));
+    }
+
+    #[test]
+    fn old_custom_f3_picker_displays_and_applies_gui_scale_mapping() {
+        let selection = [107, 327, 278, 27];
+        let old_mapping = SourceAnchor::Fixed.mapping();
+        let expected_mapping = SourceAnchor::Scale.mapping();
+        let mut mode = sized_mode("350x1080", "ChunkCoords");
+        mode.projector = Some(ModeProjector {
+            widgets: vec![ProjectorWidget {
+                name: "ChunkCoords".into(),
+                src: Some([107, 327, 243, 27]),
+                reference: Some(selection),
+                reference_mapping: Some(old_mapping),
+                ..ProjectorWidget::default()
+            }],
+            custom: vec![CustomWidget {
+                name: "ChunkCoords".into(),
+                src: [107, 327, 278, 27],
+                anchor: ProjectorAnchor::TopLeft,
+                offset: None,
+                zoom: None,
+                cursor: None,
+                overlay_width: None,
+                reference: Some(selection),
+                reference_mapping: Some(old_mapping),
+                extra: BTreeMap::new(),
+            }],
+            ..ModeProjector::default()
+        });
+        let mut data = data_with(profile_with_modes(&[("tall", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert_eq!(tab.region_form.src, "107, 327, 278, 27");
+        assert_eq!(tab.region_form.source_anchor, SourceAnchorChoice::Scale);
+        assert_eq!(tab.region_form.mapping, expected_mapping);
+
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let widget = tab.mode_drafts["tall"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "ChunkCoords")
+            .unwrap();
+        assert_eq!(widget.src, Some([36, 109, 93, 9]));
+        assert_eq!(widget.reference_mapping, Some(expected_mapping));
+        let custom = tab.mode_drafts["tall"]
+            .custom
+            .iter()
+            .find(|custom| custom.name == "ChunkCoords")
+            .unwrap();
+        assert_eq!(custom.src, [36, 109, 93, 9]);
+        assert_eq!(custom.reference_mapping, Some(expected_mapping));
     }
 
     #[test]

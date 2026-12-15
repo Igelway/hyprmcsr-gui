@@ -616,6 +616,17 @@ Default policies (`RegionMapping::for_widget`):
 | `eyeZoom` | centred | — | — |
 | custom | axes | `framebufferPixels` / `start` | yes |
 
+Automatic F3 line-band resolution: when a stored or default custom `axes`
+mapping uses `framebufferPixels` / `start` / `band: true` and its reference
+selection matches the left F3 debug-line row grid (`height = 9 * s`, top at
+`(1 + 9 * i) * s`, wholly in the left half of the 1920×1080 / s3 reference),
+core resolves it as `guiScale` / `start` / `band: false`. For example the tall
+`ChunkCoords` selection `[107, 327, 278, 27]` maps to `[36, 109, 93, 9]` at
+s1 and the boat-eye `[98, 327, 277, 27]` to `[33, 109, 92, 9]`, while the normal
+s3 mode keeps `[98, 327, 277, 27]`. The region picker displays and applies the
+effective mapping. Non-F3 custom selections (e.g. `[100, 300, 80, 40]`) keep
+the fixed+band policy.
+
 Compatibility: a widget **without** `reference` is unchanged (`src` or the
 computed default, no recompute). `reference` without `referenceMapping` uses
 the default policy; `referenceMapping` without `reference` is ignored. Old
@@ -724,10 +735,15 @@ next even value when `forceUnicodeFont:true` is set, like
 `1` unless the Unicode font is forced. The F3 text and the counters are drawn in
 GUI·s space, so their rects scale with `s`; the profiler `pie`/`piePercent` and
 `eyeZoom` are drawn in framebuffer/physical pixels and ignore `s`. In the token
-flow the natural token size comes from `WidgetSpec::flow_base_size` (computed
-source rect × the widget's base zoom), so a GUI-scale change scales the text
-widgets' output size together with their crop; `eyeZoom` keeps its 616×810
-panel baseline and `pie`/`piePercent` keep their framebuffer sizes. The vanilla
+flow the natural token size comes from `WidgetSpec::flow_base_size`: built-ins
+use the computed source rect × the widget's base zoom, so a GUI-scale change
+scales the text widgets' output size together with their crop; `eyeZoom` keeps
+its 616×810 panel baseline and `pie`/`piePercent` keep their framebuffer sizes.
+A custom reference-driven widget instead uses its 1080p reference selection size
+(× any explicit zoom) as the baseline, scaled uniformly by the existing
+output-height/1080 flow factor: `ChunkCoords` stays 278×27 (tall) or 277×27
+(normal) at 1080p output even though its mode-window crop is 93×9 / 92×9.
+Explicit zoom, token-size and output-size overrides still win. The vanilla
 pie ellipse bbox is `320×160`; the repo captures `319×169` (it clips ~1–2 px on
 the right of the ellipse and includes ~9 px below it), which is a capture-margin
 choice, not the vanilla bbox. The F3 lines are 9 GUI px apart from `y = 2`, so

@@ -296,6 +296,12 @@ behaviour.
   editor all read the same function result. After `widget_specs`, placement
   goes through `projector_flow::effective_flow` (stored or automatic flow; legacy
   `place` only for `manualMode`) so runtime, calculator and preview agree.
+  For a custom reference-driven widget, `WidgetSpec` also carries the reference
+  selection size; `flow_base_size` uses that 1080p baseline (× any explicit
+  zoom) instead of the mode-window `src` crop, so the token-flow output size
+  stays uniform across modes and scales with output height/1080. Built-ins keep
+  their source-rect × base-zoom baseline; explicit zoom/token-size overrides
+  still win.
 
 - `widget_specs_with_skips(...) -> (Vec<WidgetSpec>, Vec<String>)`: the runtime
   and the picker use this to log/report skipped reference widgets with a reason.
@@ -320,6 +326,16 @@ is the GUI-preset view of it.
 | `game` | Band | — | — | yes |
 | `eyeZoom` | Centred | — | — | — |
 | custom | Axes | `framebufferPixels` / `start` | `framebufferPixels` / `start` | yes |
+
+**Automatic F3 line-band resolution.** A stored or default custom fixed+band
+mapping (`framebufferPixels` / `start` / `band: true`) whose reference selection
+matches the left F3 debug-line row grid is resolved to `guiScale` / `start` /
+`band: false`. `projector::is_f3_line_band` checks the grid against
+`ReferenceFrame.gui_scale`: height `9 * s`, top `(1 + 9 * i) * s`, wholly in the
+left half of the reference. `resolve_reference` / `resolve_custom_reference`
+return this effective mapping, so runtime, calculator, preview and the region
+picker agree; the picker shows and applies the resolved policy. A genuinely
+non-F3 crop such as `[100, 300, 80, 40]` keeps fixed+band.
 
 The picker’s existing **Source mapping** dropdown stays and maps to a policy
 (so an advanced user can still choose):
@@ -377,6 +393,12 @@ Custom (`framebufferPixels`/`start`, band), selection `[100, 300, 80, 40]`:
 1920×1080 → `[100, 300, 80, 40]`; Boat Eye virtual (`band_y = 7652`) →
 `[100, 7952, 80, 40]`.
 
+F3-lined custom `ChunkCoords` (old fixed+band mapping auto-resolved to
+`guiScale`/`start`, band false): tall selection `[107, 327, 278, 27]` at s1 →
+`[36, 109, 93, 9]`; Boat Eye `[98, 327, 277, 27]` at s1 → `[33, 109, 92, 9]`;
+normal 1920×1080 s3 → `[98, 327, 277, 27]`. Its 1080p token-flow natural size
+is the reference size (278×27 / 277×27), not the scaled source crop.
+
 Right F3 column as a `guiScale` custom selection `[1600, 60, 40, 20]` on a
 384×16384 s1 mode → `[533, 20, 13, 7]`, hidden (x beyond 384).
 
@@ -422,9 +444,10 @@ The GUI draws only; every rect and every visibility decision still comes from
 3. **First edit of a legacy `src` — accepted.** The picker seeds from the
    inverse mapping; Apply makes it reference-driven. Non-integer GUI-scale
    factors round by ≤1 px; default-policy built-ins are unaffected.
-4. **F3 layout beyond geometry — still open.** Only the geometric
-   window/capture checks are modelled; the right F3 column existence at a given
-   scale is not.
+4. **F3 layout beyond geometry — partly modelled.** The left F3 line row grid
+   (`is_f3_line_band`) auto-resolves old custom fixed+band mappings; otherwise
+   only geometric window/capture checks are modelled and the right F3 column
+   existence at a given scale is not.
 5. **ModeFraction — kept.** Implemented and tested; no built-in default uses
    it, it is available for hand-edited policies.
 

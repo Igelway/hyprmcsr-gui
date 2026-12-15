@@ -3835,7 +3835,10 @@ pub fn capture_lock_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ModeProjector, ProjectorLayout, ProjectorWidget};
+    use crate::config::{
+        AxisAnchor, AxisMapping, AxisScale, CustomWidget, ModeProjector, ProjectorAnchor,
+        ProjectorLayout, ProjectorWidget, RegionMapping,
+    };
     use crate::projector::{self, Geometry};
 
     type RectMap = BTreeMap<String, [i64; 4]>;
@@ -4044,6 +4047,180 @@ mod tests {
         let mut flow = flow;
         assert!(!resize_flow_token(&mut flow, &layout, "eCounter", (368.0, 112.0)).unwrap());
         assert!(flow.zones["right"][0][0].size.is_none());
+    }
+
+    fn chunk_coords_flow_specs(
+        window: (u32, u32),
+        monitor: (u32, u32),
+        selection: [i64; 4],
+        gui_scale: u32,
+        zoom: Option<[u32; 2]>,
+    ) -> Vec<WidgetSpec> {
+        let mapping = RegionMapping::Axes {
+            x: AxisMapping {
+                scale: AxisScale::FramebufferPixels,
+                anchor: AxisAnchor::Start,
+            },
+            y: AxisMapping {
+                scale: AxisScale::FramebufferPixels,
+                anchor: AxisAnchor::Start,
+            },
+            band: true,
+        };
+        let setup = ModeProjector {
+            widgets: vec![
+                ProjectorWidget {
+                    name: "eCounter".into(),
+                    ..ProjectorWidget::default()
+                },
+                ProjectorWidget {
+                    name: "coords".into(),
+                    ..ProjectorWidget::default()
+                },
+                ProjectorWidget {
+                    name: "pie".into(),
+                    ..ProjectorWidget::default()
+                },
+                ProjectorWidget {
+                    name: "ChunkCoords".into(),
+                    reference: Some(selection),
+                    reference_mapping: Some(mapping),
+                    zoom,
+                    ..ProjectorWidget::default()
+                },
+            ],
+            custom: vec![CustomWidget {
+                name: "ChunkCoords".into(),
+                src: [
+                    selection[0] as i32,
+                    selection[1] as i32,
+                    selection[2] as i32,
+                    selection[3] as i32,
+                ],
+                anchor: ProjectorAnchor::TopLeft,
+                offset: None,
+                zoom,
+                cursor: None,
+                overlay_width: None,
+                reference: Some(selection),
+                reference_mapping: Some(mapping),
+                extra: BTreeMap::new(),
+            }],
+            ..ModeProjector::default()
+        };
+        let geometry = Geometry {
+            window,
+            capture: window,
+            origin: (0, 0),
+            projector: monitor,
+        };
+        projector::widget_specs(&setup, &geometry, gui_scale)
+    }
+
+    fn chunk_coords_flow() -> ProjectorFlow {
+        ProjectorFlow {
+            zones: BTreeMap::from([(
+                "right".to_string(),
+                vec![
+                    vec![FlowToken::widget("eCounter")],
+                    vec![FlowToken::widget("coords")],
+                    vec![FlowToken::widget("pie")],
+                    vec![FlowToken::widget("ChunkCoords")],
+                ],
+            )]),
+            ..ProjectorFlow::default()
+        }
+    }
+
+    #[test]
+    fn reference_driven_custom_natural_size_comes_from_the_reference_selection() {
+        let monitor = (1920, 1080);
+        let cases = [
+            ((350, 1080), 1, [107, 327, 278, 27]),
+            ((1920, 1080), 3, [98, 327, 277, 27]),
+            ((384, 16384), 1, [98, 327, 277, 27]),
+        ];
+        for (window, gui_scale, selection) in cases {
+            let specs = chunk_coords_flow_specs(window, monitor, selection, gui_scale, None);
+            let flow = chunk_coords_flow();
+            let layout = compute_flow_layout(
+                "chunk",
+                monitor,
+                None,
+                &specs,
+                &flow,
+                ProjectorLayout::LeftRight,
+            );
+            let natural = layout.natural_sizes["ChunkCoords"];
+            assert_eq!(
+                (natural.w, natural.h),
+                (selection[2] as f64, selection[3] as f64),
+                "window {window:?}"
+            );
+            let rect = layout.rects["ChunkCoords"];
+            assert_eq!(
+                (rect.w, rect.h),
+                (selection[2], selection[3]),
+                "window {window:?}"
+            );
+            // Built-in natural sizes keep following the effective GUI scale.
+            let counter = layout.natural_sizes["eCounter"];
+            assert_eq!(
+                (counter.w, counter.h),
+                (184.0 * gui_scale as f64, 56.0 * gui_scale as f64)
+            );
+        }
+    }
+
+    #[test]
+    fn reference_driven_custom_natural_size_scales_with_output_height() {
+        let monitor = (2560, 1440);
+        let selection = [98, 327, 277, 27];
+        let specs = chunk_coords_flow_specs((1920, 1080), monitor, selection, 3, None);
+        let layout = compute_flow_layout(
+            "chunk",
+            monitor,
+            None,
+            &specs,
+            &chunk_coords_flow(),
+            ProjectorLayout::LeftRight,
+        );
+        let natural = layout.natural_sizes["ChunkCoords"];
+        assert_eq!((natural.w, natural.h), (277.0, 27.0));
+        let rect = layout.rects["ChunkCoords"];
+        assert_eq!(rect.h, (27.0_f64 * 1440.0 / 1080.0).round() as i64);
+        assert_eq!(rect.w, (277.0_f64 * 1440.0 / 1080.0).round() as i64);
+    }
+
+    #[test]
+    fn explicit_zoom_and_token_size_overrides_still_win_over_reference_size() {
+        let monitor = (1920, 1080);
+        let selection = [98, 327, 277, 27];
+        let specs = chunk_coords_flow_specs((1920, 1080), monitor, selection, 3, Some([2, 2]));
+        let layout = compute_flow_layout(
+            "chunk",
+            monitor,
+            None,
+            &specs,
+            &chunk_coords_flow(),
+            ProjectorLayout::LeftRight,
+        );
+        let natural = layout.natural_sizes["ChunkCoords"];
+        assert_eq!((natural.w, natural.h), (554.0, 54.0));
+
+        let mut flow = chunk_coords_flow();
+        flow.zones.get_mut("right").unwrap().last_mut().unwrap()[0].size =
+            Some(FlowSize { w: 400.0, h: 40.0 });
+        let layout = compute_flow_layout(
+            "chunk",
+            monitor,
+            None,
+            &specs,
+            &flow,
+            ProjectorLayout::LeftRight,
+        );
+        let natural = layout.natural_sizes["ChunkCoords"];
+        assert_eq!((natural.w, natural.h), (400.0, 40.0));
     }
 
     #[test]
