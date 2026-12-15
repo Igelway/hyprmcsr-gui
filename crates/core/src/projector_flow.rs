@@ -2558,6 +2558,52 @@ fn remaining_flow_fits_below(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn try_fit_above_free(
+    row: &DataRow,
+    row_x: f64,
+    initial_y: f64,
+    min_y: f64,
+    route_top: f64,
+    route_bottom: f64,
+    obstacles: &[FRect],
+    gap: f64,
+) -> Option<f64> {
+    let mut candidate_y = initial_y;
+    for _ in 0..64 {
+        let candidate = FRect {
+            x: row_x,
+            y: candidate_y,
+            w: row.width,
+            h: row.height,
+        };
+        let mut top_edge = f64::INFINITY;
+        for obs in obstacles {
+            if obs.w <= 0.0 || obs.h <= 0.0 {
+                continue;
+            }
+            if intersects(candidate, *obs) {
+                top_edge = top_edge.min(obs.y);
+            }
+        }
+        if !top_edge.is_finite() {
+            if candidate_y < min_y - 1e-6
+                || candidate_y < route_top - 1e-6
+                || candidate_y + row.height > route_bottom + 1e-6
+            {
+                return None;
+            }
+            return Some(candidate_y);
+        }
+        let next = top_edge - gap - row.height;
+        if next < min_y - 1e-6 || next >= candidate_y - 1e-9 {
+            return None;
+        }
+        candidate_y = next;
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn try_fit_above(
     row: &DataRow,
     row_x: f64,
@@ -2757,47 +2803,67 @@ fn layout_zone(
         },
         col_index: entry.col_index,
     };
-    for (row_index, row) in rows.iter().enumerate() {
-        let row_x = start_x;
-        if row.has_fixed {
-            let mut first_fixed = None;
-            let mut offset_x = 0.0;
-            for candidate in &row.entries {
-                if let Some(rect) = candidate.fixed_rect {
-                    first_fixed = Some((candidate, rect));
-                    break;
-                }
-                offset_x += candidate.size.0 + geo.gap;
+    // A mixed row (some tokens position-locked, some not) gets its geometry
+    // from the locked anchor. Its unlocked tokens are still real row content,
+    // so reserve their rects before laying out the other unlocked rows.
+    let read_fixed_row = |row: &DataRow| -> Option<(OutRow, Vec<FRect>)> {
+        let mut first_fixed = None;
+        let mut offset_x = 0.0;
+        for candidate in &row.entries {
+            if let Some(rect) = candidate.fixed_rect {
+                first_fixed = Some((candidate, rect));
+                break;
             }
-            let Some((first, fixed_rect)) = first_fixed else {
-                continue;
-            };
-            let offset_y = ((row.height - first.size.1) / 2.0).trunc();
-            let fixed_row_x = fixed_rect.x - offset_x;
-            let fixed_row_y = fixed_rect.y - offset_y;
-            let mut fixed_entries = Vec::new();
-            let mut fx = fixed_row_x;
-            for entry in &row.entries {
-                if entry.fixed_rect.is_none() {
-                    let dst_y = fixed_row_y + ((row.height - entry.size.1) / 2.0).trunc();
-                    fixed_entries.push(make_entry(entry, fx, dst_y));
-                }
-                fx += entry.size.0 + geo.gap;
+            offset_x += candidate.size.0 + geo.gap;
+        }
+        let (first, fixed_rect) = first_fixed?;
+        let offset_y = ((row.height - first.size.1) / 2.0).trunc();
+        let fixed_row_x = fixed_rect.x - offset_x;
+        let fixed_row_y = fixed_rect.y - offset_y;
+        let mut fixed_entries = Vec::new();
+        let mut reserved = Vec::new();
+        let mut fx = fixed_row_x;
+        for entry in &row.entries {
+            if entry.fixed_rect.is_none() {
+                let dst_y = fixed_row_y + ((row.height - entry.size.1) / 2.0).trunc();
+                let out = make_entry(entry, fx, dst_y);
+                reserved.push(out.rect);
+                fixed_entries.push(out);
             }
-            out_rows.push(OutRow {
+            fx += entry.size.0 + geo.gap;
+        }
+        Some((
+            OutRow {
                 x: fixed_row_x,
                 y: fixed_row_y,
                 w: row.width,
                 h: row.height,
                 entries: fixed_entries,
-            });
+            },
+            reserved,
+        ))
+    };
+    let fixed_rows: Vec<Option<(OutRow, Vec<FRect>)>> = rows
+        .iter()
+        .map(|row| row.has_fixed.then(|| read_fixed_row(row)).flatten())
+        .collect();
+    let mut effective_obstacles = obstacles.to_vec();
+    for (_, reserved) in fixed_rows.iter().flatten() {
+        effective_obstacles.extend(reserved.iter().copied());
+    }
+    let obstacles = &effective_obstacles[..];
+    for (row_index, row) in rows.iter().enumerate() {
+        let row_x = start_x;
+        if let Some((fixed_out, _)) = &fixed_rows[row_index] {
+            out_rows.push(fixed_out.clone());
             last_fixed_out_index = Some(out_rows.len() - 1);
-            cursor_y = cursor_y.max(fixed_row_y + row.height + geo.gap);
+            cursor_y = cursor_y.max(fixed_out.y + fixed_out.h + geo.gap);
             continue;
         }
         let initial_y = cursor_y;
         let mut y = initial_y;
         let mut placed_y: Option<f64> = None;
+        let mut tried_above = false;
         let mut guard = 0usize;
         let nominal_y = nominal_row_ys.get(row_index).copied().unwrap_or(content_y);
         while guard < 4096 {
@@ -2821,6 +2887,27 @@ fn layout_zone(
                 let bottom = obs.y + obs.h;
                 if bottom > next_y + 1e-9 {
                     next_y = bottom;
+                }
+            }
+            if hit && !tried_above {
+                tried_above = true;
+                let min_y = if out_rows.is_empty() {
+                    route_top
+                } else {
+                    cursor_y
+                };
+                if let Some(above) = try_fit_above_free(
+                    row,
+                    row_x,
+                    initial_y,
+                    min_y,
+                    route_top,
+                    route_bottom,
+                    obstacles,
+                    geo.gap,
+                ) {
+                    placed_y = Some(above);
+                    break;
                 }
             }
             if !hit {
@@ -6636,5 +6723,114 @@ mod tests {
         assert_eq!((rect.w, rect.h), (200, 80));
         let rect = placement_rect(&layout, "eCounter");
         assert_eq!((rect.w, rect.h), (150, 60));
+    }
+    #[test]
+    fn locked_rows_allow_a_new_row_above_and_keep_row_order() {
+        let monitor = (1920, 1080);
+        let specs = all_specs((384, 16384), monitor);
+        let game = boat_game(monitor);
+        let names: Vec<String> = ["game", "eyeZoom", "pie", "piePercent", "eCounter"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let mut flow = auto_flow(&names, monitor, Some(game), ProjectorLayout::Auto);
+        lock_token(
+            &mut flow,
+            "eCounter",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        lock_token(
+            &mut flow,
+            "pie",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        lock_token(
+            &mut flow,
+            "piePercent",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        flow.zones
+            .get_mut("right")
+            .unwrap()
+            .insert(0, vec![FlowToken::widget("cCounter")]);
+        ensure_flow_uids(&mut flow);
+        let layout = compute_flow_layout(
+            "test",
+            monitor,
+            Some(game),
+            &specs,
+            &flow,
+            ProjectorLayout::Auto,
+        );
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        let c_counter = layout.rects["cCounter"].to_array();
+        let e_counter = layout.rects["eCounter"].to_array();
+        assert!(
+            c_counter[1] + c_counter[3] <= e_counter[1],
+            "new row before locked rows must fit above: {c_counter:?} vs {e_counter:?}"
+        );
+    }
+
+    #[test]
+    fn unlocking_one_widget_in_locked_row_does_not_overlap_other_rows() {
+        let monitor = (1920, 1080);
+        let specs = all_specs((384, 16384), monitor);
+        let game = boat_game(monitor);
+        let names: Vec<String> = ["game", "eyeZoom", "pie", "piePercent", "eCounter"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let mut flow = auto_flow(&names, monitor, Some(game), ProjectorLayout::Auto);
+        lock_token(
+            &mut flow,
+            "eCounter",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        lock_token(
+            &mut flow,
+            "pie",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        lock_token(
+            &mut flow,
+            "piePercent",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        flow.zones
+            .get_mut("right")
+            .unwrap()
+            .insert(1, vec![FlowToken::widget("cCounter")]);
+        ensure_flow_uids(&mut flow);
+        unlock_token(&mut flow, "pie");
+        let layout = compute_flow_layout(
+            "test",
+            monitor,
+            Some(game),
+            &specs,
+            &flow,
+            ProjectorLayout::Auto,
+        );
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        let c_counter = FRect::from_flow(layout.rects["cCounter"]);
+        let pie = FRect::from_flow(layout.rects["pie"]);
+        assert!(!intersects(c_counter, pie));
     }
 }
