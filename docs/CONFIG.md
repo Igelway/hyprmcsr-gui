@@ -614,18 +614,24 @@ Default policies (`RegionMapping::for_widget`):
 | `pie`, `piePercent` | axes | `framebufferPixels` / `end` | no |
 | `game` | band | — | — |
 | `eyeZoom` | centred | — | — |
-| custom | axes | `framebufferPixels` / `start` | yes |
+| custom / unknown | axes | `guiScale` / `start` | no |
 
-Automatic F3 line-band resolution: when a stored or default custom `axes`
-mapping uses `framebufferPixels` / `start` / `band: true` and its reference
-selection matches the left F3 debug-line row grid (`height = 9 * s`, top at
-`(1 + 9 * i) * s`, wholly in the left half of the 1920×1080 / s3 reference),
-core resolves it as `guiScale` / `start` / `band: false`. For example the tall
-`ChunkCoords` selection `[107, 327, 278, 27]` maps to `[36, 109, 93, 9]` at
-s1 and the boat-eye `[98, 327, 277, 27]` to `[33, 109, 92, 9]`, while the normal
-s3 mode keeps `[98, 327, 277, 27]`. The region picker displays and applies the
-effective mapping. Non-F3 custom selections (e.g. `[100, 300, 80, 40]`) keep
-the fixed+band policy.
+New or unmapped custom selections therefore default to GUI-scale mapping like
+the built-in text widgets. The region picker’s **Source mapping** dropdown
+still offers **Fixed pixels** (`framebufferPixels` / `start` / `band: true`),
+**GUI scale**, **Right/bottom margin** and **Centred** for explicit choices.
+
+Automatic F3 line-band resolution: when a legacy profile explicitly stores a
+custom `axes` mapping using `framebufferPixels` / `start` / `band: true` and
+its reference selection matches the left F3 debug-line row grid
+(`height = 9 * s`, top at `(1 + 9 * i) * s`, wholly in the left half of the
+1920×1080 / s3 reference), core resolves it as `guiScale` / `start` /
+`band: false`. For example the tall `ChunkCoords` selection
+`[107, 327, 278, 27]` maps to `[36, 109, 93, 9]` at s1 and the boat-eye
+`[98, 327, 277, 27]` to `[33, 109, 92, 9]`, while the normal s3 mode keeps
+`[98, 327, 277, 27]`. The region picker displays and applies the effective
+mapping. Non-F3 custom selections explicitly stored with fixed+band (e.g.
+`[100, 300, 80, 40]`) keep that policy.
 
 Compatibility: a widget **without** `reference` is unchanged (`src` or the
 computed default, no recompute). `reference` without `referenceMapping` uses

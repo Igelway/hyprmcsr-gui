@@ -27,7 +27,7 @@ Same table as `AGENTS.md`, with the details that are easy to get wrong:
 |---|---|---|
 | Projector source rects / placement | `projector.rs`: `sources`, `widget_specs`, `place`, `control`; `projector_flow.rs`: `effective_flow`, `auto_flow`, `place_with_flow` | `control` and `Geometry.capture` are capture-output pixels; `src` / `widget_specs` are game-window pixels, shifted by `Geometry.origin`. `effective_flow` is the one runtime/preview/calculator selector for stored vs automatic flow; `manualMode` uses legacy `place`. |
 | EyeZoom `30 × min(1300,H)` strip | `projector::eye_zoom_rect` | One centred strip shared by `sources` and the region picker. |
-| Region ↔ mode mapping | `projector::map_reference_region` / `mode_to_reference_region` | One per-axis formula over `RegionMapping` (`Axes`/`Band`/`Centred`) and the canonical `ReferenceFrame` (1920×1080 @ GUI scale 3). `reference_to_mode` / `mode_to_reference` are thin `SourceAnchor` presets over it; `SourceAnchor` is the GUI dropdown view only. `resolve_reference` / `resolve_custom_reference` return the effective policy: `is_f3_line_band` resolves an old custom fixed+band selection on the left F3 line grid to GUI-scale/start/band=false. |
+| Region ↔ mode mapping | `projector::map_reference_region` / `mode_to_reference_region` | One per-axis formula over `RegionMapping` (`Axes`/`Band`/`Centred`) and the canonical `ReferenceFrame` (1920×1080 @ GUI scale 3). `reference_to_mode` / `mode_to_reference` are thin `SourceAnchor` presets over it; `SourceAnchor` is the GUI dropdown view only. Custom/unknown defaults are GUI-scale/start/band=false; `Fixed pixels` remains a picker preset. `resolve_reference` / `resolve_custom_reference` return the effective policy: `is_f3_line_band` resolves an old explicitly stored custom fixed+band selection on the left F3 line grid to GUI-scale/start/band=false. |
 | Offset / anchor placement | `projector::scaled_offset`, `projector::anchored_dst` | Offset is 1080p pixels scaled by `monitorH/1080`. The GUI’s only inverse is `offset_for_anchor` / `to_1080p` in `projector_editor.rs`. |
 | Game-reserve policy | `projector::reserved_game_rect` (via `game_rect`) | Virtual mode reserves the band only when `game` is shown; on the game’s own monitor the window rect; else nothing. |
 | Projector monitor target | `projector_process::resolve_projector_monitor_name` | The one resolver for `game`, `other` and explicit names/indices; the daemon and the GUI preview both call it. Never returns a headless output; `other` is `None` when there is no second enabled output. |
@@ -64,10 +64,13 @@ re-deriving it in a second place is the bug. `scripts/check-canonical.sh` fails
   scales their output size with the crop. Custom reference-driven widgets use
   the stored reference selection size as the 1080p baseline (× explicit zoom),
   not the scaled mode `src` crop; built-ins keep the source-rect behavior.
-- **F3 custom crops left on fixed+band** → `is_f3_line_band` detects the left
-  F3 line row grid on the reference frame; `resolve_reference` returns the
-  effective GUI-scale/start/band=false mapping so runtime, preview, picker and
-  calculator agree, while non-F3 custom crops stay fixed+band.
+- **Custom/F3 crop defaults drifting** → new or unmapped custom widgets default
+  to GUI-scale/start/band=false like text widgets (Fixed pixels stays in the
+  picker dropdown). `is_f3_line_band` still detects the left F3 line row grid
+  on the reference frame for legacy profiles that explicitly stored fixed+band;
+  `resolve_reference` returns the effective GUI-scale/start/band=false mapping
+  so runtime, preview, picker and calculator agree, while non-F3 explicitly
+  fixed+band crops keep that policy.
 - **Comment drift 210 vs. 212** → the `coords` width is `212` in `sources`;
   comments must match the code, not an older value.
 - **Three `Geometry` assemblies — do not unify.** The struct is built in three

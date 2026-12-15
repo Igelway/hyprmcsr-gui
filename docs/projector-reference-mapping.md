@@ -24,8 +24,12 @@ express the real policy:
   edge** with a constant size.
 - `eyeZoom` is recomputed from the mode (a centred `30 × min(1300, H)` strip).
 - `game` is the visible **band** of the mode.
-- A free custom crop is drawn on the visible band (fixed framebuffer pixels,
-  shifted by `band_offset` for tall/boat-eye modes).
+- New/unmapped custom or unknown widget names default to GUI-scale mapping
+  (`guiScale` / `start`, `band: false`) like the built-in text widgets. A free
+  fixed crop is still available through the picker’s **Fixed pixels** choice
+  (fixed framebuffer pixels, shifted by `band_offset` for tall/boat-eye
+  modes), and legacy profiles that explicitly stored fixed+band keep it unless
+  the F3 line-band rule resolves it.
 
 Goal: store the **reference selection + mapping policy** canonically and
 recompute each mode's `src` in core whenever it is needed (runtime, preview,
@@ -325,9 +329,16 @@ is the GUI-preset view of it.
 | `piePercent` | Axes | `framebufferPixels` / `end` | `framebufferPixels` / `end` | no |
 | `game` | Band | — | — | yes |
 | `eyeZoom` | Centred | — | — | — |
-| custom | Axes | `framebufferPixels` / `start` | `framebufferPixels` / `start` | yes |
+| custom / unknown | Axes | `guiScale` / `start` | `guiScale` / `start` | no |
 
-**Automatic F3 line-band resolution.** A stored or default custom fixed+band
+New or unmapped custom selections (`reference` without `referenceMapping`, or
+a fresh custom widget in the picker) default to `guiScale` / `start` /
+`band: false`. The picker’s **Source mapping** dropdown still exposes
+**Fixed pixels** (`framebufferPixels` / `start` / `band: true`) alongside GUI
+scale, right/bottom margin and centred, so an explicit fixed crop remains
+selectable.
+
+**Automatic F3 line-band resolution.** A legacy stored custom fixed+band
 mapping (`framebufferPixels` / `start` / `band: true`) whose reference selection
 matches the left F3 debug-line row grid is resolved to `guiScale` / `start` /
 `band: false`. `projector::is_f3_line_band` checks the grid against
@@ -335,7 +346,8 @@ matches the left F3 debug-line row grid is resolved to `guiScale` / `start` /
 left half of the reference. `resolve_reference` / `resolve_custom_reference`
 return this effective mapping, so runtime, calculator, preview and the region
 picker agree; the picker shows and applies the resolved policy. A genuinely
-non-F3 crop such as `[100, 300, 80, 40]` keeps fixed+band.
+non-F3 crop such as `[100, 300, 80, 40]` explicitly stored with fixed+band
+keeps that policy.
 
 The picker’s existing **Source mapping** dropdown stays and maps to a policy
 (so an advanced user can still choose):
@@ -389,8 +401,10 @@ Worked forward mappings:
 `eyeZoom` (`Centred`): `[945, 0, 30, 1080]` → 384×16384 `[177, 7542, 30,
 1300]`, 350×750 `[160, 0, 30, 750]`, 1920×420 `[945, 0, 30, 420]`.
 
-Custom (`framebufferPixels`/`start`, band), selection `[100, 300, 80, 40]`:
-1920×1080 → `[100, 300, 80, 40]`; Boat Eye virtual (`band_y = 7652`) →
+Custom default (`guiScale`/`start`, band=false), selection `[100, 300, 80, 40]`:
+1920×1080 s3 → `[100, 300, 80, 40]`; tall 384×16384 s1 → `[33, 100, 27, 13]`.
+An explicit Fixed pixels selection (`framebufferPixels`/`start`, band=true) is
+still available: the same selection on Boat Eye virtual (`band_y = 7652`) →
 `[100, 7952, 80, 40]`.
 
 F3-lined custom `ChunkCoords` (old fixed+band mapping auto-resolved to
@@ -462,7 +476,8 @@ Core (`cargo test -p hyprmcsr-core projector` and config tests):
    formula.
 2. **Anchors/metrics**: Start/End/Center for `GuiScale`,
    `FramebufferPixels`, `ModeFraction`; negative margins; rounding.
-3. **Band**: custom selection in a Boat Eye band; wide-window horizontal band.
+3. **Band**: explicit fixed custom selection in a Boat Eye band; wide-window
+   horizontal band; default custom mapping is `guiScale`/`start`/band=false.
 4. **Visibility**: right F3 column wholly outside the window (skip); pie wholly
    outside the capture on a physical monitor but visible on a virtual output;
    a partly visible `eyeZoom` strip is `visible` and clipped; `eyeZoom` with

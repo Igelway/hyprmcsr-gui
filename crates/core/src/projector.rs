@@ -432,9 +432,9 @@ impl RegionMapping {
             "game" => RegionMapping::Band,
             "eyeZoom" => RegionMapping::Centred,
             _ => RegionMapping::Axes {
-                x: axis(AxisScale::FramebufferPixels, AxisAnchor::Start),
-                y: axis(AxisScale::FramebufferPixels, AxisAnchor::Start),
-                band: true,
+                x: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                y: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                band: false,
             },
         }
     }
@@ -3259,7 +3259,7 @@ mod tests {
         assert_eq!(reference.band, [0, 7652]);
         let mapped = map_reference_region(
             [100, 300, 80, 40],
-            RegionMapping::for_widget("clock"),
+            SourceAnchor::Fixed.mapping(),
             reference,
             &geometry,
             1,
@@ -3275,7 +3275,7 @@ mod tests {
         assert_eq!(reference.band, [960, 0]);
         let mapped = map_reference_region(
             [100, 10, 40, 40],
-            RegionMapping::for_widget("clock"),
+            SourceAnchor::Fixed.mapping(),
             reference,
             &wide,
             1,
@@ -3475,6 +3475,36 @@ mod tests {
         assert!(!is_f3_line_band([107, 328, 278, 27], reference));
         // Right half of the reference is not the left F3 column.
         assert!(!is_f3_line_band([1000, 327, 277, 27], reference));
+    }
+
+    #[test]
+    fn default_custom_mapping_is_gui_scale_start_without_band() {
+        let geometry = normal_geometry((350, 1080));
+        let selection = [107, 327, 278, 27];
+        let setup = settings(&format!(
+            r#"{{
+              "widgets": [{{"name": "ChunkCoords", "reference": {selection:?}}}],
+              "custom": [{{"name": "ChunkCoords", "src": {selection:?},
+                "anchor": "topLeft", "reference": {selection:?}}}]
+            }}"#
+        ));
+        let reference = ReferenceFrame::canonical(&geometry);
+        let custom = setup.custom.first();
+        assert_eq!(
+            RegionMapping::for_widget("ChunkCoords"),
+            f3_gui_scale_mapping()
+        );
+        assert_eq!(SourceAnchor::for_widget("ChunkCoords"), SourceAnchor::Scale);
+        let (resolved_selection, mapping) =
+            resolve_reference(setup.widgets.first().unwrap(), custom, reference).unwrap();
+        assert_eq!(resolved_selection, selection);
+        assert_eq!(mapping, f3_gui_scale_mapping());
+        let specs = widget_specs(&setup, &geometry, 1);
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name() == "ChunkCoords")
+            .unwrap();
+        assert_eq!(spec.source_rect(), [36, 109, 93, 9]);
     }
 
     #[test]

@@ -958,9 +958,9 @@ impl std::fmt::Display for AnchorChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SourceAnchorChoice {
     /// The same pixel rect in every mode (a hand-picked crop).
-    #[default]
     Fixed,
     /// GUI-scaled: the top-left text and counters.
+    #[default]
     Scale,
     /// Framebuffer-anchored to the right/bottom edge (the profiler pie).
     RightBottom,
@@ -1046,8 +1046,8 @@ impl Default for RegionForm {
             new: false,
             name: String::new(),
             src: String::new(),
-            source_anchor: SourceAnchorChoice::Fixed,
-            mapping: RegionMapping::for_widget(""),
+            source_anchor: SourceAnchorChoice::Scale,
+            mapping: SourceAnchor::Scale.mapping(),
             anchor: AnchorChoice::Auto,
             offset: String::new(),
             zoom: String::new(),
@@ -2438,8 +2438,8 @@ impl Tab {
             new: true,
             name: String::new(),
             src: rect_text(Some(src)),
-            source_anchor: SourceAnchorChoice::Fixed,
-            mapping: RegionMapping::for_widget(""),
+            source_anchor: SourceAnchorChoice::Scale,
+            mapping: SourceAnchor::Scale.mapping(),
             anchor: AnchorChoice::Auto,
             offset: String::new(),
             zoom: String::new(),
@@ -8705,7 +8705,19 @@ mod tests {
 
     #[test]
     fn a_1080p_reference_selection_lands_in_the_visible_band_of_a_tall_mode() {
-        let mut data = data_with(profile_with_modes(&[("boat", tall_region_mode())]));
+        let mut mode = tall_region_mode();
+        let fixed = SourceAnchor::Fixed.mapping();
+        if let Some(setup) = mode.projector.as_mut() {
+            for widget in &mut setup.widgets {
+                widget.reference = Some([42, 114, 69, 21]);
+                widget.reference_mapping = Some(fixed);
+            }
+            for custom in &mut setup.custom {
+                custom.reference = Some([42, 114, 69, 21]);
+                custom.reference_mapping = Some(fixed);
+            }
+        }
+        let mut data = data_with(profile_with_modes(&[("boat", mode)]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
@@ -8716,6 +8728,7 @@ mod tests {
         // y = 7766 - 7652 = 114 with the fixed anchor.
         assert_eq!(tab.region_form.src, "42, 114, 69, 21");
         assert_eq!(tab.region_form.source_anchor, SourceAnchorChoice::Fixed);
+        assert_eq!(tab.region_form.mapping, SourceAnchor::Fixed.mapping());
 
         let _ = update(
             &mut tab,
@@ -8746,6 +8759,12 @@ mod tests {
         let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
         let _ = update(
             &mut tab,
+            Message::RegionSourceAnchor(SourceAnchorChoice::Fixed),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
             Message::RegionSrc("300, 200, 40, 40".into()),
             &mut data,
             &mut shared,
@@ -8766,14 +8785,20 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinary_mode_reference_selection_is_unchanged() {
-        // No band: 1080p reference on a 1080p mode keeps the selected pixels.
+    fn an_explicit_fixed_selection_is_unchanged_in_an_ordinary_mode() {
+        // No band: explicit Fixed pixels on a 1080p mode keeps the selected pixels.
         let mut data = data_with(profile_with_modes(&[("flat", region_mode())]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
 
         let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSourceAnchor(SourceAnchorChoice::Fixed),
+            &mut data,
+            &mut shared,
+        );
         let _ = update(
             &mut tab,
             Message::RegionSrc("100, 120, 40, 40".into()),
@@ -8823,6 +8848,12 @@ mod tests {
         let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
         let _ = update(
             &mut tab,
+            Message::RegionSourceAnchor(SourceAnchorChoice::Fixed),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
             Message::RegionAllModes(true),
             &mut data,
             &mut shared,
@@ -8844,6 +8875,7 @@ mod tests {
             .find(|widget| widget.name == "clock")
             .unwrap();
         assert_eq!(boat.src, Some([100, 7_752, 40, 40]));
+        assert_eq!(boat.reference_mapping, Some(SourceAnchor::Fixed.mapping()));
         let flat = tab.mode_drafts["flat"]
             .widgets
             .iter()
@@ -8886,7 +8918,7 @@ mod tests {
             .iter()
             .find(|widget| widget.name == "clock")
             .unwrap();
-        assert_eq!(boat.src, Some([100, 9_152, 40, 40]));
+        assert_eq!(boat.src, Some([33, 500, 13, 13]));
         // The flat mode cannot show that region, so its crop is untouched.
         let flat = tab.mode_drafts["flat"]
             .widgets
@@ -8938,7 +8970,7 @@ mod tests {
                 .find(|custom| custom.name == "tower")
                 .unwrap()
                 .src,
-            [100, 7_752, 40, 40]
+            [33, 33, 13, 13]
         );
         assert_eq!(
             tab.mode_drafts["flat"]
@@ -8947,8 +8979,20 @@ mod tests {
                 .find(|custom| custom.name == "tower")
                 .unwrap()
                 .src,
-            [100, 100, 40, 40]
+            [133, 133, 53, 53]
         );
+        for mode in ["boat", "flat"] {
+            let custom = tab.mode_drafts[mode]
+                .custom
+                .iter()
+                .find(|custom| custom.name == "tower")
+                .unwrap();
+            assert_eq!(
+                custom.reference_mapping,
+                Some(SourceAnchor::Scale.mapping()),
+                "{mode}"
+            );
+        }
         for mode in ["boat", "flat"] {
             assert!(
                 tab.mode_drafts[mode]
@@ -9065,12 +9109,12 @@ mod tests {
 
         let draft = &tab.mode_drafts["boat"];
         let widget = draft.widgets.iter().find(|w| w.name == "clock").unwrap();
-        assert_eq!(widget.src, Some([10, 20, 100, 50]));
+        assert_eq!(widget.src, Some([13, 27, 133, 67]));
         assert_eq!(widget.anchor, Some(ProjectorAnchor::TopRight));
         assert_eq!(widget.offset, Some([5, 6]));
         assert_eq!(widget.zoom, Some([2, 2]));
         let custom = draft.custom.iter().find(|c| c.name == "clock").unwrap();
-        assert_eq!(custom.src, [10, 20, 100, 50]);
+        assert_eq!(custom.src, [13, 27, 133, 67]);
         assert_eq!(custom.anchor, ProjectorAnchor::TopRight);
         assert_eq!(custom.offset, Some([5, 6]));
         assert_eq!(custom.zoom, Some([2, 2]));
@@ -9159,7 +9203,7 @@ mod tests {
             .iter()
             .find(|w| w.name == "clock")
             .unwrap();
-        assert_eq!(widget.src, Some([10, 20, 30, 40]));
+        assert_eq!(widget.src, Some([13, 27, 40, 53]));
     }
 
     #[test]
@@ -9171,6 +9215,8 @@ mod tests {
 
         let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
         let _ = update(&mut tab, Message::RegionNew, &mut data, &mut shared);
+        assert_eq!(tab.region_form.source_anchor, SourceAnchorChoice::Scale);
+        assert_eq!(tab.region_form.mapping, SourceAnchor::Scale.mapping());
         for message in [
             Message::RegionName("tower".into()),
             Message::RegionSrc("100, 100, 40, 40".into()),
@@ -9186,7 +9232,11 @@ mod tests {
 
         let draft = &tab.mode_drafts["boat"];
         let custom = draft.custom.iter().find(|c| c.name == "tower").unwrap();
-        assert_eq!(custom.src, [100, 100, 40, 40]);
+        assert_eq!(custom.src, [133, 133, 53, 53]);
+        assert_eq!(
+            custom.reference_mapping,
+            Some(SourceAnchor::Scale.mapping())
+        );
         assert_eq!(custom.anchor, ProjectorAnchor::TopLeft);
         assert_eq!(custom.zoom, Some([3, 3]));
         assert!(
@@ -9616,7 +9666,11 @@ mod tests {
             widget.reference_mapping,
             Some(RegionMapping::for_widget("clock"))
         );
-        assert_eq!(widget.src, Some([100, 120, 40, 40]));
+        assert_eq!(
+            widget.reference_mapping,
+            Some(SourceAnchor::Scale.mapping())
+        );
+        assert_eq!(widget.src, Some([133, 160, 53, 53]));
         let custom = tab.mode_drafts["flat"]
             .custom
             .iter()
@@ -9627,6 +9681,7 @@ mod tests {
             custom.reference_mapping,
             Some(RegionMapping::for_widget("clock"))
         );
+        assert_eq!(custom.src, [133, 160, 53, 53]);
     }
 
     #[test]
@@ -9672,12 +9727,13 @@ mod tests {
         };
         let boat = widget("boat");
         let flat = widget("flat");
-        // Same reference and policy, per-mode effective src (boat band offset).
+        // Same reference and GUI-scale policy, per-mode effective src.
         assert_eq!(boat.reference, Some([100, 200, 40, 40]));
         assert_eq!(flat.reference, Some([100, 200, 40, 40]));
         assert_eq!(boat.reference_mapping, flat.reference_mapping);
-        assert_eq!(boat.src, Some([100, 7_852, 40, 40]));
-        assert_eq!(flat.src, Some([100, 200, 40, 40]));
+        assert_eq!(boat.reference_mapping, Some(SourceAnchor::Scale.mapping()));
+        assert_eq!(boat.src, Some([33, 67, 13, 13]));
+        assert_eq!(flat.src, Some([133, 267, 53, 53]));
         // The skipped mode is untouched.
         assert!(
             tab.mode_drafts["pie-only"]
@@ -9754,7 +9810,8 @@ mod tests {
             &mut shared,
         );
         assert_eq!(tab.region_widget, "clock");
-        assert_eq!(tab.region_form.src, "0, 0, 50, 20");
+        assert_eq!(tab.region_form.src, "0, 0, 38, 15");
+        assert_eq!(tab.region_form.source_anchor, SourceAnchorChoice::Scale);
         assert!(
             tab.mode_drafts["flat"]
                 .custom
@@ -13019,7 +13076,7 @@ mod tests {
             assert!(widget_manual_aspect_locked(clock), "{mode}");
             assert_eq!(
                 widget_manual_aspect_ratio(clock),
-                Some([150.0, 40.0]),
+                Some([153.0, 40.0]),
                 "{mode}"
             );
         }
