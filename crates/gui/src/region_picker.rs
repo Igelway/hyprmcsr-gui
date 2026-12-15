@@ -13,7 +13,10 @@ use iced::widget::canvas::{self, Event, Frame, Geometry, Image, Stroke, Text};
 use iced::widget::image::Handle;
 use iced::{Color, Pixels, Point, Rectangle, Size};
 
-use crate::projector_editor::{canvas_size, centered_mapping};
+use crate::projector_editor::{
+    PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, canvas_size, centered_mapping, wheel_zoom_delta,
+    wheel_zoom_factor,
+};
 use crate::settings::projector_tab::Message;
 use crate::style;
 
@@ -22,8 +25,6 @@ use crate::style;
 const HANDLE_PX: f64 = 10.0;
 /// Smallest source rectangle in reference pixels.
 const MIN_SIZE: f64 = 1.0;
-const MIN_ZOOM: f32 = 0.25;
-const MAX_ZOOM: f32 = 40.0;
 
 /// A computed guide drawn on the reference frame: a built-in widget's source
 /// rect (already mapped back into reference pixels) with its name.
@@ -45,6 +46,7 @@ pub struct RegionEditor {
     pub guides: Vec<Guide>,
     pub zoom: f32,
     pub pan: Point,
+    pub editable: bool,
 }
 
 /// The non-interactive reference layer: background, grid, screenshot, scrim and
@@ -146,7 +148,7 @@ fn zoomed(
     factor: f32,
 ) -> (f32, Point) {
     let before = mapping_for(reference, size, zoom, pan).unproject(local);
-    let next_zoom = (zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    let next_zoom = (zoom * factor).clamp(PREVIEW_MIN_ZOOM, PREVIEW_MAX_ZOOM);
     let projected = mapping_for(reference, size, next_zoom, pan).project(before.0, before.1);
     (
         next_zoom,
@@ -296,6 +298,9 @@ impl canvas::Program<Message> for RegionEditor {
         let mapping = self.mapping(bounds.size());
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if !self.editable {
+                    return None;
+                }
                 let local = cursor.position_in(bounds)?;
                 let (x, y) = mapping.unproject(local);
                 let threshold = (HANDLE_PX / mapping.scale.max(0.001) as f64).max(1.0);
@@ -331,23 +336,18 @@ impl canvas::Program<Message> for RegionEditor {
                 Some(canvas::Action::capture())
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let dy = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => *y,
-                    mouse::ScrollDelta::Pixels { y, .. } => *y / 40.0,
-                };
+                let dy = wheel_zoom_delta(delta);
                 if dy == 0.0 {
                     return None;
                 }
-                let local = cursor
-                    .position_in(bounds)
-                    .unwrap_or_else(|| Point::new(bounds.width / 2.0, bounds.height / 2.0));
+                let local = cursor.position_in(bounds)?;
                 let (zoom, pan) = zoomed(
                     self.reference,
                     bounds.size(),
                     self.zoom,
                     self.pan,
                     local,
-                    1.1_f32.powf(dy),
+                    wheel_zoom_factor(dy),
                 );
                 Some(
                     canvas::Action::publish(Message::RegionView {
@@ -493,6 +493,9 @@ impl canvas::Program<Message> for RegionEditor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        if !self.editable {
+            return mouse::Interaction::default();
+        }
         if let Some(drag) = &state.drag {
             return match drag.kind {
                 DragKind::Move => mouse::Interaction::Grabbing,
@@ -893,5 +896,156 @@ mod tests {
     fn clamp_keeps_a_positive_size() {
         let clamped = clamp_src(reference(), [10.0, 10.0, 0.0, -5.0]);
         assert_eq!(clamped, [10.0, 10.0, 1.0, 1.0]);
+    }
+
+    fn region_editor(editable: bool, zoom: f32) -> RegionEditor {
+        RegionEditor {
+            reference: reference(),
+            src: [100.0, 100.0, 200.0, 100.0],
+            label: "200×100".into(),
+            guides: Vec::new(),
+            zoom,
+            pan: Point::ORIGIN,
+            editable,
+        }
+    }
+
+    #[test]
+    fn wheel_over_region_canvas_zooms_clamps_and_captures() {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0));
+        let point = Point::new(400.0, 300.0);
+        let wheel = |y: f32| {
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0.0, y },
+            })
+        };
+
+        let editor = region_editor(true, 1.0);
+        let action = canvas::Program::update(
+            &editor,
+            &mut EditorState::default(),
+            &wheel(1.0),
+            bounds,
+            mouse::Cursor::Available(point),
+        )
+        .expect("wheel publishes a canvas view update");
+        let (message, _, status) = action.into_inner();
+        assert_eq!(status, iced::event::Status::Captured);
+        match message {
+            Some(Message::RegionView { zoom, .. }) => {
+                assert!((zoom - wheel_zoom_factor(1.0)).abs() < 1e-6)
+            }
+            other => panic!("expected region view, got {other:?}"),
+        }
+
+        let action = canvas::Program::update(
+            &region_editor(true, 2.0),
+            &mut EditorState::default(),
+            &wheel(5.0),
+            bounds,
+            mouse::Cursor::Available(point),
+        )
+        .expect("wheel clamps at the upper bound");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(message, Some(Message::RegionView { zoom, .. }) if zoom == 2.0));
+
+        let action = canvas::Program::update(
+            &region_editor(true, 0.5),
+            &mut EditorState::default(),
+            &wheel(-5.0),
+            bounds,
+            mouse::Cursor::Available(point),
+        )
+        .expect("wheel clamps at the lower bound");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(message, Some(Message::RegionView { zoom, .. }) if zoom == 0.5));
+
+        assert!(
+            canvas::Program::update(
+                &editor,
+                &mut EditorState::default(),
+                &wheel(1.0),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .is_none()
+        );
+
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        assert!(
+            canvas::Program::update(
+                &region_editor(false, 1.0),
+                &mut EditorState::default(),
+                &press,
+                bounds,
+                mouse::Cursor::Available(point),
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn region_wheel_anchors_at_pointer_and_middle_drag_pans() {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0));
+        let point = Point::new(220.0, 170.0);
+        let editor = region_editor(true, 1.0);
+        let wheel = Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+        });
+        let action = canvas::Program::update(
+            &editor,
+            &mut EditorState::default(),
+            &wheel,
+            bounds,
+            mouse::Cursor::Available(point),
+        )
+        .expect("wheel publishes a view");
+        let (message, _, status) = action.into_inner();
+        assert_eq!(status, iced::event::Status::Captured);
+        let (zoom, pan) = match message {
+            Some(Message::RegionView { zoom, pan }) => (zoom, pan),
+            other => panic!("expected region view, got {other:?}"),
+        };
+        let before =
+            mapping_for(editor.reference, bounds.size(), editor.zoom, editor.pan).unproject(point);
+        let after = mapping_for(
+            editor.reference,
+            bounds.size(),
+            zoom,
+            Point::new(pan[0], pan[1]),
+        )
+        .unproject(point);
+        assert!((before.0 - after.0).abs() < 1e-3);
+        assert!((before.1 - after.1).abs() < 1e-3);
+
+        let middle_press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle));
+        let mut state = EditorState::default();
+        let action = canvas::Program::update(
+            &editor,
+            &mut state,
+            &middle_press,
+            bounds,
+            mouse::Cursor::Available(point),
+        )
+        .expect("middle press starts pan");
+        assert_eq!(action.into_inner().2, iced::event::Status::Captured);
+        let moved = Point::new(260.0, 200.0);
+        let action = canvas::Program::update(
+            &editor,
+            &mut state,
+            &Event::Mouse(mouse::Event::CursorMoved { position: moved }),
+            bounds,
+            mouse::Cursor::Available(moved),
+        )
+        .expect("pan move publishes a view");
+        let (message, _, status) = action.into_inner();
+        assert_eq!(status, iced::event::Status::Captured);
+        match message {
+            Some(Message::RegionView { zoom, pan }) => {
+                assert_eq!(zoom, editor.zoom);
+                assert!((pan[0] - 40.0).abs() < 1e-4);
+                assert!((pan[1] - 30.0).abs() < 1e-4);
+            }
+            other => panic!("expected region view, got {other:?}"),
+        }
     }
 }

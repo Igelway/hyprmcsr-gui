@@ -127,10 +127,12 @@ pub fn calculate(input: &CalculatorInput) -> CalculatorReport {
 
     let mut warnings = Vec::new();
     let mut setup = input.setup.clone();
-    // The runtime leaves the `game` widget out on a non-virtual output (it would
-    // only copy the projector monitor); mirror that so the preview is honest.
-    if !input.virtual_output && setup.widgets.iter().any(|widget| widget.name == "game") {
-        setup.widgets.retain(|widget| widget.name != "game");
+    // The `game` widget follows the virtual output: a virtual mode always shows
+    // the centred game band, while a non-virtual mode never projects the game
+    // (it would only copy what the projector monitor already shows).
+    let had_game = setup.widgets.iter().any(|widget| widget.name == "game");
+    setup.sync_game_widget(input.virtual_output);
+    if !input.virtual_output && had_game {
         warnings.push(
             "the game widget is only shown on a virtual output; the runtime leaves it out"
                 .to_string(),
@@ -591,6 +593,33 @@ mod tests {
         let report = calculate(&CalculatorInput::new((1920, 1080), (1920, 1080)));
         assert_eq!(report.effective_gui_scale, 4);
         assert!(report.widgets.is_empty());
+    }
+
+    #[test]
+    fn a_virtual_output_adds_the_game_widget_when_the_setup_lacks_it() {
+        let input = CalculatorInput {
+            window: (384, 16384),
+            monitor: (1920, 1080),
+            client: ClientOptions::default(),
+            virtual_output: true,
+            projector_on_game_monitor: false,
+            layout: ProjectorLayout::Auto,
+            setup: names(&["pie"]),
+        };
+        let report = calculate(&input);
+        assert_eq!(report.reserved_game_rect, Some([768, 0, 384, 1080]));
+        let game = by_name(&report, "game");
+        assert_eq!(game.placement, PlacementKind::GameBand);
+        assert_eq!(game.source_rect, [0, 7652, 384, 1080]);
+        assert_eq!(game.destination, Some([768, 0, 384, 1080]));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| !warning.contains("game")),
+            "{:?}",
+            report.warnings
+        );
     }
 
     #[test]

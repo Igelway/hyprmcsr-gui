@@ -872,8 +872,11 @@ fn projector_editor_window_settings() -> window::Settings {
 
 fn region_picker_window_settings() -> window::Settings {
     window::Settings {
-        size: iced::Size::new(1040.0, 720.0),
-        min_size: Some(iced::Size::new(760.0, 560.0)),
+        // The custom-widget form (including the preview and custom list) needs
+        // roughly 600 px of body height; 880 leaves room for header, footer and
+        // WM chrome on a 1080p screen without showing a scrollbar initially.
+        size: iced::Size::new(1200.0, 880.0),
+        min_size: Some(iced::Size::new(900.0, 640.0)),
         resizable: true,
         decorations: true,
         level: window::Level::Normal,
@@ -984,6 +987,16 @@ mod tests {
         assert_eq!(settings.level, window::Level::Normal);
         assert!(settings.size.width >= min.width);
         assert!(settings.size.height >= min.height);
+    }
+
+    #[test]
+    fn the_region_picker_starts_tall_enough_for_the_custom_widget_form() {
+        let settings = region_picker_window_settings();
+        assert_eq!(settings.size, iced::Size::new(1200.0, 880.0));
+        assert!(
+            settings.size.height <= 1080.0 - 120.0,
+            "default height must leave room for WM chrome on a 1080p screen"
+        );
     }
 
     #[test]

@@ -714,7 +714,39 @@ pub struct ModeProjector {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Keeps the automatic `game` widget in sync with the effective virtual output:
+/// a virtual mode always includes the centred game band (adding a default entry
+/// at the front when absent), while a non-virtual mode never projects the game.
+/// Returns whether the widget list changed.
+pub fn normalize_game_widgets(widgets: &mut Vec<ProjectorWidget>, virtual_output: bool) -> bool {
+    if virtual_output {
+        // An empty or background-only mode stays empty; a virtual mode with
+        // widgets always gets the automatic game band.
+        if widgets.is_empty() || widgets.iter().any(|widget| widget.name == "game") {
+            return false;
+        }
+        widgets.insert(
+            0,
+            ProjectorWidget {
+                name: "game".to_string(),
+                ..ProjectorWidget::default()
+            },
+        );
+        return true;
+    }
+    let before = widgets.len();
+    widgets.retain(|widget| widget.name != "game");
+    widgets.len() != before
+}
+
 impl ModeProjector {
+    /// Derives the effective widget list from the virtual-output rule: virtual
+    /// modes always show the centred game band, non-virtual modes never project
+    /// the game. Returns whether the setup changed.
+    pub fn sync_game_widget(&mut self, virtual_output: bool) -> bool {
+        normalize_game_widgets(&mut self.widgets, virtual_output)
+    }
+
     /// Whether the mode uses the manual (anchored) placement path instead of
     /// the token flow. The editor stores this marker in the mode's extra map.
     pub fn manual_mode(&self) -> bool {

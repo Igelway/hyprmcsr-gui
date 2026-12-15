@@ -268,15 +268,26 @@ pub struct ProjectorEditor {
     /// Cancellation epoch mirrored from the tab. A higher epoch clears a
     /// stale canvas drag even when the canvas itself never got the key event.
     pub flow_cancel_epoch: u64,
+    /// Current preview zoom from the tab, used as the base for wheel zoom.
+    pub preview_zoom: f32,
+    /// Current preview pan in canvas-local pixels, shared with the fixed canvas.
+    pub preview_pan: [f32; 2],
 }
 
 #[derive(Debug, Default)]
 pub struct EditorState {
     drag: Option<DragState>,
+    pan: Option<PanDrag>,
     hovered: Option<String>,
     flow_drag: Option<FlowDragState>,
     flow_resize: Option<FlowResizeState>,
     flow_cancel_epoch_seen: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PanDrag {
+    screen_start: Point,
+    pan_start: [f32; 2],
 }
 
 impl EditorState {
@@ -592,6 +603,34 @@ pub fn fit_size(monitor: (f64, f64), available: (f32, f32)) -> Size {
     Size::new((w * scale) as f32, (h * scale) as f32)
 }
 
+pub const PREVIEW_MIN_ZOOM: f32 = 0.5;
+pub const PREVIEW_MAX_ZOOM: f32 = 2.0;
+const WHEEL_ZOOM_FACTOR: f32 = 1.1;
+
+/// Converts a mouse-wheel delta into line-like zoom steps (40 scroll pixels
+/// count as one line), matching the region picker canvas.
+pub fn wheel_zoom_delta(delta: &mouse::ScrollDelta) -> f32 {
+    match delta {
+        mouse::ScrollDelta::Lines { y, .. } => *y,
+        mouse::ScrollDelta::Pixels { y, .. } => *y / 40.0,
+    }
+}
+
+pub fn wheel_zoom_factor(delta_y: f32) -> f32 {
+    WHEEL_ZOOM_FACTOR.powf(delta_y)
+}
+
+/// Keeps the viewport centre fixed when the slider changes zoom. Pan is
+/// measured in canvas-local pixels from the centred picture, so scaling it by
+/// the zoom ratio keeps the same monitor point under the viewport centre.
+pub fn centered_preview_pan(current_zoom: f32, next_zoom: f32, pan: [f32; 2]) -> [f32; 2] {
+    if current_zoom <= 0.0 {
+        return [0.0, 0.0];
+    }
+    let ratio = next_zoom / current_zoom;
+    [pan[0] * ratio, pan[1] * ratio]
+}
+
 /// The canvas size at `zoom`, relative to the fitted size. Both axes are
 /// multiplied by the same zoom, so the monitor's aspect ratio stays exact and
 /// EyeZoom's non-square destination is never squared off.
@@ -619,10 +658,53 @@ pub fn centered_mapping(monitor: (f64, f64), size: Size) -> (f32, Point) {
     (scale, origin)
 }
 
+/// The shared projection of the monitor into a fixed canvas of `size` at the
+/// given zoom and pan. This matches the region picker's `mapping_for`: zoom
+/// scales around the monitor centre and pan shifts the view in local pixels.
+fn mapping_for(monitor: (f64, f64), size: Size, zoom: f32, pan: Point) -> Mapping {
+    let (base_scale, base_origin) = centered_mapping(monitor, size);
+    let scale = (base_scale * zoom).max(0.0001);
+    let grow = scale - base_scale;
+    Mapping {
+        scale,
+        origin: Point::new(
+            base_origin.x - monitor.0 as f32 * grow / 2.0 + pan.x,
+            base_origin.y - monitor.1 as f32 * grow / 2.0 + pan.y,
+        ),
+    }
+}
+
+/// Zooms by `factor` while keeping the monitor point under `local` fixed.
+/// Returns the new `(zoom, pan)`.
+pub fn zoomed_preview_view(
+    monitor: (f64, f64),
+    size: Size,
+    zoom: f32,
+    pan: [f32; 2],
+    local: Point,
+    factor: f32,
+) -> (f32, [f32; 2]) {
+    let point = Point::new(pan[0], pan[1]);
+    let before = mapping_for(monitor, size, zoom, point).unproject(local);
+    let next_zoom = (zoom * factor).clamp(PREVIEW_MIN_ZOOM, PREVIEW_MAX_ZOOM);
+    let projected = mapping_for(monitor, size, next_zoom, point).project(before.0, before.1);
+    (
+        next_zoom,
+        [
+            pan[0] + local.x - projected.x,
+            pan[1] + local.y - projected.y,
+        ],
+    )
+}
+
 impl ProjectorEditor {
     fn mapping(&self, size: Size) -> Mapping {
-        let (scale, origin) = centered_mapping(self.monitor, size);
-        Mapping { scale, origin }
+        mapping_for(
+            self.monitor,
+            size,
+            self.preview_zoom,
+            Point::new(self.preview_pan[0], self.preview_pan[1]),
+        )
     }
 
     fn hit(&self, x: f64, y: f64) -> Option<&WidgetBox> {
@@ -979,6 +1061,58 @@ impl canvas::Program<Message> for ProjectorEditor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
+        if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event {
+            let dy = wheel_zoom_delta(delta);
+            if dy == 0.0 {
+                return None;
+            }
+            let local = cursor.position_in(bounds)?;
+            let (zoom, pan) = zoomed_preview_view(
+                self.monitor,
+                bounds.size(),
+                self.preview_zoom,
+                self.preview_pan,
+                local,
+                wheel_zoom_factor(dy),
+            );
+            return Some(Action::publish(Message::PreviewView { zoom, pan }).and_capture());
+        }
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+                if state.drag.is_some() || state.flow_drag.is_some() || state.flow_resize.is_some()
+                {
+                    return None;
+                }
+                let local = cursor.position_in(bounds)?;
+                state.pan = Some(PanDrag {
+                    screen_start: local,
+                    pan_start: self.preview_pan,
+                });
+                return Some(Action::capture());
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.pan.is_some() => {
+                let local = cursor.position_in(bounds)?;
+                let drag = state.pan?;
+                let pan = [
+                    drag.pan_start[0] + local.x - drag.screen_start.x,
+                    drag.pan_start[1] + local.y - drag.screen_start.y,
+                ];
+                return Some(
+                    Action::publish(Message::PreviewView {
+                        zoom: self.preview_zoom,
+                        pan,
+                    })
+                    .and_capture(),
+                );
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle)) => {
+                if state.pan.take().is_some() {
+                    return Some(Action::request_redraw().and_capture());
+                }
+                return None;
+            }
+            _ => {}
+        }
         if self.flow.is_some() {
             if state.sync_flow_cancel_epoch(self.flow_cancel_epoch) {
                 return Some(Action::request_redraw());
@@ -1152,7 +1286,7 @@ impl canvas::Program<Message> for ProjectorEditor {
                 _ => None,
             });
         if let Some(info) = flow_info {
-            draw_flow_prelude(&mut frame, &mapping, info, drop_zone);
+            draw_flow_prelude(&mut frame, &mapping, self.monitor, info, drop_zone);
         }
 
         let flow_drag_active = epoch_matches && state.flow_drag.is_some();
@@ -1442,6 +1576,9 @@ impl canvas::Program<Message> for ProjectorEditor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        if state.pan.is_some() {
+            return mouse::Interaction::Grabbing;
+        }
         if self.flow.is_some() {
             let epoch_matches = state.flow_cancel_epoch_seen == self.flow_cancel_epoch;
             if state.flow_drag.is_some() && epoch_matches {
@@ -1540,13 +1677,15 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
 fn draw_flow_prelude(
     frame: &mut Frame,
     mapping: &Mapping,
+    monitor: (f64, f64),
     info: &FlowCanvasInfo,
     active_zone: Option<&str>,
 ) {
     if let Some(guides) = info.guides {
         let origin = mapping.project(0.0, 0.0);
-        let span_w = frame.width() - origin.x * 2.0;
-        let span_h = frame.height() - origin.y * 2.0;
+        let span = mapping.size(monitor.0, monitor.1);
+        let span_w = span.width;
+        let span_h = span.height;
         let left_x = mapping.project(guides.left_x, 0.0).x;
         let right_x = mapping.project(guides.right_x, 0.0).x;
         let center_y = mapping.project(0.0, guides.center_y).y;
@@ -3020,6 +3159,8 @@ mod tests {
             snap,
             flow: None,
             flow_cancel_epoch: 0,
+            preview_zoom: 1.0,
+            preview_pan: [0.0, 0.0],
         }
     }
 
@@ -3154,6 +3295,8 @@ mod tests {
             snap: false,
             flow: None,
             flow_cancel_epoch: 0,
+            preview_zoom: 1.0,
+            preview_pan: [0.0, 0.0],
         };
         let positions = [
             (Corner::TopLeft, [10.0, 20.0]),
@@ -3345,6 +3488,8 @@ mod tests {
             snap: false,
             flow: Some(FlowCanvasInfo::default()),
             flow_cancel_epoch: 0,
+            preview_zoom: 1.0,
+            preview_pan: [0.0, 0.0],
         };
         let mut state = EditorState {
             flow_drag: Some(FlowDragState {
@@ -3828,6 +3973,8 @@ mod tests {
             snap: false,
             flow: Some(FlowCanvasInfo::default()),
             flow_cancel_epoch: 0,
+            preview_zoom: 1.0,
+            preview_pan: [0.0, 0.0],
         }
     }
 
@@ -4210,5 +4357,213 @@ mod tests {
         assert!(matches!(message, Some(Message::FlowDragCancel)));
         assert!(state.flow_resize.is_none());
         assert!(state.hovered.is_none());
+    }
+
+    #[test]
+    fn wheel_over_preview_zooms_anchored_at_pointer_and_captures() {
+        let wheel_lines = |y: f32| {
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0.0, y },
+            })
+        };
+        let point = Point::new(420.0, 310.0);
+
+        let editor = manual_editor(manual_box([100.0, 100.0], false, None), false);
+        let action = update_at(
+            &editor,
+            &mut EditorState::default(),
+            &wheel_lines(1.0),
+            point,
+        )
+        .expect("wheel publishes zoom");
+        let (message, _, status) = action.into_inner();
+        assert_eq!(status, iced::event::Status::Captured);
+        let (zoom, pan) = match message {
+            Some(Message::PreviewView { zoom, pan }) => (zoom, pan),
+            other => panic!("expected preview view, got {other:?}"),
+        };
+        assert!((zoom - wheel_zoom_factor(1.0)).abs() < 1e-6);
+        let bounds = resize_test_bounds().size();
+        let before = mapping_for(
+            editor.monitor,
+            bounds,
+            editor.preview_zoom,
+            Point::new(editor.preview_pan[0], editor.preview_pan[1]),
+        )
+        .unproject(point);
+        let after =
+            mapping_for(editor.monitor, bounds, zoom, Point::new(pan[0], pan[1])).unproject(point);
+        assert!((before.0 - after.0).abs() < 1e-3);
+        assert!((before.1 - after.1).abs() < 1e-3);
+        assert!(pan[0].abs() > 1.0 || pan[1].abs() > 1.0);
+
+        let flow_editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        let action = update_at(
+            &flow_editor,
+            &mut EditorState::default(),
+            &wheel_lines(1.0),
+            point,
+        )
+        .expect("flow preview also zooms on wheel");
+        let (message, _, status) = action.into_inner();
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(message, Some(Message::PreviewView { .. })));
+
+        let mut high = manual_editor(manual_box([100.0, 100.0], false, None), false);
+        high.preview_zoom = 2.0;
+        let action = update_at(&high, &mut EditorState::default(), &wheel_lines(5.0), point)
+            .expect("wheel clamps at the upper bound");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(message, Some(Message::PreviewView { zoom, .. }) if zoom == 2.0));
+
+        let mut low = manual_editor(manual_box([100.0, 100.0], false, None), false);
+        low.preview_zoom = 0.5;
+        let action = update_at(&low, &mut EditorState::default(), &wheel_lines(-5.0), point)
+            .expect("wheel clamps at the lower bound");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(message, Some(Message::PreviewView { zoom, .. }) if zoom == 0.5));
+
+        let pixels = Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 40.0 },
+        });
+        let lines = update_at(
+            &editor,
+            &mut EditorState::default(),
+            &wheel_lines(1.0),
+            point,
+        )
+        .unwrap()
+        .into_inner()
+        .0;
+        let pixel_message = update_at(&editor, &mut EditorState::default(), &pixels, point)
+            .unwrap()
+            .into_inner()
+            .0;
+        match (lines, pixel_message) {
+            (
+                Some(Message::PreviewView {
+                    zoom: zoom_a,
+                    pan: pan_a,
+                }),
+                Some(Message::PreviewView {
+                    zoom: zoom_b,
+                    pan: pan_b,
+                }),
+            ) => {
+                assert!((zoom_a - zoom_b).abs() < 1e-6);
+                assert!((pan_a[0] - pan_b[0]).abs() < 1e-4);
+                assert!((pan_a[1] - pan_b[1]).abs() < 1e-4);
+            }
+            other => panic!("expected matching view messages, got {other:?}"),
+        }
+
+        assert!(
+            canvas::Program::update(
+                &editor,
+                &mut EditorState::default(),
+                &wheel_lines(1.0),
+                resize_test_bounds(),
+                mouse::Cursor::Unavailable,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn middle_mouse_drags_pan_without_conflicting_with_left_interactions() {
+        let middle_press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle));
+        let middle_release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle));
+        let editor = manual_editor(manual_box([300.0, 200.0], false, None), false);
+        let start = Point::new(200.0, 180.0);
+        let end = Point::new(260.0, 220.0);
+        let mut state = EditorState::default();
+
+        let action = update_at(&editor, &mut state, &middle_press, start)
+            .expect("middle press starts panning");
+        let (message, _, status) = action.into_inner();
+        assert!(message.is_none());
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(state.pan.is_some());
+        assert!(state.drag.is_none());
+
+        let action = update_at(&editor, &mut state, &move_cursor(end), end)
+            .expect("pan move publishes a view");
+        let (message, _, status) = action.into_inner();
+        assert_eq!(status, iced::event::Status::Captured);
+        match message {
+            Some(Message::PreviewView { zoom, pan }) => {
+                assert_eq!(zoom, editor.preview_zoom);
+                assert!((pan[0] - 60.0).abs() < 1e-4);
+                assert!((pan[1] - 40.0).abs() < 1e-4);
+            }
+            other => panic!("expected preview view, got {other:?}"),
+        }
+        assert_eq!(
+            canvas::Program::mouse_interaction(
+                &editor,
+                &state,
+                resize_test_bounds(),
+                mouse::Cursor::Available(end),
+            ),
+            mouse::Interaction::Grabbing
+        );
+
+        let action = update_at(&editor, &mut state, &middle_release, end)
+            .expect("middle release clears panning");
+        let (message, _, status) = action.into_inner();
+        assert!(message.is_none());
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(state.pan.is_none());
+
+        // A left drag still moves a widget when not panning.
+        let drag = canvas_drag(&editor, Point::new(150.0, 150.0), Point::new(250.0, 250.0));
+        assert!(matches!(drag, Message::PreviewDrag { .. }));
+    }
+
+    #[test]
+    fn slider_zoom_scales_pan_to_keep_the_viewport_centre_fixed() {
+        assert_eq!(centered_preview_pan(1.0, 2.0, [20.0, -10.0]), [40.0, -20.0]);
+        assert_eq!(centered_preview_pan(2.0, 1.0, [40.0, -20.0]), [20.0, -10.0]);
+        assert_eq!(centered_preview_pan(1.0, 1.5, [0.0, 0.0]), [0.0, 0.0]);
+
+        let mut editor = manual_editor(manual_box([100.0, 100.0], false, None), false);
+        editor.preview_zoom = 1.0;
+        editor.preview_pan = [20.0, -10.0];
+        let bounds = resize_test_bounds().size();
+        let centre = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let before = mapping_for(
+            editor.monitor,
+            bounds,
+            editor.preview_zoom,
+            Point::new(editor.preview_pan[0], editor.preview_pan[1]),
+        )
+        .unproject(centre);
+        let next = 1.5_f32;
+        let pan = centered_preview_pan(editor.preview_zoom, next, editor.preview_pan);
+        let after =
+            mapping_for(editor.monitor, bounds, next, Point::new(pan[0], pan[1])).unproject(centre);
+        assert!((before.0 - after.0).abs() < 1e-3);
+        assert!((before.1 - after.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn preview_canvas_stays_fixed_while_zoom_changes_the_mapping() {
+        let monitor = (1920.0, 1080.0);
+        let viewport = (800.0, 600.0);
+        let canvas = canvas_size(monitor, viewport, 1.0);
+        let fitted = fit_size(monitor, viewport);
+        assert!(close(canvas.width, fitted.width));
+        assert!(close(canvas.height, fitted.height));
+
+        let mut editor = manual_editor(manual_box([100.0, 100.0], false, None), false);
+        let one = editor.mapping(canvas);
+        editor.preview_zoom = 2.0;
+        let two = editor.mapping(canvas);
+        // The canvas bounds stay fixed; only the internal projection scales.
+        assert!(close(two.scale, one.scale * 2.0));
+        assert!(close(
+            two.size(monitor.0, monitor.1).width,
+            one.size(monitor.0, monitor.1).width * 2.0
+        ));
     }
 }

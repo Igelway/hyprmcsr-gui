@@ -44,8 +44,13 @@ In scope:
 - One per-axis mapping implementation in `crates/core/src/projector.rs`.
 - `widget_specs` recomputes reference-driven widgets on every call.
 - GUI picker seeds from the reference, applies reference + policy, and fans the
-  same reference out across the modes of the current profile when
-  **Apply to all modes** is ticked.
+  same reference out across the modes of the current profile for new/custom
+  widgets (built-in geometry is read-only; only `eyeZoom` columns apply). The
+  picker edits only source data (name, `src`, source mapping, raw preview and
+  `eyeZoom` columns); output placement stays in the projector editor, and
+  applying a source change preserves the existing placement fields (`anchor`,
+  `offset`, `zoom`, `size`, `cursor`, `overlay_width`). New custom widgets get
+  the default anchor `center` with no offset/zoom/size.
 - Tests for mapping, anchors, visibility, config round-trip, recomputation and
   drift between the canonical reference and `sources`.
 - `docs/CONFIG.md` §Projector update.
@@ -54,8 +59,8 @@ Out of scope (unchanged):
 
 - Capture, OCR, pixel classification, resets, RPC.
 - Legacy projector placement (`place`), the control file format, the viewer.
-- Writing across profiles. "Apply to all modes" stays scoped to the current
-  profile; cross-profile fan-out would be a separate feature with its own gate.
+- Writing across profiles. Apply stays scoped to the current profile;
+  cross-profile fan-out would be a separate feature with its own gate.
 - `#151` (handle/footer/overlay) and `#160` (custom widgets) behaviour.
 
 ## 3. Config extension
@@ -421,22 +426,26 @@ Right F3 column as a `guiScale` custom selection `[1600, 60, 40, 20]` on a
 - **Seed**: if the widget has `reference`, the form shows it verbatim. Otherwise
   the form maps the current effective `src` back with
   `mode_to_reference_region` and the widget’s default policy (legacy widget).
-- **Single-mode Apply**: read the selection, run `map_reference_region`, and
-  require `visible`. If it is not visible (no overlap with window/capture),
-  refuse with the reason instead of storing a blind rect. If it is visible but
-  clipped, store the reference + policy and the clipped effective `src`, and
-  report the clip (as today). On success write `reference`,
-  `reference_mapping` and the computed `src` into the widget (and, for a custom
-  widget, into its `custom` definition too).
-- **Apply to all modes** (ticked): the reference + policy are the **same** for
-  every mode (they are reference-frame coordinates). For each mode of the
+- **Apply (all modes)**: the reference + policy are the **same** for every mode
+  (they are reference-frame coordinates). Built-in preset widgets are read-only
+  except for `eyeZoom` columns (`overlayWidth`), which apply to every mode that
+  shows `eyeZoom`. The picker does not edit output placement: existing widgets
+  and custom definitions keep their `anchor`/`offset`/`zoom`/`size`/`cursor`/
+  `overlayWidth`, while new custom widgets default to anchor `center` with no
+  offset/zoom/size. `game` is not editable in the picker; it is automatic from
+  the effective virtual output. For new/custom widgets and each mode of the
   current profile that shows the widget:
+  - read the selection, run `map_reference_region`, and require `visible`; if
+    it is not visible (no overlap with window/capture), refuse with the reason
+    instead of storing a blind rect;
   - map with that mode’s geometry and GUI scale;
   - if visible, write the same `reference` + `reference_mapping` and that
-    mode’s computed `src`;
+    mode’s computed `src` (clipped when partly visible and reported);
   - else skip and report the reason (not shown, name already used, outside
     window/capture, `open`).
-  Renaming stays blocked while the tick is set (name is identity).
+  Renaming a custom widget fans out to every mode where that custom widget
+  exists (custom definition, widget entry and flow token widget/uid
+  references), checking name collisions in every affected mode.
 - **Guides** use `mode_to_reference_region` and must highlight reference-driven
   widgets at their stored reference, so the guide no longer drifts after a
   geometry change.
@@ -506,7 +515,7 @@ GUI (`crates/gui` tests next to the existing picker tests):
   `SourceAnchor` is the GUI preset view only.
 - `just check` from the repo root (fmt, clippy `-D warnings`, tests,
   `scripts/check-canonical.sh`).
-- Manual check: draw a region, tick **Apply to all modes**, then change the mode
-  size / `guiScale` and confirm all modes follow; record the resulting rects
-  and skip reasons.
+- Manual check: draw a region on a custom widget, apply it, then change the
+  mode size / `guiScale` and confirm all modes follow; record the resulting
+  rects and skip reasons.
 - No commit or push; `ISSUES.md` / `ISSUES_DRAFT.md` stay untouched.
