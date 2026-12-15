@@ -39,6 +39,14 @@ pub struct Shared {
     pub version_dismissed: bool,
 }
 
+fn projector_place(editor_open: bool) -> Place {
+    if editor_open {
+        Place::ProjectorEditor
+    } else {
+        Place::SettingsTab(SettingsTab::Projector)
+    }
+}
+
 impl Shared {
     pub fn locked(&self) -> bool {
         self.status.as_ref().map(Status::running).unwrap_or(false)
@@ -132,6 +140,54 @@ impl Shared {
             Level::Warning,
             Origin::Settings,
             Place::SettingsTab(tab),
+            action,
+            title,
+            None,
+        );
+        Task::none()
+    }
+
+    pub fn fail_projector(
+        &mut self,
+        editor_open: bool,
+        action: &str,
+        title: impl Into<String>,
+    ) -> Task<Message> {
+        self.fail_with(
+            Origin::Settings,
+            projector_place(editor_open),
+            action,
+            title,
+            None,
+        )
+    }
+
+    pub fn fail_projector_with(
+        &mut self,
+        editor_open: bool,
+        action: &str,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> Task<Message> {
+        self.fail_with(
+            Origin::Settings,
+            projector_place(editor_open),
+            action,
+            title,
+            detail,
+        )
+    }
+
+    pub fn warn_projector(
+        &mut self,
+        editor_open: bool,
+        action: &str,
+        title: impl Into<String>,
+    ) -> Task<Message> {
+        self.notify(
+            Level::Warning,
+            Origin::Settings,
+            projector_place(editor_open),
             action,
             title,
             None,
@@ -388,7 +444,7 @@ impl App {
     pub fn view(&self, window: window::Id) -> iced::Element<'_, Message> {
         if Some(window) == self.projector_editor_id {
             self.settings
-                .projector_editor_view(self.projector_editor_size)
+                .projector_editor_view(self.projector_editor_size, &self.shared)
                 .map(Message::Settings)
         } else if Some(window) == self.region_picker_id {
             self.settings
@@ -675,6 +731,46 @@ impl App {
                     }
                     return Task::none();
                 }
+                // The projector editor owns Esc (cancel a drag) and Shift
+                // (swap modifier). Other keys pass through untouched.
+                if Some(window) == self.projector_editor_id {
+                    let shift = match &event {
+                        iced::keyboard::Event::KeyPressed { modifiers, .. }
+                        | iced::keyboard::Event::KeyReleased { modifiers, .. } => {
+                            Some(modifiers.shift())
+                        }
+                        iced::keyboard::Event::ModifiersChanged(modifiers) => {
+                            Some(modifiers.shift())
+                        }
+                    };
+                    let escape = matches!(
+                        &event,
+                        iced::keyboard::Event::KeyPressed {
+                            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                            ..
+                        }
+                    );
+                    let mut tasks = Vec::new();
+                    if let Some(shift) = shift {
+                        tasks.push(self.settings.update(
+                            settings::Message::ProjectorTab(projector_tab::Message::FlowModifiers(
+                                shift,
+                            )),
+                            &mut self.shared,
+                        ));
+                    }
+                    if escape {
+                        tasks.push(self.settings.update(
+                            settings::Message::ProjectorTab(projector_tab::Message::FlowKeyEscape),
+                            &mut self.shared,
+                        ));
+                    }
+                    return if tasks.is_empty() {
+                        Task::none()
+                    } else {
+                        Task::batch(tasks)
+                    };
+                }
                 let escape = matches!(
                     &event,
                     iced::keyboard::Event::KeyPressed {
@@ -760,8 +856,8 @@ fn settings_window_settings() -> window::Settings {
 
 fn projector_editor_window_settings() -> window::Settings {
     window::Settings {
-        size: iced::Size::new(1160.0, 800.0),
-        min_size: Some(iced::Size::new(820.0, 600.0)),
+        size: iced::Size::new(1040.0, 700.0),
+        min_size: Some(iced::Size::new(800.0, 560.0)),
         resizable: true,
         decorations: true,
         // A normal window: it is not always-on-top by default.
@@ -894,6 +990,42 @@ mod tests {
     fn the_settings_window_intercepts_close_requests() {
         let settings = settings_window_settings();
         assert!(!settings.exit_on_close_request);
+    }
+
+    #[test]
+    fn projector_editor_key_routing_tracks_shift_and_dispatches_escape() {
+        let mut app = App::default();
+        let _ = app.update(Message::OpenProjectorEditor);
+        let id = app.projector_editor_id.expect("editor window id");
+        let _ = app.update(Message::KeyRouting {
+            window: id,
+            event: iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::SHIFT),
+            listened: false,
+        });
+        assert!(app.settings.projector_tab.flow_shift);
+        let epoch = app.settings.projector_tab.flow_drag_cancel_epoch;
+        let _ = app.update(Message::KeyRouting {
+            window: id,
+            event: iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                physical_key: iced::keyboard::key::Physical::Unidentified(
+                    iced::keyboard::key::NativeCode::Unidentified,
+                ),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::default(),
+                text: None,
+                repeat: false,
+            },
+            listened: false,
+        });
+        assert_eq!(app.settings.projector_tab.flow_drag_cancel_epoch, epoch + 1);
+        let _ = app.update(Message::KeyRouting {
+            window: id,
+            event: iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::NONE),
+            listened: false,
+        });
+        assert!(!app.settings.projector_tab.flow_shift);
     }
 
     #[test]

@@ -620,16 +620,38 @@ impl Settings {
 
     /// The projector editor is its own top-level window. This renders its
     /// content (including the in-app background picker) inside that window.
-    pub fn projector_editor_view(&self, window: Size) -> Element<'_, Message> {
+    pub fn projector_editor_view<'a>(
+        &'a self,
+        window: Size,
+        shared: &'a Shared,
+    ) -> Element<'a, Message> {
         let monitors = self
             .monitors_tab
             .data
             .as_ref()
             .map(|data| data.monitors.as_slice())
             .unwrap_or(&[]);
-        self.projector_tab
+        let content: Element<'a, Message> = self
+            .projector_tab
             .editor_window(&self.data, monitors, window)
-            .map(Message::ProjectorTab)
+            .map(Message::ProjectorTab);
+        let toasts = notice::overlay(
+            shared.notices.at(Place::ProjectorEditor),
+            Message::NoticeDismiss,
+            Message::NoticeToggle,
+            Message::Copy,
+        );
+        let overlay: Element<'a, Message> = match toasts {
+            Some(toasts) => toasts,
+            None => container(text(""))
+                .width(Length::Fixed(0.0))
+                .height(Length::Fixed(0.0))
+                .into(),
+        };
+        Stack::with_children([content, overlay])
+            .width(Fill)
+            .height(Fill)
+            .into()
     }
 
     /// A window-manager close or a closed Settings window keeps the pending
@@ -1077,14 +1099,13 @@ impl Settings {
                     Ok(_) => {
                         self.data.clear_save();
                         shared.resolve(Origin::Settings, &action);
-                        shared.notify(
-                            Level::Success,
-                            Origin::Settings,
-                            Place::Toast,
-                            action,
-                            label,
-                            None,
-                        );
+                        let place =
+                            if action == "projector.save" && self.projector_tab.is_editor_open() {
+                                Place::ProjectorEditor
+                            } else {
+                                Place::Toast
+                            };
+                        shared.notify(Level::Success, Origin::Settings, place, action, label, None);
                         if close_matched {
                             self.advance_close_save(true, shared)
                         } else if self.close_saving() {
@@ -1098,12 +1119,18 @@ impl Settings {
                     }
                     Err(err) => {
                         self.data.restore_save();
-                        let task = shared.fail_settings_with(
-                            tab,
-                            &action,
-                            format!("{} failed: {}", label.trim_end_matches('.'), err.summary()),
-                            Some(err.details()),
-                        );
+                        let title =
+                            format!("{} failed: {}", label.trim_end_matches('.'), err.summary());
+                        let task = if action == "projector.save" {
+                            shared.fail_projector_with(
+                                self.projector_tab.is_editor_open(),
+                                &action,
+                                title,
+                                Some(err.details()),
+                            )
+                        } else {
+                            shared.fail_settings_with(tab, &action, title, Some(err.details()))
+                        };
                         if close_matched {
                             self.tab = tab;
                             let _ = self.advance_close_save(false, shared);
@@ -1307,10 +1334,7 @@ impl Settings {
             .style(style::window)
             .into();
 
-        let toasts = shared
-            .notices
-            .in_window(Origin::Settings)
-            .filter(|notice| notice.place == Place::Toast);
+        let toasts = shared.notices.toasts(Origin::Settings);
         let toasts = notice::overlay(
             toasts,
             Message::NoticeDismiss,
@@ -1481,6 +1505,7 @@ mod tests {
     use crate::app::Shared;
     use crate::client::CallError;
     use crate::data::{Binds, MonitorData, ProfileDetail};
+    use crate::notice::{Level, Origin, Place};
     use hyprmcsr_core::config::{Command, ModeConfig, Profile};
     use iced::widget::text_editor;
     use serde_json::json;
@@ -2322,5 +2347,120 @@ mod tests {
             shared.error_text()
         );
         assert_eq!(settings.tab, SettingsTab::Advanced);
+    }
+
+    #[test]
+    fn projector_save_success_routes_to_the_editor_while_it_is_open() {
+        let mut settings = settings_with(profile_with_mode());
+        let mut shared = Shared::default();
+        let _ = settings.update(
+            Message::ProjectorTab(super::projector_tab::Message::EditorOpen),
+            &mut shared,
+        );
+        assert!(settings.projector_tab.is_editor_open());
+
+        let success = done(
+            "Projector settings saved.",
+            "projector.save",
+            SettingsTab::Projector,
+            Ok(()),
+        );
+        let _ = settings.update(success.clone(), &mut shared);
+        let _ = settings.update(success, &mut shared);
+
+        let editor: Vec<_> = shared.notices.at(Place::ProjectorEditor).collect();
+        assert_eq!(editor.len(), 1);
+        assert_eq!(editor[0].level, Level::Success);
+        assert_eq!(editor[0].title, "Projector settings saved.");
+        assert_eq!(shared.notices.toasts(Origin::Settings).count(), 0);
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Projector))
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn projector_save_failure_routes_to_the_editor_when_open_and_settings_when_closed() {
+        let mut settings = settings_with(profile_with_mode());
+        let mut shared = Shared::default();
+        let _ = settings.update(
+            Message::ProjectorTab(super::projector_tab::Message::EditorOpen),
+            &mut shared,
+        );
+        assert!(settings.projector_tab.is_editor_open());
+
+        let _ = settings.update(
+            done(
+                "Projector settings saved.",
+                "projector.save",
+                SettingsTab::Projector,
+                Err(rejected()),
+            ),
+            &mut shared,
+        );
+        let editor: Vec<_> = shared.notices.at(Place::ProjectorEditor).collect();
+        assert_eq!(editor.len(), 1);
+        assert_eq!(editor[0].level, Level::Error);
+        assert!(editor[0].title.contains("rejected"), "{}", editor[0].title);
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Projector))
+                .next()
+                .is_none()
+        );
+
+        let mut closed = settings_with(profile_with_mode());
+        let mut closed_shared = Shared::default();
+        assert!(!closed.projector_tab.is_editor_open());
+        let _ = closed.update(
+            done(
+                "Projector settings saved.",
+                "projector.save",
+                SettingsTab::Projector,
+                Err(rejected()),
+            ),
+            &mut closed_shared,
+        );
+        assert!(
+            closed_shared
+                .notices
+                .at(Place::ProjectorEditor)
+                .next()
+                .is_none()
+        );
+        let settings_notices: Vec<_> = closed_shared
+            .notices
+            .at(Place::SettingsTab(SettingsTab::Projector))
+            .collect();
+        assert_eq!(settings_notices.len(), 1);
+        assert_eq!(settings_notices[0].level, Level::Error);
+        assert!(settings_notices[0].title.contains("rejected"));
+    }
+
+    #[test]
+    fn projector_save_success_stays_in_settings_when_the_editor_is_closed() {
+        let mut settings = settings_with(profile_with_mode());
+        let mut shared = Shared::default();
+        assert!(!settings.projector_tab.is_editor_open());
+
+        let _ = settings.update(
+            done(
+                "Projector settings saved.",
+                "projector.save",
+                SettingsTab::Projector,
+                Ok(()),
+            ),
+            &mut shared,
+        );
+
+        assert!(shared.notices.at(Place::ProjectorEditor).next().is_none());
+        let toasts: Vec<_> = shared.notices.toasts(Origin::Settings).collect();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].level, Level::Success);
+        assert_eq!(toasts[0].title, "Projector settings saved.");
     }
 }

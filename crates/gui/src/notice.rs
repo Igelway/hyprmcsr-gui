@@ -78,7 +78,7 @@ pub enum Origin {
     Settings,
 }
 
-/// Where inside the originating window the notice is shown.
+/// Where the notice is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// Corner overlay for feedback without a natural inline place.
@@ -87,6 +87,8 @@ pub enum Place {
     MainSession,
     /// Above the body of a specific Settings tab.
     SettingsTab(SettingsTab),
+    /// Corner overlay of the separate Projector editor window.
+    ProjectorEditor,
 }
 
 #[derive(Debug, Clone)]
@@ -185,6 +187,11 @@ impl Notices {
         self.items
             .iter()
             .filter(move |notice| notice.place == place)
+    }
+
+    pub fn toasts(&self, origin: Origin) -> impl Iterator<Item = &Notice> {
+        self.in_window(origin)
+            .filter(|notice| notice.place == Place::Toast)
     }
 }
 

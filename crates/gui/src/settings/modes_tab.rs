@@ -1241,6 +1241,7 @@ mod tests {
             ],
             background: Some("/home/player/bg.png".into()),
             custom: Vec::new(),
+            flow: None,
             extra: BTreeMap::from([("future".into(), json!(1))]),
         };
         let mode = ModeConfig {

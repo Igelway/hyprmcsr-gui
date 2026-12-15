@@ -410,9 +410,10 @@ A mode owns its complete projector state with
 
 `widgets` is the draw order and the widget selection. Each entry names a
 built-in or a custom widget and carries its own position and size fields
-(see the field table below). `background` is a per-mode PNG drawn behind that
-mode's widgets, aspect-fit with black letterbox bars; it is never stretched,
-only PNG is read, and a missing or broken file is ignored by the viewer.
+(see the field table below). `background` is a per-mode image drawn behind that
+mode's widgets, aspect-fit with black letterbox bars; it is never stretched.
+PNG, JPG/JPEG, WebP and BMP are read, and a missing or broken file is ignored
+by the viewer.
 `custom` holds the mode's extra widget definitions. A new custom widget is
 added to `custom` unchecked: it stays out of `widgets` (and is not shown) until
 it is enabled in the widget checklist, and once enabled it joins the automatic
@@ -439,20 +440,32 @@ overlay over Settings): the projector editor for placement/output size and the
 region picker for the source crop, placement and custom widgets. The region
 picker is not reachable from inside the projector editor, so there is no second
 entry point. The region picker is the **only** place to create, rename,
-duplicate or delete a custom widget and to edit its `src`, placement, `cursor`
-and `overlayWidth`, and it can remove a custom widget from the mode. Built-in
+duplicate or delete a custom widget and to edit its `src`, placement and
+`overlayWidth`, and it can remove a custom widget from the mode. Built-in
 preset widgets cannot be deleted there; toggle them in the projector editor's
 widget selection instead. Its **Edit widget** dropdown lists every shown widget
 plus every custom definition, including one that is currently unchecked and
 therefore not in the mode's widget list; `game` stays fixed. The projector
-editor keeps only widget selection, the template, placement/size and the
-per-widget `src`/`anchor`/`offset`/`zoom` details. `game` is centred and blocked in the picker, so its `cursor` stays an
-editor-only capture option. The tab itself shows no inline preview, no layout
-selector, no background field and no custom-widget form; those moved into the
-two windows to keep the tab short. `projectorLayout` still exists in the schema
-and is still edited in the projector editor. The **Save projector settings**
-action is a sticky footer so it stays visible while the page scrolls.
+editor keeps widget selection, the template, background and placement controls.
+Manual mode places widgets freely with an explicit top-left `anchor`, `offset`
+and `size`; the selected-widget panel edits position and size and can lock the
+aspect ratio. While locked, the exact width:height ratio is stored per widget
+as `manualAspectRatio` (a `[width, height]` pair in the widget's extra map) so
+repeated resizes and Enter in either size field derive the other axis from that
+ratio without drifting. Manual mode exposes the grid/edge snap toggle, which
+applies to both moves and corner resizes. The mode persists `manualMode` in its extra map and
+writes no token flow, so the runtime uses the anchored placement path;
+switching back to tiles discards the manual positions and sizes. `game` stays
+centred and blocked in
+the picker. The tab itself shows no inline preview, no layout selector, no
+background field and no custom-widget form; those moved into the two windows to
+keep the tab short. `projectorLayout` still exists in the schema and is still
+edited in the projector editor. The **Save projector settings** action is a
+sticky footer so it stays visible while the page scrolls.
 
+The editor offers the read-only **Boat Eye** and **Compact** templates; the
+older **Default** and **Tall** shapes are still recognized for existing
+profiles and Boat Eye/Tall flow sync, but are no longer offered as buttons.
 Selecting a template is a deterministic starting point: it rebuilds the mode's
 `widgets` from the template defaults and discards any prior per-widget `src`,
 `anchor`, `offset`, `zoom` or `size` override, so the same template produces the
@@ -467,9 +480,10 @@ normal window, not always-on-top. A custom widget created in the region picker
 starts unchecked; enable it in the checklist and it joins the automatic layout
 until a drag (or an explicit anchor in the picker) pins it. Opening it again focuses the existing window
 instead of opening a second one. Drag widgets to move them, drag a corner
-handle or type a width/height to change the output size. Resizing keeps the
-widget's current width:height ratio: one axis drives the other, so a box is
-never stretched. It never edits `src` (the crop); it only changes the output
+handle or type a width/height to change the output size. Outside manual mode
+resizing keeps the widget's current width:height ratio; in manual mode it does
+so while **Lock aspect ratio** is checked and resizes both axes independently
+otherwise. It never edits `src` (the crop); it only changes the output
 size, which is stored as an explicit `size` in 1-pixel steps (the viewer can
 draw fractional magnification). `game` is shown as a fixed, centred widget and
 cannot be moved or resized; its size follows the mode geometry. Every other
@@ -479,9 +493,9 @@ honours over the computed panel (the panel is not squared off by the resize).
 Without such an override an explicit `anchor`/`offset` only moves the computed
 panel, so it never falls back to the raw 30×1300 strip. The pie keeps its
 current 1:2 ratio. Creating, renaming, duplicating and deleting custom widgets,
-and editing their `cursor`/`overlayWidth`, live in the region picker; the editor
-keeps custom widgets in its widget checklist and per-widget detail fields but
-offers no separate custom-widget form. Every widget the core places is drawn at
+and editing their `overlayWidth`, live in the region picker; the editor
+keeps custom widgets in its widget checklist but offers no separate
+custom-widget form. Every widget the core places is drawn at
 the exact `widget_specs` + `place` result
 (same `dst`, target size and source size); the editor has no separate preview
 cascade and no built-in size table of its own. A widget the core drops (it does
@@ -494,21 +508,19 @@ compression (`30x1300` -> `616x810` at 1080p) and the pie's fractional size.
 
 The editor keeps two resolutions apart. **Session** is the game window/source
 geometry; **Output** is the projector monitor from the Output section, where the
-panes land. It shows both, for example `Session 1920×1080 · Output 2560×1440`.
-The session resolution defaults from, in order: an explicit pixel
-`modeSwitch.*.size`, the running game window's geometry, the game monitor's
-**Session layout** mode under Monitors, the game monitor's current mode, and
-only then the output. The session size therefore never silently becomes the
-projector output. The output resolution likewise prefers that output's Session
-layout mode over its current/restore desktop mode, so a 1080p session on a
-1440p-capable monitor previews 1080p instead of the 1440p desktop mode. Because
-the game monitor can still run a 1440p desktop mode while the session is 1080p,
-the editor also has an explicit session width×height control; its **Apply**
-button sets a UI-local preview override and **Auto** clears it. That override
-is preview-only: it is never written into the mode or profile, and `Save` does
-not persist it. The runtime still reads `guiScale` from `options.txt`, the
-editor exposes no GUI-scale control, and no editor setting is written into the
-mode. The background
+panes land. The session resolution is inspected and derived in this order: an
+explicit pixel `modeSwitch.*.size`, the running game window's geometry, the game
+monitor's **Session layout** mode under Monitors, the game monitor's current
+mode, and only then the output. The session size therefore never silently
+becomes the projector output. The output resolution likewise prefers that
+output's Session layout mode over its current/restore desktop mode, so a 1080p
+session on a 1440p-capable monitor previews 1080p instead of the 1440p desktop
+mode. The region picker shows the derived session sizes (`Session W×H · GUI
+scale s`); the GUI has no session width×height controls. A UI-local session
+override exists only internally for tests and is never written into the mode or
+profile, and `Save` does not persist it. The runtime still reads `guiScale` from
+`options.txt`, the editor exposes no GUI-scale control, and no editor setting is
+written into the mode. The background
 `Choose...` button uses the desktop's file dialog (`kdialog` on KDE, otherwise
 `zenity`/`qarma`/`matedialog` when present) and falls back to the in-app
 picker, which stays inside the editor window.
@@ -794,9 +806,10 @@ effective placement comes from the matching `widgets` entry's `anchor` and
 explicit anchor pins it. Unknown widget names, `zoom` or `size` values below 1
 and empty `src` rects are configuration errors, reported like profile errors. `size` wins over `zoom` when both are present; the editor
 writes `size` for a fine resize and clears the entry's `zoom`. In the GUI,
-`overlayWidth` and `cursor` are edited in the region picker (the only custom
-widget editor); `game`'s `cursor` is edited in the projector editor because the
-picker does not touch `game`.
+`overlayWidth` is edited in the region picker (the only custom widget editor).
+The `cursor` field remains supported in the profile schema, and existing
+non-`None` values are preserved, not forcibly reset. The GUI exposes no pointer
+option and creates new custom widgets with `cursor: None`.
 
 The `eyeZoom` ruler is generated for the pane's target size: one box per
 magnified source column, alternating pink/light blue, labels 1..12 per side and
