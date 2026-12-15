@@ -1005,7 +1005,7 @@ fn resolve_dock_with_locked_target(
         }
     }
     FlowDropTarget::Blocked {
-        reason: "Position ist gesperrt – keine gültige Seite neben dem Hindernis.".to_string(),
+        reason: "Position is locked – no valid side beside the obstacle.".to_string(),
     }
 }
 
@@ -1113,13 +1113,13 @@ pub fn flow_drop_target_with_modifiers(
 ) -> FlowDropTarget {
     let Some(dragged_loc) = flow_token_location(flow, dragged_uid) else {
         return FlowDropTarget::Blocked {
-            reason: format!("Token nicht gefunden: {dragged_uid}"),
+            reason: format!("Token not found: {dragged_uid}"),
         };
     };
     let dragged_token = &flow.zones[&dragged_loc.0][dragged_loc.1][dragged_loc.2];
     if dragged_token.locks.position {
         return FlowDropTarget::Blocked {
-            reason: "Position ist gesperrt – erst entsperren.".to_string(),
+            reason: "Position is locked – unlock it first.".to_string(),
         };
     }
     let output_w = layout.metrics.output_w as f64;
@@ -1132,7 +1132,7 @@ pub fn flow_drop_target_with_modifiers(
         || pointer.1 > output_h
     {
         return FlowDropTarget::Blocked {
-            reason: "Zeiger außerhalb des Screens.".to_string(),
+            reason: "Pointer outside the screen.".to_string(),
         };
     }
     let is_dragged = |placement: &FlowPlacement| {
@@ -1176,7 +1176,7 @@ pub fn flow_drop_target_with_modifiers(
         if let Some((_, placement)) = gap_hit {
             let Some(target_uid) = flow_placement_target_id(flow, placement) else {
                 return FlowDropTarget::Blocked {
-                    reason: "Ziel-Token nicht gefunden.".to_string(),
+                    reason: "Target token not found.".to_string(),
                 };
             };
             return FlowDropTarget::Gap {
@@ -1213,7 +1213,7 @@ pub fn flow_drop_target_with_modifiers(
         if let Some((_, placement)) = swap_hit {
             let Some(target_uid) = flow_placement_target_id(flow, placement) else {
                 return FlowDropTarget::Blocked {
-                    reason: "Ziel-Token nicht gefunden.".to_string(),
+                    reason: "Target token not found.".to_string(),
                 };
             };
             return FlowDropTarget::Swap { target_uid };
@@ -1236,12 +1236,12 @@ pub fn flow_drop_target_with_modifiers(
     if let Some((_, placement)) = hit {
         let Some(target_uid) = flow_placement_target_id(flow, placement) else {
             return FlowDropTarget::Blocked {
-                reason: "Ziel-Token nicht gefunden.".to_string(),
+                reason: "Target token not found.".to_string(),
             };
         };
         let Some((_, _, _, target_token)) = flow_placement_location(flow, placement) else {
             return FlowDropTarget::Blocked {
-                reason: "Ziel-Token nicht gefunden.".to_string(),
+                reason: "Target token not found.".to_string(),
             };
         };
         let center_x = placement.rect.x as f64 + placement.rect.w as f64 / 2.0;
@@ -1300,7 +1300,7 @@ pub fn flow_drop_target_with_modifiers(
     }
     let Some(zone) = zone else {
         return FlowDropTarget::Blocked {
-            reason: "Keine aktive Zone gefunden.".to_string(),
+            reason: "No active zone found.".to_string(),
         };
     };
 
@@ -1401,7 +1401,7 @@ pub fn flow_drop_target_with_modifiers(
         };
         let Some(target_uid) = flow_placement_target_id(flow, target) else {
             return FlowDropTarget::Blocked {
-                reason: "Ziel-Token nicht gefunden.".to_string(),
+                reason: "Target token not found.".to_string(),
             };
         };
         if target_uid == dragged_uid {
@@ -1409,7 +1409,7 @@ pub fn flow_drop_target_with_modifiers(
         }
         let Some((_, _, _, target_token)) = flow_placement_location(flow, target) else {
             return FlowDropTarget::Blocked {
-                reason: "Ziel-Token nicht gefunden.".to_string(),
+                reason: "Target token not found.".to_string(),
             };
         };
         return resolve_dock_with_locked_target(
@@ -1556,13 +1556,13 @@ fn set_flow_token_at(
     let rows = flow
         .zones
         .get_mut(zone)
-        .ok_or_else(|| format!("Zone nicht gefunden: {zone}"))?;
+        .ok_or_else(|| format!("Zone not found: {zone}"))?;
     let row = rows
         .get_mut(row_index)
-        .ok_or_else(|| format!("Zeile nicht gefunden: {row_index}"))?;
+        .ok_or_else(|| format!("Row not found: {row_index}"))?;
     let cell = row
         .get_mut(col_index)
-        .ok_or_else(|| format!("Spalte nicht gefunden: {col_index}"))?;
+        .ok_or_else(|| format!("Column not found: {col_index}"))?;
     *cell = token;
     Ok(())
 }
@@ -1576,13 +1576,13 @@ pub fn apply_flow_drop(
     target: &FlowDropTarget,
 ) -> Result<bool, String> {
     let Some(dragged_loc) = flow_token_location(flow, dragged_uid) else {
-        return Err(format!("Token nicht gefunden: {dragged_uid}"));
+        return Err(format!("Token not found: {dragged_uid}"));
     };
     if flow.zones[&dragged_loc.0][dragged_loc.1][dragged_loc.2]
         .locks
         .position
     {
-        return Err("Position ist gesperrt – erst entsperren.".to_string());
+        return Err("Position is locked – unlock it first.".to_string());
     }
     if let FlowDropTarget::Swap { target_uid } = target {
         if target_uid == dragged_uid {
@@ -1597,13 +1597,13 @@ pub fn apply_flow_drop(
         FlowDropTarget::Gap { zone, .. } => zone.clone(),
         FlowDropTarget::Swap { target_uid } => {
             let Some((zone, _, _)) = resolve_token_ref(flow, target_uid) else {
-                return Err(format!("Ziel nicht gefunden: {target_uid}"));
+                return Err(format!("Target not found: {target_uid}"));
             };
             zone
         }
     };
     if !ALL_ZONE_KEYS.contains(&target_zone.as_str()) {
-        return Err(format!("Unbekannte Zone: {target_zone}"));
+        return Err(format!("Unknown zone: {target_zone}"));
     }
     if let FlowDropTarget::Dock { target_uid, .. } = target {
         if target_uid == dragged_uid {
@@ -1611,13 +1611,13 @@ pub fn apply_flow_drop(
         }
     }
     let Some(orientation) = orientation_for_zone(&target_zone) else {
-        return Err(format!("Unbekannte Zone: {target_zone}"));
+        return Err(format!("Unknown zone: {target_zone}"));
     };
     let original_norm = normalized_zones(&flow.zones);
     let mut next = migrate_flow_to_orientation(flow, orientation);
     cleanup_flow_zones(&mut next);
     let Some((source_zone, source_row, source_col)) = resolve_token_ref(&next, dragged_uid) else {
-        return Err(format!("Token nicht gefunden: {dragged_uid}"));
+        return Err(format!("Token not found: {dragged_uid}"));
     };
     match target {
         FlowDropTarget::Gap { target_uid, .. } => {
@@ -1627,15 +1627,15 @@ pub fn apply_flow_drop(
                 .and_then(|rows| rows.get(source_row))
                 .and_then(|row| row.get(source_col))
                 .cloned()
-                .ok_or_else(|| format!("Token nicht gefunden: {dragged_uid}"))?;
+                .ok_or_else(|| format!("Token not found: {dragged_uid}"))?;
             if dragged_token.kind != FlowTokenKind::Widget {
-                return Err("Nur Widgets können eine Lücke füllen.".to_string());
+                return Err("Only widgets can fill a gap.".to_string());
             }
             let Some((gap_zone, gap_row, gap_col)) = resolve_token_ref(&next, target_uid) else {
-                return Err(format!("Ziel nicht gefunden: {target_uid}"));
+                return Err(format!("Target not found: {target_uid}"));
             };
             if gap_zone == source_zone && gap_row == source_row && gap_col == source_col {
-                return Err(format!("Ziel ist keine Lücke: {target_uid}"));
+                return Err(format!("Target is not a gap: {target_uid}"));
             }
             let target_gap = next
                 .zones
@@ -1643,9 +1643,9 @@ pub fn apply_flow_drop(
                 .and_then(|rows| rows.get(gap_row))
                 .and_then(|row| row.get(gap_col))
                 .cloned()
-                .ok_or_else(|| format!("Ziel nicht gefunden: {target_uid}"))?;
+                .ok_or_else(|| format!("Target not found: {target_uid}"))?;
             if target_gap.kind != FlowTokenKind::Gap {
-                return Err(format!("Ziel ist keine Lücke: {target_uid}"));
+                return Err(format!("Target is not a gap: {target_uid}"));
             }
             let mut incoming = dragged_token;
             if target_gap.locks.size {
@@ -1665,7 +1665,7 @@ pub fn apply_flow_drop(
         FlowDropTarget::Swap { target_uid } => {
             let Some((target_zone, target_row, target_col)) = resolve_token_ref(&next, target_uid)
             else {
-                return Err(format!("Ziel nicht gefunden: {target_uid}"));
+                return Err(format!("Target not found: {target_uid}"));
             };
             if source_zone == target_zone && source_row == target_row && source_col == target_col {
                 return Ok(false);
@@ -1676,11 +1676,9 @@ pub fn apply_flow_drop(
                 .and_then(|rows| rows.get(target_row))
                 .and_then(|row| row.get(target_col))
                 .cloned()
-                .ok_or_else(|| format!("Ziel nicht gefunden: {target_uid}"))?;
+                .ok_or_else(|| format!("Target not found: {target_uid}"))?;
             if target_token.locks.position {
-                return Err(
-                    "Position ist gesperrt – Token kann nicht getauscht werden.".to_string()
-                );
+                return Err("Position is locked – token cannot be swapped.".to_string());
             }
             let source_token = next
                 .zones
@@ -1688,9 +1686,9 @@ pub fn apply_flow_drop(
                 .and_then(|rows| rows.get(source_row))
                 .and_then(|row| row.get(source_col))
                 .cloned()
-                .ok_or_else(|| format!("Token nicht gefunden: {dragged_uid}"))?;
+                .ok_or_else(|| format!("Token not found: {dragged_uid}"))?;
             if source_token.locks.position {
-                return Err("Position ist gesperrt – erst entsperren.".to_string());
+                return Err("Position is locked – unlock it first.".to_string());
             }
             set_flow_token_at(
                 &mut next,
@@ -1721,7 +1719,7 @@ pub fn apply_flow_drop(
         .is_some_and(|row| row.len() == 1);
     let Some(moved_token) = remove_flow_token_at(&mut next, &source_zone, source_row, source_col)
     else {
-        return Err(format!("Token nicht gefunden: {dragged_uid}"));
+        return Err(format!("Token not found: {dragged_uid}"));
     };
     match target {
         FlowDropTarget::Dock {
@@ -1729,13 +1727,13 @@ pub fn apply_flow_drop(
         } => {
             let Some((target_zone, target_row, target_col)) = resolve_token_ref(&next, target_uid)
             else {
-                return Err(format!("Ziel nicht gefunden: {target_uid}"));
+                return Err(format!("Target not found: {target_uid}"));
             };
             let Some(rows) = next.zones.get_mut(&target_zone) else {
-                return Err(format!("Zone nicht gefunden: {target_zone}"));
+                return Err(format!("Zone not found: {target_zone}"));
             };
             let Some(row) = rows.get_mut(target_row) else {
-                return Err(format!("Zeile nicht gefunden: {target_row}"));
+                return Err(format!("Row not found: {target_row}"));
             };
             let col = match side {
                 FlowDropSide::Before => target_col.min(row.len()),
@@ -2956,10 +2954,10 @@ fn detect_conflicts(
         let out_of_screen =
             rect.x < 0.0 || rect.y < 0.0 || rect.right() > geo.sw || rect.bottom() > geo.sh;
         if overlaps_game {
-            reasons.push("überlappt game-Band".to_string());
+            reasons.push("overlaps game band".to_string());
         }
         if out_of_screen {
-            reasons.push("außerhalb des Screens".to_string());
+            reasons.push("outside the screen".to_string());
         }
         if guided && (placement.zone == "left" || placement.zone == "right") {
             let (w, h) = shared_guide_avail(&placement.zone, geo);
@@ -2983,7 +2981,7 @@ fn detect_conflicts(
                 || rect.y < 0.0
                 || rect.bottom() > geo.sh;
             if outside {
-                reasons.push("liegt außerhalb der Guide-/Zonenfläche".to_string());
+                reasons.push("outside the guide/zone area".to_string());
             }
         }
         if FIELD_ZONE_KEYS.contains(&placement.zone.as_str()) {
@@ -2993,7 +2991,7 @@ fn detect_conflicts(
                 || rect.y < field.y - 0.5
                 || rect.bottom() > field.bottom() + 0.5;
             if outside {
-                reasons.push("liegt außerhalb des Feldes".to_string());
+                reasons.push("outside the field".to_string());
             }
         }
         if reasons.is_empty() {
@@ -3012,7 +3010,7 @@ fn detect_conflicts(
             out_of_screen,
             unplaced: false,
             message: format!(
-                "Konflikt: {} ({}) {} (nicht verschoben)",
+                "Conflict: {} ({}) {} (not moved)",
                 placement.widget,
                 placement.zone,
                 reasons.join(" / ")
@@ -3039,9 +3037,9 @@ fn detect_conflicts(
                 overlaps_game: false,
                 out_of_screen: false,
                 unplaced: false,
-                reasons: vec![format!("überlappt {} ({})", b.widget, b.zone)],
+                reasons: vec![format!("overlaps {} ({})", b.widget, b.zone)],
                 message: format!(
-                    "Konflikt: {} ({}) überlappt {} ({}) (Token-Überlappung)",
+                    "Conflict: {} ({}) overlaps {} ({}) (token overlap)",
                     a.widget, a.zone, b.widget, b.zone
                 ),
             });
@@ -3060,9 +3058,9 @@ fn detect_conflicts(
             overlaps_game: false,
             out_of_screen: false,
             unplaced: true,
-            reasons: vec!["kein freier Platz (Hindernis)".to_string()],
+            reasons: vec!["no free space (obstacle)".to_string()],
             message: format!(
-                "Konflikt: {} ({}) kein freier Platz (Hindernis) – lokal nicht platziert",
+                "Conflict: {} ({}) no free space (obstacle) – not placed locally",
                 placement.widget, placement.zone
             ),
         });
@@ -3116,7 +3114,8 @@ fn layout_engine(
     let mut warnings = Vec::new();
     if geo.side_score <= 0.0 && geo.field_score <= 0.0 {
         warnings.push(
-            "Weder Seiten-Spalten noch 2×3-Felder nutzbar – Spiel-Fenster bedeckt den Screen; Fallback/Konflikt sichtbar."
+            "Neither side columns nor 2×3 fields are usable – the game window covers the screen; \
+             fallback/conflict visible."
                 .to_string(),
         );
     }
@@ -3150,7 +3149,8 @@ fn layout_engine(
             let Some((zone, row_index, col_index, _)) = find_largest_token(&zones, &available)
             else {
                 warnings.push(
-                    "Geschützte Token (Position/Größe gesperrt) passen nicht mit f≥MIN_SLOT_SCALE – nicht gedroppt/verändert; Konflikt sichtbar."
+                    "Protected tokens (position/size locked) do not fit with f≥MIN_SLOT_SCALE – \
+                     not dropped/changed; conflict visible."
                         .to_string(),
                 );
                 break;
@@ -3186,7 +3186,7 @@ fn layout_engine(
                 ));
             } else {
                 warnings.push(format!(
-                    "Lücke ({}) does not fit in mode {}",
+                    "Gap ({}) does not fit in mode {}",
                     node.token.widget, mode
                 ));
             }
@@ -3487,28 +3487,28 @@ pub fn resize_flow_token(
     target_output: (f64, f64),
 ) -> Result<bool, String> {
     let Some((zone, row, col)) = flow_token_location(flow, uid) else {
-        return Err(format!("Token nicht gefunden: {uid}"));
+        return Err(format!("Token not found: {uid}"));
     };
     let token = &flow.zones[&zone][row][col];
     if token.kind != FlowTokenKind::Widget {
-        return Err("Nur Widgets können skaliert werden.".to_string());
+        return Err("Only widgets can be resized.".to_string());
     }
     if token.locks.position {
-        return Err("Position ist gesperrt – erst entsperren.".to_string());
+        return Err("Position is locked – unlock it first.".to_string());
     }
     if token.locks.size {
-        return Err("Größe ist gesperrt – erst entsperren.".to_string());
+        return Err("Size is locked – unlock it first.".to_string());
     }
     if !target_output.0.is_finite()
         || !target_output.1.is_finite()
         || target_output.0 <= 0.0
         || target_output.1 <= 0.0
     {
-        return Err("Zielgröße muss positiv und endlich sein.".to_string());
+        return Err("Target size must be positive and finite.".to_string());
     }
     let scale = layout.metrics.scale;
     if !scale.is_finite() || scale <= 0.0 {
-        return Err("Layout-Skalierung ist ungültig.".to_string());
+        return Err("Layout scale is invalid.".to_string());
     }
     let current = layout
         .placements
@@ -3527,7 +3527,7 @@ pub fn resize_flow_token(
                 .or_else(|| widget_base(&token.widget).map(|base| (base.0 * scale, base.1 * scale)))
         })
         .filter(|(w, h)| *w > 0.0 && *h > 0.0 && w.is_finite() && h.is_finite())
-        .ok_or_else(|| format!("Aktuelle Größe nicht verfügbar: {uid}"))?;
+        .ok_or_else(|| format!("Current size not available: {uid}"))?;
     let sx = target_output.0 / current.0;
     let sy = target_output.1 / current.1;
     let raw_scale = if (sx - 1.0).abs() >= (sy - 1.0).abs() {
@@ -3560,7 +3560,7 @@ pub fn resize_flow_token(
         .get_mut(&zone)
         .and_then(|rows| rows.get_mut(row))
         .and_then(|row| row.get_mut(col))
-        .ok_or_else(|| format!("Token nicht gefunden: {uid}"))?;
+        .ok_or_else(|| format!("Token not found: {uid}"))?;
     target.size = Some(logical);
     validate_flow(&next)?;
     *flow = next;
@@ -3570,14 +3570,14 @@ pub fn resize_flow_token(
 /// Clear a token's custom size so it returns to its natural widget base size.
 pub fn reset_flow_token_size(flow: &mut ProjectorFlow, uid: &str) -> Result<bool, String> {
     let Some((zone, row, col)) = flow_token_location(flow, uid) else {
-        return Err(format!("Token nicht gefunden: {uid}"));
+        return Err(format!("Token not found: {uid}"));
     };
     let token = &flow.zones[&zone][row][col];
     if token.locks.position {
-        return Err("Position ist gesperrt – erst entsperren.".to_string());
+        return Err("Position is locked – unlock it first.".to_string());
     }
     if token.locks.size {
-        return Err("Größe ist gesperrt – erst entsperren.".to_string());
+        return Err("Size is locked – unlock it first.".to_string());
     }
     if token.size.is_none() {
         return Ok(false);
@@ -3588,7 +3588,7 @@ pub fn reset_flow_token_size(flow: &mut ProjectorFlow, uid: &str) -> Result<bool
         .get_mut(&zone)
         .and_then(|rows| rows.get_mut(row))
         .and_then(|row| row.get_mut(col))
-        .ok_or_else(|| format!("Token nicht gefunden: {uid}"))?;
+        .ok_or_else(|| format!("Token not found: {uid}"))?;
     target.size = None;
     validate_flow(&next)?;
     *flow = next;
@@ -4544,7 +4544,7 @@ mod tests {
             layout
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("kein freier Platz (Hindernis)"))
+                .any(|warning| warning.contains("no free space (obstacle)"))
         );
         let (panes, _) = place_with_flow(
             "wide",
@@ -5469,7 +5469,7 @@ mod tests {
         assert_eq!(
             target,
             FlowDropTarget::Blocked {
-                reason: "Position ist gesperrt – erst entsperren.".to_string(),
+                reason: "Position is locked – unlock it first.".to_string(),
             }
         );
         assert!(apply_flow_drop(&mut flow, "cCounter", &target).is_err());
@@ -5509,8 +5509,7 @@ mod tests {
         assert_eq!(
             target,
             FlowDropTarget::Blocked {
-                reason: "Position ist gesperrt – keine gültige Seite neben dem Hindernis."
-                    .to_string(),
+                reason: "Position is locked – no valid side beside the obstacle.".to_string(),
             }
         );
         assert!(apply_flow_drop(&mut flow2, "coords", &target).is_err());
@@ -5718,7 +5717,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(err.contains("Lücke"));
+        assert!(err.contains("gap"));
         assert_eq!(flow, before);
         let err = apply_flow_drop(
             &mut flow,
@@ -5729,7 +5728,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(err, "Nur Widgets können eine Lücke füllen.");
+        assert_eq!(err, "Only widgets can fill a gap.");
         assert_eq!(flow, before);
 
         let mut locked = default_boat_flow();
@@ -5744,7 +5743,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(err.contains("gesperrt"));
+        assert!(err.contains("locked"));
         assert_eq!(locked, before_locked);
     }
 
@@ -5864,7 +5863,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(err.contains("gesperrt"));
+        assert!(err.contains("locked"));
         assert_eq!(flow, before);
 
         let mut flow2 = default_boat_flow();
@@ -5885,7 +5884,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(err.contains("gesperrt"));
+        assert!(err.contains("locked"));
         assert_eq!(flow2, before2);
     }
 
@@ -5937,8 +5936,7 @@ mod tests {
         assert_eq!(
             blocked,
             FlowDropTarget::Blocked {
-                reason: "Position ist gesperrt – keine gültige Seite neben dem Hindernis."
-                    .to_string(),
+                reason: "Position is locked – no valid side beside the obstacle.".to_string(),
             }
         );
         assert_eq!(flow, before_flow);
@@ -5969,8 +5967,7 @@ mod tests {
         assert_eq!(
             blocked_left,
             FlowDropTarget::Blocked {
-                reason: "Position ist gesperrt – keine gültige Seite neben dem Hindernis."
-                    .to_string(),
+                reason: "Position is locked – no valid side beside the obstacle.".to_string(),
             }
         );
         assert!(apply_flow_drop(&mut flow_left, "piePercent", &blocked_left).is_err());
@@ -6427,11 +6424,11 @@ mod tests {
         token_mut(&mut flow, "cCounter").locks.position = true;
         assert_eq!(
             resize_flow_token(&mut flow, &layout_resized, "cCounter", (470.0, 70.0)).unwrap_err(),
-            "Position ist gesperrt – erst entsperren."
+            "Position is locked – unlock it first."
         );
         assert_eq!(
             reset_flow_token_size(&mut flow, "cCounter").unwrap_err(),
-            "Position ist gesperrt – erst entsperren."
+            "Position is locked – unlock it first."
         );
         assert_eq!(
             token_mut(&mut flow, "cCounter").size,
@@ -6445,11 +6442,11 @@ mod tests {
         assert_eq!((rect.w, rect.h), (470, 70));
         assert_eq!(
             resize_flow_token(&mut flow, &frozen, "cCounter", (500.0, 74.0)).unwrap_err(),
-            "Größe ist gesperrt – erst entsperren."
+            "Size is locked – unlock it first."
         );
         assert_eq!(
             reset_flow_token_size(&mut flow, "cCounter").unwrap_err(),
-            "Größe ist gesperrt – erst entsperren."
+            "Size is locked – unlock it first."
         );
         token_mut(&mut flow, "cCounter").locks.size = false;
         assert_eq!(
@@ -6472,7 +6469,7 @@ mod tests {
         let gap_layout = layout_for(&gap_flow, monitor, game, window);
         assert_eq!(
             resize_flow_token(&mut gap_flow, &gap_layout, "gap-slot", (100.0, 100.0)).unwrap_err(),
-            "Nur Widgets können skaliert werden."
+            "Only widgets can be resized."
         );
         gap_flow.zones.get_mut("right").unwrap()[3][1].locks.size = true;
         assert!(reset_flow_token_size(&mut gap_flow, "gap-slot").is_err());

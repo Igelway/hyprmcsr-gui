@@ -33,7 +33,7 @@ struct Tex {
 }
 
 #[derive(Clone, Copy)]
-struct PngTex {
+struct ImageTex {
     id: u32,
     size: (u32, u32),
 }
@@ -48,7 +48,7 @@ pub struct Gfx {
     /// Generated EyeZoom rulers, keyed by target size, source width,
     /// `overlayWidth` and box height; regenerated when any of those changes.
     eyezooms: HashMap<(u32, u32, u32, u32, u32), u32>,
-    pngs: HashMap<String, Option<PngTex>>,
+    images: HashMap<String, Option<ImageTex>>,
 }
 
 const VS: &str =
@@ -120,36 +120,37 @@ fn upload_texture(width: u32, height: u32, format: u32, pixels: &[u8]) -> u32 {
     t
 }
 
-fn load_overlay(path: &str) -> Option<PngTex> {
-    let Ok(file) = std::fs::File::open(path) else {
-        eprintln!("cannot open overlay {path:?}");
-        return None;
-    };
-    let dec = png::Decoder::new(std::io::BufReader::new(file));
-    let Ok(mut r) = dec.read_info() else {
-        eprintln!("cannot read overlay {path:?}");
-        return None;
-    };
-    let Some(size) = r.output_buffer_size() else {
-        eprintln!("overlay {path:?} is too large");
-        return None;
-    };
-    let mut buf = vec![0; size];
-    let Ok(info) = r.next_frame(&mut buf) else {
-        eprintln!("cannot decode overlay {path:?}");
-        return None;
-    };
-    let fmt = match info.color_type {
-        png::ColorType::Rgba => gl::RGBA,
-        png::ColorType::Rgb => gl::RGB,
-        _ => {
-            eprintln!("overlay {path:?} must be RGB or RGBA");
+fn load_overlay(path: &str) -> Option<ImageTex> {
+    let reader = match image::ImageReader::open(path) {
+        Ok(reader) => reader,
+        Err(err) => {
+            eprintln!("cannot open overlay {path:?}: {err}");
             return None;
         }
     };
-    Some(PngTex {
-        id: upload_texture(info.width, info.height, fmt, &buf),
-        size: (info.width, info.height),
+    let reader = match reader.with_guessed_format() {
+        Ok(reader) => reader,
+        Err(err) => {
+            eprintln!("cannot read overlay {path:?}: {err}");
+            return None;
+        }
+    };
+    let decoded = match reader.decode() {
+        Ok(decoded) => decoded,
+        Err(err) => {
+            eprintln!("cannot decode overlay {path:?}: {err}");
+            return None;
+        }
+    };
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        eprintln!("overlay {path:?} is empty");
+        return None;
+    }
+    Some(ImageTex {
+        id: upload_texture(width, height, gl::RGBA, rgba.as_raw()),
+        size: (width, height),
     })
 }
 
@@ -186,7 +187,7 @@ impl Gfx {
             u_rect,
             textures: Vec::new(),
             eyezooms: HashMap::new(),
-            pngs: HashMap::new(),
+            images: HashMap::new(),
         }
     }
 
@@ -238,7 +239,7 @@ impl Gfx {
     }
 
     /// Draws the panes over a black background, in list order (later panes on
-    /// top). The optional background PNG is drawn first, aspect-fit with black
+    /// top). The optional background image is drawn first, aspect-fit with black
     /// letterbox bars. Each pane gets its own viewport; drawing clips at the
     /// window edge.
     pub fn draw(&self, win: (u32, u32), panes: &[DrawPane], background: Option<(u32, u32, u32)>) {
@@ -294,12 +295,12 @@ impl Gfx {
     }
 
     /// A control-file pane's `overlay`: absent/`"none"` draws nothing,
-    /// `"eyezoom"` the per-pane Toolscreen ruler, anything else a PNG path.
+    /// `"eyezoom"` the per-pane Toolscreen ruler, anything else an image path.
     pub fn pane_overlay(&mut self, pane: &Pane) -> u32 {
         match pane.overlay.as_deref().map(str::trim) {
             None | Some("") | Some("none") => 0,
             Some("eyezoom") => self.eyezoom(pane),
-            Some(path) => self.png(path),
+            Some(path) => self.image_texture(path).map(|image| image.id).unwrap_or(0),
         }
     }
 
@@ -327,27 +328,23 @@ impl Gfx {
     }
 
     /// The control file's `background`: absent/blank draws nothing, otherwise
-    /// the PNG is loaded and cached once. A missing or broken file is logged
+    /// The image is loaded and cached once. A missing or broken file is logged
     /// and ignored, never an error.
     pub fn background(&mut self, path: Option<&str>) -> Option<(u32, u32, u32)> {
         let path = path?.trim();
         if path.is_empty() {
             return None;
         }
-        self.png_tex(path)
-            .map(|png| (png.id, png.size.0, png.size.1))
+        self.image_texture(path)
+            .map(|image| (image.id, image.size.0, image.size.1))
     }
 
-    fn png(&mut self, path: &str) -> u32 {
-        self.png_tex(path).map(|png| png.id).unwrap_or(0)
-    }
-
-    fn png_tex(&mut self, path: &str) -> Option<PngTex> {
-        if let Some(png) = self.pngs.get(path) {
-            return *png;
+    fn image_texture(&mut self, path: &str) -> Option<ImageTex> {
+        if let Some(image) = self.images.get(path) {
+            return *image;
         }
-        let png = load_overlay(path);
-        self.pngs.insert(path.to_string(), png);
-        png
+        let image = load_overlay(path);
+        self.images.insert(path.to_string(), image);
+        image
     }
 }

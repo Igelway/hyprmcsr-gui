@@ -388,7 +388,7 @@ impl App {
     pub fn view(&self, window: window::Id) -> iced::Element<'_, Message> {
         if Some(window) == self.projector_editor_id {
             self.settings
-                .projector_editor_view(self.projector_editor_size)
+                .projector_editor_view(self.projector_editor_size, &self.shared)
                 .map(Message::Settings)
         } else if Some(window) == self.region_picker_id {
             self.settings
@@ -800,8 +800,8 @@ fn settings_window_settings() -> window::Settings {
 
 fn projector_editor_window_settings() -> window::Settings {
     window::Settings {
-        size: iced::Size::new(1160.0, 800.0),
-        min_size: Some(iced::Size::new(820.0, 600.0)),
+        size: iced::Size::new(1040.0, 700.0),
+        min_size: Some(iced::Size::new(800.0, 560.0)),
         resizable: true,
         decorations: true,
         // A normal window: it is not always-on-top by default.

@@ -55,8 +55,8 @@ pub const LOCK_COMPACT_TOOLBAR_H: f64 = 30.0;
 pub const DRAG_THRESHOLD_PX: f32 = 3.0;
 /// Explicit insertion bars keep a fixed 24 screen-pixel height.
 pub const FLOW_INSERTION_BAR_PX: f64 = 24.0;
-pub const FLOW_INSERTION_TOP_LABEL: &str = "＋ Zeile oben";
-pub const FLOW_INSERTION_BOTTOM_LABEL: &str = "＋ Zeile unten";
+pub const FLOW_INSERTION_TOP_LABEL: &str = "＋ Row above";
+pub const FLOW_INSERTION_BOTTOM_LABEL: &str = "＋ Row below";
 static DASH_SEGMENTS: [f32; 2] = [5.0, 4.0];
 
 /// Metadata carried by a token box drawn from the core flow layout.
@@ -212,6 +212,12 @@ pub struct WidgetBox {
     /// stored as an explicit output size in the mode draft.
     pub movable: bool,
     pub resizable: bool,
+    /// Manual mode aspect-ratio lock: corner resizing keeps the current
+    /// width:height ratio instead of resizing both axes freely.
+    pub aspect_locked: bool,
+    /// The exact width:height ratio stored in the widget's manual aspect-lock
+    /// metadata. `None` falls back to the current box size.
+    pub aspect_ratio: Option<[f64; 2]>,
     /// Flow token metadata; `None` for the game pane and legacy layout boxes.
     pub flow: Option<FlowTokenMeta>,
 }
@@ -239,7 +245,7 @@ impl WidgetBox {
 /// User-facing label for a preview token.
 pub fn token_label(widget: &WidgetBox) -> String {
     match &widget.flow {
-        Some(flow) if flow.kind == FlowTokenKind::Gap => format!("{} (Lücke)", widget.name),
+        Some(flow) if flow.kind == FlowTokenKind::Gap => format!("{} (gap)", widget.name),
         Some(_) => widget.name.clone(),
         None if !widget.resizable => format!("{} (fixed)", widget.name),
         None => widget.name.clone(),
@@ -337,6 +343,8 @@ struct DragState {
     size: [f64; 2],
     source_size: [f64; 2],
     anchor: Option<ProjectorAnchor>,
+    aspect_locked: bool,
+    aspect_ratio: Option<[f64; 2]>,
     mapping: Mapping,
 }
 
@@ -792,7 +800,7 @@ impl ProjectorEditor {
                 if !hit.is_flow_draggable() {
                     return Some(
                         Action::publish(Message::FlowReject(
-                            "Position ist gesperrt – erst entsperren.".to_string(),
+                            "Position is locked – unlock it first.".to_string(),
                         ))
                         .and_capture(),
                     );
@@ -947,13 +955,13 @@ fn corner_positions(dst: [f64; 2], size: [f64; 2]) -> [(Corner, [f64; 2]); 4] {
     ]
 }
 
-/// German error shown when pressing a locked token's resize handle. Position
-/// and size locks use the same wording as the core resize API.
+/// Error shown when pressing a locked token's resize handle. Position locks
+/// block resizing too because the box cannot move.
 fn flow_resize_locked_reason(flow: &FlowTokenMeta) -> &'static str {
     if flow.position_locked || flow.fixed || flow.locks.position {
-        "Position ist gesperrt – erst entsperren."
+        "Position is locked – unlock it first."
     } else {
-        "Größe ist gesperrt – erst entsperren."
+        "Size is locked – unlock it first."
     }
 }
 
@@ -996,6 +1004,8 @@ impl canvas::Program<Message> for ProjectorEditor {
                         size: widget.size,
                         source_size: widget.source_size,
                         anchor: widget.anchor,
+                        aspect_locked: widget.aspect_locked,
+                        aspect_ratio: widget.aspect_ratio,
                         mapping,
                     });
                     return Some(Action::publish(Message::PreviewSelect(name)).and_capture());
@@ -1011,6 +1021,8 @@ impl canvas::Program<Message> for ProjectorEditor {
                         size: hit.size,
                         source_size: hit.source_size,
                         anchor: hit.anchor,
+                        aspect_locked: hit.aspect_locked,
+                        aspect_ratio: hit.aspect_ratio,
                         mapping,
                     });
                     Some(Action::publish(Message::PreviewSelect(name)).and_capture())
@@ -1052,10 +1064,16 @@ impl canvas::Program<Message> for ProjectorEditor {
                     DragKind::Resize(corner) => {
                         let target =
                             resize_target(corner, drag.orig_dst, drag.size, [world_x, world_y]);
-                        // One uniform factor on both axes keeps the current
-                        // width:height ratio. The target is stored as pixel
-                        // dimensions, so the size can be changed in 1-px steps.
-                        let size = scale_size(drag.size, resize_scale(drag.size, target));
+                        let size = resize_manual_size(
+                            drag.orig_dst,
+                            drag.size,
+                            corner,
+                            target,
+                            drag.aspect_locked,
+                            drag.aspect_ratio,
+                            self.monitor,
+                            self.snap,
+                        );
                         let dst = resize_dst(
                             corner,
                             drag.orig_dst,
@@ -1273,7 +1291,7 @@ impl canvas::Program<Message> for ProjectorEditor {
                 if drawn >= 10.0 {
                     let font = (drawn * 0.22).clamp(8.0, 16.0);
                     let label = if gap_source && !widget.is_flow_gap() {
-                        format!("{} (Lücke)", widget.name)
+                        format!("{} (gap)", widget.name)
                     } else {
                         token_label(widget)
                     };
@@ -1923,7 +1941,7 @@ fn draw_flow_drop(
             );
             if size.width > 40.0 && size.height > 16.0 {
                 frame.fill_text(Text {
-                    content: format!("Lücke füllen · {}", truncate_label(&target.name, 20)),
+                    content: format!("Fill gap · {}", truncate_label(&target.name, 20)),
                     position: Point::new(
                         top_left.x + size.width / 2.0,
                         top_left.y + size.height / 2.0,
@@ -1972,7 +1990,7 @@ fn draw_flow_drop(
             }
             let pointer = mapping.project(preview.pointer[0], preview.pointer[1]);
             frame.fill_text(Text {
-                content: "⇄ Tausch".to_string(),
+                content: "⇄ Swap".to_string(),
                 position: Point::new(
                     (pointer.x + 10.0).clamp(6.0, (bounds.width - 100.0).max(6.0)),
                     (pointer.y + 8.0).clamp(6.0, (bounds.height - 16.0).max(6.0)),
@@ -2037,7 +2055,7 @@ fn draw_flow_drop(
                     Point::new(rect[0] as f32, rect[1] as f32)
                 });
             let hint_at = ghost.unwrap_or(pointer);
-            let label = format!("⛔ Blockiert: {}", truncate_label(reason, 40));
+            let label = format!("⛔ Blocked: {}", truncate_label(reason, 40));
             frame.fill_text(Text {
                 content: label,
                 position: Point::new(
@@ -2252,6 +2270,7 @@ pub fn resize_scale(current: [f64; 2], raw: [f64; 2]) -> f64 {
 /// Scales the current pixel size by one factor and rounds to whole pixels.
 /// Both axes use the same factor, so the widget keeps its width:height ratio
 /// (within one pixel) while the size can be adjusted in fine steps.
+#[cfg(test)]
 pub fn scale_size(current: [f64; 2], scale: f64) -> [u32; 2] {
     let axis = |value: f64| (value.max(1.0) * scale.max(0.0)).round().clamp(1.0, 4096.0) as u32;
     [axis(current[0]), axis(current[1])]
@@ -2309,6 +2328,104 @@ pub fn resize_dst(corner: Corner, dst: [f64; 2], size: [f64; 2], new_size: [f64;
         Corner::TopRight => [fixed[0], fixed[1] - new_size[1]],
         Corner::BottomLeft => [fixed[0] - new_size[0], fixed[1]],
         Corner::BottomRight => fixed,
+    }
+}
+
+/// Snap grid and edge threshold in projector pixels for the monitor height.
+fn snap_metrics(monitor_h: f64) -> (f64, f64) {
+    (
+        (GRID_1080 * monitor_h / 1080.0).max(1.0),
+        (EDGE_SNAP_1080 * monitor_h / 1080.0).max(4.0),
+    )
+}
+
+fn resize_max_axis(corner: Corner, fixed: [f64; 2], monitor: (f64, f64)) -> [f64; 2] {
+    let width = match corner {
+        Corner::TopLeft | Corner::BottomLeft => fixed[0],
+        Corner::TopRight | Corner::BottomRight => monitor.0 - fixed[0],
+    };
+    let height = match corner {
+        Corner::TopLeft | Corner::TopRight => fixed[1],
+        Corner::BottomLeft | Corner::BottomRight => monitor.1 - fixed[1],
+    };
+    [width.clamp(1.0, 4096.0), height.clamp(1.0, 4096.0)]
+}
+
+fn snap_size_axis(raw: f64, max: f64, grid: f64, threshold: f64, snap: bool) -> f64 {
+    let raw = raw.clamp(1.0, max.max(1.0));
+    if !snap {
+        return raw.round();
+    }
+    snap_axis(raw, max.max(1.0), grid, threshold)
+        .round()
+        .max(1.0)
+}
+
+fn aspect_locked_axis(current: [f64; 2], target: [f64; 2]) -> SizeAxis {
+    let sx = if current[0] > 0.0 {
+        target[0] / current[0]
+    } else {
+        1.0
+    };
+    let sy = if current[1] > 0.0 {
+        target[1] / current[1]
+    } else {
+        1.0
+    };
+    if (sx - 1.0).abs() >= (sy - 1.0).abs() {
+        SizeAxis::Width
+    } else {
+        SizeAxis::Height
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeAxis {
+    Width,
+    Height,
+}
+
+/// Computes the new size for a manual-mode corner resize. With the aspect lock
+/// the stored exact ratio derives the other axis from the driver axis; snapping
+/// snaps that driver axis before deriving. Without the lock both axes follow
+/// the pointer and snap independently.
+#[allow(clippy::too_many_arguments)]
+pub fn resize_manual_size(
+    orig_dst: [f64; 2],
+    orig_size: [f64; 2],
+    corner: Corner,
+    target: [f64; 2],
+    aspect_locked: bool,
+    aspect_ratio: Option<[f64; 2]>,
+    monitor: (f64, f64),
+    snap: bool,
+) -> [u32; 2] {
+    let fixed = opposite_corner(corner, orig_dst, orig_size);
+    let max = resize_max_axis(corner, fixed, monitor);
+    let (grid, threshold) = snap_metrics(monitor.1);
+    if !aspect_locked {
+        return [
+            snap_size_axis(target[0], max[0], grid, threshold, snap) as u32,
+            snap_size_axis(target[1], max[1], grid, threshold, snap) as u32,
+        ];
+    }
+    let ratio = aspect_ratio
+        .filter(|ratio| ratio[0] > 0.0 && ratio[1] > 0.0)
+        .unwrap_or(orig_size);
+    let (ratio_w, ratio_h) = (ratio[0].max(0.0001), ratio[1].max(0.0001));
+    match aspect_locked_axis(orig_size, target) {
+        SizeAxis::Width => {
+            let max_width = max[0].min(max[1] * ratio_w / ratio_h).max(1.0);
+            let width = snap_size_axis(target[0], max_width, grid, threshold, snap);
+            let height = (width * ratio_h / ratio_w).round().clamp(1.0, 4096.0);
+            [width as u32, height as u32]
+        }
+        SizeAxis::Height => {
+            let max_height = max[1].min(max[0] * ratio_h / ratio_w).max(1.0);
+            let height = snap_size_axis(target[1], max_height, grid, threshold, snap);
+            let width = (height * ratio_w / ratio_h).round().clamp(1.0, 4096.0);
+            [width as u32, height as u32]
+        }
     }
 }
 
@@ -2467,8 +2584,7 @@ pub fn drag_to_override(
         monitor.0.round().max(1.0) as u32,
         monitor.1.round().max(1.0) as u32,
     );
-    let grid = (GRID_1080 * monitor.1 / 1080.0).max(1.0);
-    let threshold = (EDGE_SNAP_1080 * monitor.1 / 1080.0).max(4.0);
+    let (grid, threshold) = snap_metrics(monitor.1);
     let dst = if snap {
         snap_dst(monitor_px, target, raw, grid, threshold)
     } else {
@@ -2793,6 +2909,235 @@ mod tests {
     }
 
     #[test]
+    fn locked_manual_resize_derives_the_other_axis_from_the_exact_ratio() {
+        let monitor = (1920.0, 1080.0);
+        let dst = [100.0, 100.0];
+        let ratio = [413.0, 257.0];
+        let size = [413.0, 257.0];
+
+        let wider = resize_manual_size(
+            dst,
+            size,
+            Corner::BottomRight,
+            [700.0, 257.0],
+            true,
+            Some(ratio),
+            monitor,
+            false,
+        );
+        assert_eq!(wider, [700, 436]);
+        let taller = resize_manual_size(
+            dst,
+            size,
+            Corner::BottomRight,
+            [413.0, 800.0],
+            true,
+            Some(ratio),
+            monitor,
+            false,
+        );
+        assert_eq!(taller, [1286, 800]);
+        // Going back to the original driver width returns the original height,
+        // not a value derived from the rounded intermediate box.
+        let back = resize_manual_size(
+            dst,
+            [700.0, 436.0],
+            Corner::BottomRight,
+            [413.0, 436.0],
+            true,
+            Some(ratio),
+            monitor,
+            false,
+        );
+        assert_eq!(back, [413, 257]);
+
+        // Snapping moves the driver axis to the grid, then derives the other
+        // axis from the same stored ratio.
+        let snapped = resize_manual_size(
+            dst,
+            size,
+            Corner::BottomRight,
+            [704.0, 300.0],
+            true,
+            Some(ratio),
+            monitor,
+            true,
+        );
+        assert_eq!(snapped, [700, 436]);
+    }
+
+    #[test]
+    fn manual_resize_snaps_grid_and_edges_only_when_enabled() {
+        let monitor = (1920.0, 1080.0);
+        let dst = [100.0, 100.0];
+        let size = [300.0, 200.0];
+        let target = [417.3, 256.7];
+        assert_eq!(
+            resize_manual_size(
+                dst,
+                size,
+                Corner::BottomRight,
+                target,
+                false,
+                None,
+                monitor,
+                false,
+            ),
+            [417, 257]
+        );
+        assert_eq!(
+            resize_manual_size(
+                dst,
+                size,
+                Corner::BottomRight,
+                target,
+                false,
+                None,
+                monitor,
+                true,
+            ),
+            [420, 260]
+        );
+        // Near the monitor edge the moving corner snaps flush, keeping the
+        // opposite corner fixed.
+        assert_eq!(
+            resize_manual_size(
+                dst,
+                size,
+                Corner::BottomRight,
+                [1815.0, 975.0],
+                false,
+                None,
+                monitor,
+                true,
+            ),
+            [1820, 980]
+        );
+    }
+
+    fn manual_editor(widget: WidgetBox, snap: bool) -> ProjectorEditor {
+        ProjectorEditor {
+            monitor: (1920.0, 1080.0),
+            widgets: vec![widget],
+            not_placed: Vec::new(),
+            selected: None,
+            snap,
+            flow: None,
+            flow_cancel_epoch: 0,
+        }
+    }
+
+    fn manual_box(
+        size: [f64; 2],
+        aspect_locked: bool,
+        aspect_ratio: Option<[f64; 2]>,
+    ) -> WidgetBox {
+        WidgetBox {
+            name: "pie".into(),
+            dst: [100.0, 100.0],
+            size,
+            source_size: size,
+            anchor: None,
+            movable: true,
+            resizable: true,
+            aspect_locked,
+            aspect_ratio,
+            flow: None,
+        }
+    }
+
+    fn canvas_drag(editor: &ProjectorEditor, from: Point, to: Point) -> Message {
+        let mut state = EditorState::default();
+        let _ = update_at(editor, &mut state, &press_left(), from)
+            .unwrap()
+            .into_inner();
+        let action = update_at(editor, &mut state, &move_cursor(to), to).unwrap();
+        let (message, _, _) = action.into_inner();
+        message.expect("drag publishes a message")
+    }
+
+    #[test]
+    fn manual_canvas_move_snap_changes_the_dropped_position() {
+        let from = Point::new(150.0, 150.0);
+        let to = Point::new(253.0, 307.0);
+        let free = canvas_drag(
+            &manual_editor(manual_box([200.0, 100.0], false, None), false),
+            from,
+            to,
+        );
+        let snapped = canvas_drag(
+            &manual_editor(manual_box([200.0, 100.0], false, None), true),
+            from,
+            to,
+        );
+        let dst = |message: Message| match message {
+            Message::PreviewDrag { anchor, offset, .. } => projector::anchored_dst(
+                monitor(),
+                (200, 100),
+                anchor,
+                [offset[0] as i64, offset[1] as i64],
+            ),
+            other => panic!("expected drag message, got {other:?}"),
+        };
+        assert_eq!(dst(free), [203, 257]);
+        assert_eq!(dst(snapped), [200, 260]);
+    }
+
+    #[test]
+    fn manual_canvas_resize_snap_and_aspect_lock_keep_the_opposite_corner() {
+        let unlocked = |message: Message| match message {
+            Message::PreviewResizePlaced {
+                size,
+                anchor,
+                offset,
+                name,
+            } => {
+                let dst = projector::anchored_dst(
+                    monitor(),
+                    (size[0] as i64, size[1] as i64),
+                    anchor,
+                    [offset[0] as i64, offset[1] as i64],
+                );
+                assert_eq!(name, "pie");
+                (size, dst)
+            }
+            other => panic!("expected resize message, got {other:?}"),
+        };
+        // With dst [100, 100] and size [300, 200], the bottom-right corner is
+        // at [400, 300]; moving to [517, 357] targets [417, 257].
+        let press = Point::new(400.0, 300.0);
+        let to = Point::new(517.0, 357.0);
+        let free = canvas_drag(
+            &manual_editor(manual_box([300.0, 200.0], false, None), false),
+            press,
+            to,
+        );
+        let snapped = canvas_drag(
+            &manual_editor(manual_box([300.0, 200.0], false, None), true),
+            press,
+            to,
+        );
+        assert_eq!(unlocked(free), ([417, 257], [100, 100]));
+        assert_eq!(unlocked(snapped), ([420, 260], [100, 100]));
+
+        let ratio = [413.0, 257.0];
+        let locked_press = Point::new(513.0, 357.0);
+        let locked_to = Point::new(803.0, 400.0);
+        let locked_free = canvas_drag(
+            &manual_editor(manual_box(ratio, true, Some(ratio)), false),
+            locked_press,
+            locked_to,
+        );
+        let locked_snap = canvas_drag(
+            &manual_editor(manual_box(ratio, true, Some(ratio)), true),
+            locked_press,
+            locked_to,
+        );
+        assert_eq!(unlocked(locked_free), ([703, 437], [100, 100]));
+        assert_eq!(unlocked(locked_snap), ([700, 436], [100, 100]));
+    }
+
+    #[test]
     fn small_widgets_grab_the_nearest_corner() {
         let editor = ProjectorEditor {
             monitor: (1920.0, 1080.0),
@@ -2804,6 +3149,8 @@ mod tests {
                 anchor: None,
                 movable: true,
                 resizable: true,
+                aspect_locked: false,
+                aspect_ratio: None,
                 flow: None,
             }],
             not_placed: Vec::new(),
@@ -3070,6 +3417,8 @@ mod tests {
             anchor: None,
             movable: false,
             resizable: false,
+            aspect_locked: false,
+            aspect_ratio: None,
             flow: Some(FlowTokenMeta {
                 uid: format!("{zone}:{row}:{name}"),
                 zone: zone.into(),
@@ -3122,8 +3471,8 @@ mod tests {
     #[test]
     fn insertion_bars_match_shared_guide_geometry_and_active_edges() {
         let zones = vec![
-            ("left", "Links", [77.0, 24.0, 616.0, 1032.0]),
-            ("right", "Rechts", [1321.0, 24.0, 431.0, 1032.0]),
+            ("left", "Left", [77.0, 24.0, 616.0, 1032.0]),
+            ("right", "Right", [1321.0, 24.0, 431.0, 1032.0]),
         ];
         let widgets = vec![
             flow_widget("eyeZoom", "left", 0, [77.0, 135.0], [616.0, 810.0]),
@@ -3150,8 +3499,8 @@ mod tests {
         assert_eq!(right_bottom.rect, [1321.0, 820.0, 431.0, 24.0]);
         assert_eq!(left_top.rect, [77.0, 111.0, 616.0, 24.0]);
         assert_eq!(left_bottom.rect, [77.0, 945.0, 616.0, 24.0]);
-        assert_eq!(right_top.label, "＋ Zeile oben");
-        assert_eq!(right_bottom.label, "＋ Zeile unten");
+        assert_eq!(right_top.label, "＋ Row above");
+        assert_eq!(right_bottom.label, "＋ Row below");
         assert!(right_top.active);
         assert!(!right_bottom.active);
         assert!(!left_top.active && !left_bottom.active);
@@ -3176,8 +3525,8 @@ mod tests {
     #[test]
     fn insertion_bars_clamp_to_shared_guides_fields_and_scale() {
         let zones = vec![
-            ("right", "Rechts", [1321.0, 24.0, 431.0, 1032.0]),
-            ("top-left", "Oben links", [24.0, 24.0, 608.0, 400.0]),
+            ("right", "Right", [1321.0, 24.0, 431.0, 1032.0]),
+            ("top-left", "Top left", [24.0, 24.0, 608.0, 400.0]),
         ];
         let widgets = vec![
             flow_widget("cCounter", "right", 0, [1321.0, 30.0], [376.0, 56.0]),
@@ -3243,8 +3592,8 @@ mod tests {
     #[test]
     fn insertion_bars_require_drag_and_skip_empty_zones() {
         let zones = vec![
-            ("left", "Links", [77.0, 24.0, 616.0, 1032.0]),
-            ("right", "Rechts", [1321.0, 24.0, 431.0, 1032.0]),
+            ("left", "Left", [77.0, 24.0, 616.0, 1032.0]),
+            ("right", "Right", [1321.0, 24.0, 431.0, 1032.0]),
         ];
         let widgets = vec![flow_widget(
             "cCounter",
@@ -3432,6 +3781,8 @@ mod tests {
             anchor: None,
             movable: false,
             resizable: false,
+            aspect_locked: false,
+            aspect_ratio: None,
             flow: Some(FlowTokenMeta {
                 uid: "coords".into(),
                 zone: "right".into(),
@@ -3446,7 +3797,7 @@ mod tests {
                 size: None,
             }),
         };
-        assert_eq!(token_label(&gap), "coords (Lücke)");
+        assert_eq!(token_label(&gap), "coords (gap)");
         assert!(gap.is_flow_gap());
         assert!(gap.is_flow_draggable());
         let fixed = WidgetBox {
@@ -3457,6 +3808,8 @@ mod tests {
             anchor: None,
             movable: false,
             resizable: false,
+            aspect_locked: false,
+            aspect_ratio: None,
             flow: None,
         };
         assert_eq!(token_label(&fixed), "game (fixed)");
@@ -3477,6 +3830,8 @@ mod tests {
                 anchor: None,
                 movable: false,
                 resizable: false,
+                aspect_locked: false,
+                aspect_ratio: None,
                 flow: Some(FlowTokenMeta {
                     uid: "cCounter".into(),
                     zone: "right".into(),
@@ -3743,7 +4098,7 @@ mod tests {
         assert!(matches!(
             message,
             Some(Message::FlowReject(reason))
-                if reason == "Größe ist gesperrt – erst entsperren."
+                if reason == "Size is locked – unlock it first."
         ));
         assert!(state.flow_resize.is_none());
         assert!(state.flow_drag.is_none());
@@ -3766,7 +4121,7 @@ mod tests {
         assert!(matches!(
             message,
             Some(Message::FlowReject(reason))
-                if reason == "Position ist gesperrt – erst entsperren."
+                if reason == "Position is locked – unlock it first."
         ));
         assert!(state.flow_resize.is_none());
     }
