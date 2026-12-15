@@ -26,6 +26,7 @@ use raw_window_handle::HasWindowHandle;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::monitor::MonitorHandle;
 use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{Fullscreen, Window, WindowId};
 
@@ -466,32 +467,39 @@ impl ApplicationHandler<Frame> for App {
         if self.window.is_some() {
             return;
         }
-        let mut attrs = Window::default_attributes()
+        let available: Vec<MonitorHandle> = el.available_monitors().collect();
+        if let Some(sel) = &self.monitor {
+            let names: Vec<String> = available
+                .iter()
+                .map(|monitor| monitor.name().unwrap_or_default())
+                .collect();
+            let matched = match sel.parse::<usize>() {
+                Ok(index) => index < names.len(),
+                Err(_) => names.iter().any(|name| name == sel),
+            };
+            if !matched {
+                eprintln!("monitor {sel:?} not found; available: {names:?}; using fallback");
+            }
+        }
+        let target = resolve_monitor(self.monitor.as_deref(), available, el.primary_monitor());
+        let attrs = Window::default_attributes()
             .with_title(self.class.clone())
             .with_name(self.class.clone(), self.class.clone())
-            .with_inner_size(winit::dpi::PhysicalSize::new(960, 540));
-        if let Some(sel) = &self.monitor {
-            let m = match sel.parse::<usize>() {
-                Ok(i) => el.available_monitors().nth(i),
-                Err(_) => el
-                    .available_monitors()
-                    .find(|m| m.name().as_deref() == Some(sel.as_str())),
-            };
-            if m.is_none() {
-                eprintln!(
-                    "monitor {sel:?} not found; available: {:?}",
-                    el.available_monitors()
-                        .map(|m| m.name())
-                        .collect::<Vec<_>>()
-                );
-            }
-            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(m)));
-        }
+            .with_inner_size(winit::dpi::PhysicalSize::new(960, 540))
+            .with_fullscreen(Some(Fullscreen::Borderless(target)));
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
             .build(el, ConfigTemplateBuilder::new(), |mut c| c.next().unwrap())
             .unwrap();
         let window = window.unwrap();
+        if window.fullscreen().is_none() {
+            let target = resolve_monitor(
+                self.monitor.as_deref(),
+                window.available_monitors().collect(),
+                window.primary_monitor(),
+            );
+            window.set_fullscreen(Some(Fullscreen::Borderless(target)));
+        }
         let raw = window.window_handle().unwrap().as_raw();
         let dpy = config.display();
         let ctx = unsafe {
@@ -714,6 +722,39 @@ impl ApplicationHandler<Frame> for App {
     }
 }
 
+fn select_monitor_index(
+    selector: Option<&str>,
+    names: &[String],
+    primary: Option<usize>,
+) -> Option<usize> {
+    if let Some(selector) = selector {
+        if let Ok(index) = selector.parse::<usize>() {
+            if index < names.len() {
+                return Some(index);
+            }
+        } else if let Some(index) = names.iter().position(|name| name == selector) {
+            return Some(index);
+        }
+    }
+    primary
+        .filter(|index| *index < names.len())
+        .or_else(|| (!names.is_empty()).then_some(0))
+}
+
+fn resolve_monitor(
+    selector: Option<&str>,
+    available: Vec<MonitorHandle>,
+    primary: Option<MonitorHandle>,
+) -> Option<MonitorHandle> {
+    let names: Vec<String> = available
+        .iter()
+        .map(|monitor| monitor.name().unwrap_or_default())
+        .collect();
+    let primary = primary.and_then(|primary| available.iter().position(|m| *m == primary));
+    select_monitor_index(selector, &names, primary)
+        .and_then(|index| available.into_iter().nth(index))
+}
+
 struct Options {
     monitor: Option<String>,
     min_frame: Option<Duration>,
@@ -857,6 +898,28 @@ mod tests {
     #[test]
     fn a_capped_visible_frame_is_paced() {
         assert_eq!(frame_action(true, true, true), FrameAction::Paced);
+    }
+
+    #[test]
+    fn the_requested_monitor_is_preferred_by_name_or_index() {
+        let names = vec!["DP-1".to_string(), "HDMI-A-1".to_string()];
+        assert_eq!(
+            select_monitor_index(Some("HDMI-A-1"), &names, Some(0)),
+            Some(1)
+        );
+        assert_eq!(select_monitor_index(Some("1"), &names, Some(0)), Some(1));
+        assert_eq!(select_monitor_index(Some("0"), &names, Some(1)), Some(0));
+    }
+
+    #[test]
+    fn a_missing_requested_monitor_falls_back_to_primary_then_first() {
+        let names = vec!["DP-1".to_string(), "HDMI-A-1".to_string()];
+        assert_eq!(select_monitor_index(Some("DP-9"), &names, Some(1)), Some(1));
+        assert_eq!(select_monitor_index(Some("DP-9"), &names, None), Some(0));
+        assert_eq!(select_monitor_index(Some("9"), &names, None), Some(0));
+        assert_eq!(select_monitor_index(None, &names, Some(1)), Some(1));
+        assert_eq!(select_monitor_index(None, &names, Some(9)), Some(0));
+        assert_eq!(select_monitor_index(None, &[], None), None);
     }
 
     fn key(output: &str, size: Option<[u32; 2]>, regions: Vec<Region>) -> CaptureKey {

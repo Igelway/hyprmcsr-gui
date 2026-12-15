@@ -14,7 +14,7 @@ use tracing::{info, warn};
 use crate::commands::{ChildEnv, spawn_detached};
 use crate::config::{Profile, ProjectorConfig};
 use crate::error::Result;
-use crate::hyprland::{Hyprland, WindowPlacement};
+use crate::hyprland::{Client, Hyprland, Monitor, WindowPlacement};
 use crate::projector::ControlFile;
 use crate::state::StateStore;
 
@@ -233,13 +233,18 @@ pub fn write_control(store: &StateStore, control: &ControlFile) -> Result<()> {
     store.write(CONTROL_FILE, &control.to_json())
 }
 
+/// The projector window, preferring the PID of the viewer just started so a
+/// dying previous projector with the same class cannot be prepared instead.
+fn projector_window(hypr: &Hyprland, pid: Option<i64>) -> Result<Option<Client>> {
+    Ok(hypr.clients()?.into_iter().find(|client| {
+        client.class.as_deref() == Some(WINDOW_CLASS)
+            && pid.is_none_or(|pid| client.pid == Some(pid))
+    }))
+}
+
 /// The projector's window address, if the window is mapped.
 pub fn window_address(hypr: &Hyprland) -> Result<Option<String>> {
-    Ok(hypr
-        .clients()?
-        .into_iter()
-        .find(|client| client.class.as_deref() == Some(WINDOW_CLASS))
-        .map(|client| client.address))
+    Ok(projector_window(hypr, None)?.map(|client| client.address))
 }
 
 /// Hyprland's window animations are for humans, not for a view that has to be
@@ -263,17 +268,19 @@ pub fn install_focus_rule(hypr: &Hyprland) -> Result<()> {
 /// into a floating window covering its whole monitor, pushed below every other
 /// window: Ninjabrain or notes stay visible on top of it.
 pub fn prepare_window(hypr: &Hyprland, address: &str, monitor: &str) {
-    if let Err(err) = hypr.set_floating(address) {
-        warn!(%err, "could not float the projector window");
-    }
     match hypr.window(address) {
-        Ok(Some(client)) if client.fullscreen == 2 => {
+        Ok(Some(client)) if client.fullscreen != 0 => {
+            // Leave fullscreen/maximized before floating: Hyprland may keep such
+            // a window fullscreen or ignore the float/resize operations otherwise.
             if let Err(err) = hypr.unset_fullscreen(address) {
                 warn!(%err, "could not leave fullscreen");
             }
         }
         Ok(_) => {}
         Err(err) => warn!(%err, "could not read the projector window state"),
+    }
+    if let Err(err) = hypr.set_floating(address) {
+        warn!(%err, "could not float the projector window");
     }
     if let Ok(Some(output)) = hypr.monitor_by_id_or_name(monitor) {
         let (width, height) = output.logical_size();
@@ -296,23 +303,89 @@ pub fn prepare_window(hypr: &Hyprland, address: &str, monitor: &str) {
     disable_animations(hypr, address);
 }
 
+fn window_covers_monitor(client: &Client, monitor: &Monitor) -> bool {
+    if client.fullscreen & 2 != 0 {
+        return true;
+    }
+    let (width, height) = monitor.logical_size();
+    let at_matches = client
+        .at
+        .is_some_and(|(x, y)| (x - monitor.x).abs() <= 2.0 && (y - monitor.y).abs() <= 2.0);
+    let size_matches = client
+        .size
+        .is_some_and(|(w, h)| (w - width).abs() <= 2.0 && (h - height).abs() <= 2.0);
+    client.floating && at_matches && size_matches
+}
+
+fn prepare_until_settled(
+    hypr: &Hyprland,
+    address: &str,
+    monitor: &str,
+    attempts: u32,
+    wait: impl Fn(),
+) -> (bool, Option<Client>) {
+    let attempts = attempts.max(1);
+    let mut last = None;
+    for attempt in 0..attempts {
+        prepare_window(hypr, address, monitor);
+        let output = hypr.monitor_by_id_or_name(monitor).ok().flatten();
+        let client = hypr.window(address).ok().flatten();
+        if let (Some(output), Some(client)) = (&output, &client) {
+            if window_covers_monitor(client, output) {
+                return (true, Some(client.clone()));
+            }
+        }
+        last = client;
+        if attempt + 1 < attempts {
+            wait();
+        }
+    }
+    (false, last)
+}
+
 /// Waits for the freshly started projector window, turns it into a panel and
 /// hands the keyboard back to the game when there is a game window.
-fn prepare_later(monitor: String, game_window: Option<String>) {
+fn prepare_later(monitor: String, game_window: Option<String>, pid: Option<i64>) {
     std::thread::spawn(move || {
         let hypr = Hyprland::process();
+        let mut address = None;
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(100));
-            let Some(address) = window_address(&hypr).ok().flatten() else {
-                continue;
-            };
-            prepare_window(&hypr, &address, &monitor);
-            if let Some(game_window) = &game_window {
-                if let Err(err) = hypr.focus_window(game_window) {
-                    warn!(%err, "could not hand focus back to the game window");
-                }
+            if let Ok(Some(client)) = projector_window(&hypr, pid) {
+                address = Some(client.address);
+                break;
             }
+        }
+        let Some(address) = address else {
+            warn!(monitor, pid, "projector window did not map");
             return;
+        };
+        let (covered, client) = prepare_until_settled(&hypr, &address, &monitor, 10, || {
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        if !covered {
+            if let Some(client) = &client {
+                warn!(
+                    address = %address,
+                    monitor,
+                    fullscreen = client.fullscreen,
+                    floating = client.floating,
+                    at = ?client.at,
+                    size = ?client.size,
+                    "projector window is not fullscreen shortly after mapping"
+                );
+            } else {
+                warn!(
+                    address = %address,
+                    monitor,
+                    "projector window disappeared before it could be placed"
+                );
+            }
+        }
+        if let Some(game_window) = &game_window {
+            if let Err(err) = hypr.focus_window(game_window) {
+                warn!(%err, "could not hand focus back to the game window");
+            }
         }
     });
 }
@@ -339,7 +412,7 @@ pub fn start_projector(
     }
     let args = projector_args(&projector, monitor, store);
     let log = store.path(LOG_FILE);
-    match spawn_detached(
+    let pid = match spawn_detached(
         &binary().display().to_string(),
         &args,
         env_base,
@@ -348,6 +421,7 @@ pub fn start_projector(
         true,
     ) {
         Ok(child) => {
+            let pid = i64::from(child.pid);
             info!(pid = child.pid, monitor, "projector started");
             if let Err(err) = store.write(PID_FILE, &child.pid.to_string()) {
                 warn!(%err, "could not record the projector pid");
@@ -357,10 +431,14 @@ pub fn start_projector(
             {
                 warn!(%err, "could not record the projector arguments");
             }
+            Some(pid)
         }
-        Err(err) => warn!(%err, "could not start the projector"),
-    }
-    prepare_later(monitor.to_string(), game_window.map(ToOwned::to_owned));
+        Err(err) => {
+            warn!(%err, "could not start the projector");
+            None
+        }
+    };
+    prepare_later(monitor.to_string(), game_window.map(ToOwned::to_owned), pid);
 }
 
 #[cfg(test)]
@@ -604,5 +682,305 @@ mod tests {
         let mut monitor = screen("DP-4", 2560.0, 1440.0);
         monitor.scale = 2.0;
         assert_eq!(monitor.logical_size(), (1280.0, 720.0));
+    }
+
+    const PROJECTOR_MONITORS: &str = r#"[
+        {"id":"2","name":"DP-4","x":2560,"y":0,"width":2560,"height":1440,"scale":1,"refreshRate":120,"disabled":false}
+    ]"#;
+
+    struct Recording {
+        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        clients: String,
+    }
+
+    impl crate::hyprland::HyprctlRunner for Recording {
+        fn run(&self, args: &[String]) -> Result<String> {
+            self.calls.lock().unwrap().push(args.join(" "));
+            match args.iter().find(|a| *a != "-q").map(String::as_str) {
+                Some("clients") => Ok(self.clients.clone()),
+                Some("monitors") => Ok(PROJECTOR_MONITORS.to_string()),
+                _ => Ok(String::new()),
+            }
+        }
+    }
+
+    fn prepare_calls(mode: crate::hyprland::IpcMode, fullscreen: i64) -> Vec<String> {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let clients = format!(
+            r#"[{{"address":"0x1","pid":200,"class":"hyprmcsr-projector","monitor":"2","floating":false,"fullscreen":{fullscreen},"at":[2560,0],"size":[960,540]}}]"#
+        );
+        let hypr = Hyprland::with_runner(
+            mode,
+            Box::new(Recording {
+                calls: calls.clone(),
+                clients,
+            }),
+        );
+        prepare_window(&hypr, "0x1", "DP-4");
+        calls.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_fullscreen_projector_leaves_fullscreen_before_it_is_floated_and_placed() {
+        for mode in [
+            crate::hyprland::IpcMode::Legacy,
+            crate::hyprland::IpcMode::Lua,
+        ] {
+            let calls = prepare_calls(mode, 2);
+            let unset = calls
+                .iter()
+                .position(|call| {
+                    call.contains("fullscreenstate") || call.contains("window.fullscreen")
+                })
+                .expect("fullscreen is unset");
+            let float = calls
+                .iter()
+                .position(|call| call.contains("setfloating") || call.contains("window.float"))
+                .unwrap_or_else(|| panic!("window is floated: {calls:?}"));
+            let place = calls
+                .iter()
+                .position(|call| {
+                    call.contains("resizewindowpixel") || call.contains("window.resize")
+                })
+                .unwrap_or_else(|| panic!("window is resized and placed: {calls:?}"));
+            let moved = calls
+                .iter()
+                .position(|call| call.contains("movewindowpixel") || call.contains("window.move"))
+                .expect("window is moved");
+            let bottom = calls
+                .iter()
+                .position(|call| call.contains("alterzorder") || call.contains("alter_zorder"))
+                .expect("window is sent to the back");
+            assert!(unset < float, "{mode:?}: {calls:?}");
+            assert!(float < place, "{mode:?}: {calls:?}");
+            assert!(place <= moved, "{mode:?}: {calls:?}");
+            assert!(moved < bottom, "{mode:?}: {calls:?}");
+        }
+    }
+
+    #[test]
+    fn maximized_and_combined_fullscreen_states_are_also_cleared_before_floating() {
+        for state in [1, 3] {
+            for mode in [
+                crate::hyprland::IpcMode::Legacy,
+                crate::hyprland::IpcMode::Lua,
+            ] {
+                let calls = prepare_calls(mode, state);
+                let unset = calls
+                    .iter()
+                    .position(|call| {
+                        call.contains("fullscreenstate") || call.contains("window.fullscreen")
+                    })
+                    .unwrap_or_else(|| panic!("fullscreen state {state} is cleared: {calls:?}"));
+                let float = calls
+                    .iter()
+                    .position(|call| call.contains("setfloating") || call.contains("window.float"))
+                    .unwrap_or_else(|| panic!("window is floated: {calls:?}"));
+                assert!(unset < float, "{mode:?}: {calls:?}");
+                match mode {
+                    crate::hyprland::IpcMode::Legacy => {
+                        assert!(calls[unset].contains("fullscreenstate 0 0"), "{calls:?}");
+                    }
+                    crate::hyprland::IpcMode::Lua => {
+                        assert!(
+                            calls[unset].contains("internal = 0, client = 0"),
+                            "{calls:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_windowed_projector_is_floated_and_placed_without_toggling_fullscreen() {
+        for mode in [
+            crate::hyprland::IpcMode::Legacy,
+            crate::hyprland::IpcMode::Lua,
+        ] {
+            let calls = prepare_calls(mode, 0);
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| call.contains("fullscreenstate")
+                        || call.contains("window.fullscreen")),
+                "{mode:?}: {calls:?}"
+            );
+            let float = calls
+                .iter()
+                .position(|call| call.contains("setfloating") || call.contains("window.float"))
+                .unwrap_or_else(|| panic!("window is floated: {calls:?}"));
+            let place = calls
+                .iter()
+                .position(|call| {
+                    call.contains("resizewindowpixel") || call.contains("window.resize")
+                })
+                .unwrap_or_else(|| panic!("window is resized and placed: {calls:?}"));
+            assert!(float < place, "{mode:?}: {calls:?}");
+        }
+    }
+
+    #[test]
+    fn the_new_projector_pid_is_preferred_over_a_stale_viewer() {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let clients = r#"[
+            {"address":"0x1","pid":100,"class":"hyprmcsr-projector","monitor":"2","fullscreen":2},
+            {"address":"0x2","pid":200,"class":"hyprmcsr-projector","monitor":"2","fullscreen":2}
+        ]"#;
+        let hypr = Hyprland::with_runner(
+            crate::hyprland::IpcMode::Lua,
+            Box::new(Recording {
+                calls,
+                clients: clients.to_string(),
+            }),
+        );
+        assert_eq!(
+            projector_window(&hypr, Some(200)).unwrap().unwrap().address,
+            "0x2"
+        );
+        assert!(projector_window(&hypr, Some(300)).unwrap().is_none());
+        assert_eq!(
+            projector_window(&hypr, None).unwrap().unwrap().address,
+            "0x1"
+        );
+    }
+
+    fn projector_client(
+        floating: bool,
+        fullscreen: i64,
+        at: Option<(f64, f64)>,
+        size: Option<(f64, f64)>,
+    ) -> Client {
+        Client {
+            address: "0x1".into(),
+            pid: Some(200),
+            class: Some(WINDOW_CLASS.into()),
+            title: None,
+            monitor: Some("2".into()),
+            floating,
+            fullscreen,
+            at,
+            size,
+        }
+    }
+
+    #[test]
+    fn a_window_covers_its_monitor_when_floating_at_the_monitor_bounds() {
+        let monitor = screen("DP-4", 2560.0, 1440.0);
+        assert!(window_covers_monitor(
+            &projector_client(true, 0, Some((2560.0, 0.0)), Some((2560.0, 1440.0))),
+            &monitor
+        ));
+        assert!(window_covers_monitor(
+            &projector_client(false, 2, None, None),
+            &monitor
+        ));
+        assert!(!window_covers_monitor(
+            &projector_client(false, 0, Some((2560.0, 0.0)), Some((2560.0, 1440.0))),
+            &monitor
+        ));
+        assert!(!window_covers_monitor(
+            &projector_client(true, 1, Some((2560.0, 0.0)), Some((2560.0, 1408.0))),
+            &monitor
+        ));
+        assert!(!window_covers_monitor(
+            &projector_client(true, 0, Some((2560.0, 0.0)), Some((960.0, 540.0))),
+            &monitor
+        ));
+    }
+
+    struct SettlingState {
+        calls: Vec<String>,
+        floating: bool,
+        fullscreen: i64,
+        width: f64,
+        height: f64,
+        resize_calls: u32,
+        ignore_first_resize: bool,
+        ignore_all_resizes: bool,
+    }
+
+    struct Settling {
+        state: std::sync::Arc<std::sync::Mutex<SettlingState>>,
+    }
+
+    impl crate::hyprland::HyprctlRunner for Settling {
+        fn run(&self, args: &[String]) -> Result<String> {
+            let joined = args.join(" ");
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(joined.clone());
+            match args.iter().find(|a| *a != "-q").map(String::as_str) {
+                Some("clients") => Ok(format!(
+                    r#"[{{"address":"0x1","pid":200,"class":"hyprmcsr-projector","monitor":"2","floating":{},"fullscreen":{},"at":[2560,0],"size":[{},{}]}}]"#,
+                    state.floating, state.fullscreen, state.width, state.height
+                )),
+                Some("monitors") => Ok(PROJECTOR_MONITORS.to_string()),
+                _ => {
+                    if joined.contains("setfloating") || joined.contains("window.float") {
+                        state.floating = true;
+                    }
+                    if joined.contains("resizewindowpixel") || joined.contains("window.resize") {
+                        state.resize_calls += 1;
+                        if !state.ignore_all_resizes
+                            && !(state.ignore_first_resize && state.resize_calls == 1)
+                        {
+                            state.width = 2560.0;
+                            state.height = 1440.0;
+                        }
+                    }
+                    Ok(String::new())
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_projector_is_retried_until_it_covers_the_output() {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(SettlingState {
+            calls: Vec::new(),
+            floating: false,
+            fullscreen: 0,
+            width: 960.0,
+            height: 540.0,
+            resize_calls: 0,
+            ignore_first_resize: true,
+            ignore_all_resizes: false,
+        }));
+        let hypr = Hyprland::with_runner(
+            crate::hyprland::IpcMode::Lua,
+            Box::new(Settling {
+                state: state.clone(),
+            }),
+        );
+        let (covered, client) = prepare_until_settled(&hypr, "0x1", "DP-4", 4, || {});
+        assert!(covered);
+        let client = client.unwrap();
+        assert_eq!(client.size, Some((2560.0, 1440.0)));
+        let state = state.lock().unwrap();
+        assert_eq!(state.resize_calls, 2);
+    }
+
+    #[test]
+    fn a_projector_that_never_settles_stops_after_the_bounded_attempts() {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(SettlingState {
+            calls: Vec::new(),
+            floating: false,
+            fullscreen: 0,
+            width: 960.0,
+            height: 540.0,
+            resize_calls: 0,
+            ignore_first_resize: false,
+            ignore_all_resizes: true,
+        }));
+        let hypr = Hyprland::with_runner(
+            crate::hyprland::IpcMode::Lua,
+            Box::new(Settling {
+                state: state.clone(),
+            }),
+        );
+        let (covered, client) = prepare_until_settled(&hypr, "0x1", "DP-4", 3, || {});
+        assert!(!covered);
+        assert!(client.is_some());
+        assert_eq!(state.lock().unwrap().resize_calls, 3);
     }
 }
