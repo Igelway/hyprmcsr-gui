@@ -585,27 +585,6 @@ pub fn default_tall_flow() -> ProjectorFlow {
     default_shared_flow()
 }
 
-pub fn default_dock_flow() -> ProjectorFlow {
-    let mut zones = BTreeMap::new();
-    zones.insert("left".to_string(), vec![vec![FlowToken::widget("eyeZoom")]]);
-    zones.insert(
-        "right".to_string(),
-        vec![
-            vec![FlowToken::widget("cCounter")],
-            vec![
-                FlowToken::widget("eCounter"),
-                FlowToken::widget("piePercent"),
-            ],
-            vec![FlowToken::widget("coords")],
-            vec![FlowToken::widget("pie")],
-        ],
-    );
-    ProjectorFlow {
-        zones,
-        ..ProjectorFlow::default()
-    }
-}
-
 fn field_zones() -> BTreeMap<String, Vec<Vec<FlowToken>>> {
     let mut zones = BTreeMap::new();
     zones.insert(
@@ -3497,18 +3476,6 @@ pub fn place_with_flow(
         }
     }
     (panes, warnings)
-}
-
-/// Alias for [`place_with_flow`].
-pub fn place_flow(
-    mode: &str,
-    monitor: (u32, u32),
-    game: Option<Rect>,
-    widgets: &[WidgetSpec],
-    flow: &ProjectorFlow,
-    layout: ProjectorLayout,
-) -> (Vec<PlacedPane>, Vec<String>) {
-    place_with_flow(mode, monitor, game, widgets, flow, layout)
 }
 
 /// Resize a widget token to a requested output-pixel target while preserving

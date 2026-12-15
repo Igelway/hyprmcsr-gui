@@ -502,39 +502,6 @@ fn flow_token_at_mut<'a>(
         .and_then(|tokens| tokens.get_mut(col))
 }
 
-fn unique_flow_uid(
-    flow: &ProjectorFlow,
-    base: &str,
-    exclude: Option<(&str, usize, usize)>,
-) -> String {
-    let mut used = Vec::new();
-    for (zone, rows) in &flow.zones {
-        for (row_index, row) in rows.iter().enumerate() {
-            for (col_index, token) in row.iter().enumerate() {
-                if exclude == Some((zone.as_str(), row_index, col_index)) {
-                    continue;
-                }
-                if let Some(uid) = token.uid.as_deref().filter(|uid| !uid.is_empty()) {
-                    used.push(uid.to_string());
-                }
-            }
-        }
-    }
-    let base = base.trim();
-    let base = if base.is_empty() { "token" } else { base };
-    if !used.iter().any(|uid| uid == base) {
-        return base.to_string();
-    }
-    let mut index = 2u32;
-    loop {
-        let candidate = format!("{base}-{index}");
-        if !used.iter().any(|uid| uid == &candidate) {
-            return candidate;
-        }
-        index += 1;
-    }
-}
-
 fn pointer_distance(a: [f64; 2], b: [f64; 2]) -> f64 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
@@ -735,49 +702,6 @@ fn sync_widgets_from_flow(draft: &mut ModeDraft) {
     draft.widgets = widgets;
 }
 
-fn ensure_token_uid(flow: &mut ProjectorFlow, zone: &str, row: usize, col: usize) {
-    let base = flow
-        .zones
-        .get(zone)
-        .and_then(|rows| rows.get(row))
-        .and_then(|tokens| tokens.get(col))
-        .map(|token| token.widget.clone())
-        .unwrap_or_else(|| "token".to_string());
-    let current = flow
-        .zones
-        .get(zone)
-        .and_then(|rows| rows.get(row))
-        .and_then(|tokens| tokens.get(col))
-        .and_then(|token| token.uid.as_deref())
-        .unwrap_or("");
-    let uid = if current.is_empty() {
-        unique_flow_uid(flow, &base, Some((zone, row, col)))
-    } else {
-        let duplicated = flow
-            .zones
-            .iter()
-            .flat_map(|(zone, rows)| {
-                rows.iter().enumerate().flat_map(move |(row_index, row)| {
-                    row.iter()
-                        .enumerate()
-                        .map(move |(col_index, token)| (zone.as_str(), row_index, col_index, token))
-                })
-            })
-            .any(|(other_zone, other_row, other_col, token)| {
-                (other_zone, other_row, other_col) != (zone, row, col)
-                    && token.uid.as_deref() == Some(current)
-            });
-        if duplicated {
-            unique_flow_uid(flow, &base, Some((zone, row, col)))
-        } else {
-            current.to_string()
-        }
-    };
-    if let Some(token) = flow_token_at_mut(flow, zone, row, col) {
-        token.uid = Some(uid);
-    }
-}
-
 fn flow_home_zone(draft: &ModeDraft, name: &str) -> String {
     if name == "eyeZoom" {
         return "left".to_string();
@@ -788,101 +712,6 @@ fn flow_home_zone(draft: &ModeDraft, name: &str) -> String {
         "top-left".to_string()
     } else {
         "right".to_string()
-    }
-}
-
-fn flow_move_token(flow: &mut ProjectorFlow, zone: &str, row: usize, col: usize, delta: i8) {
-    let Some(tokens) = flow.zones.get_mut(zone).and_then(|rows| rows.get_mut(row)) else {
-        return;
-    };
-    let target = col as isize + delta as isize;
-    if target < 0 || target as usize >= tokens.len() {
-        return;
-    }
-    tokens.swap(col, target as usize);
-}
-
-fn flow_move_token_zone(
-    flow: &mut ProjectorFlow,
-    zone: &str,
-    row: usize,
-    col: usize,
-    target: &str,
-) {
-    if zone == target {
-        return;
-    }
-    let token = {
-        let Some(rows) = flow.zones.get_mut(zone) else {
-            return;
-        };
-        let Some(row_tokens) = rows.get_mut(row) else {
-            return;
-        };
-        if col >= row_tokens.len() {
-            return;
-        }
-        let token = row_tokens.remove(col);
-        if row_tokens.is_empty() {
-            rows.remove(row);
-        }
-        token
-    };
-    flow.zones
-        .entry(target.to_string())
-        .or_default()
-        .push(vec![token]);
-}
-
-fn flow_toggle_gap(flow: &mut ProjectorFlow, zone: &str, row: usize, col: usize) -> bool {
-    let Some(kind) = flow_token_at_mut(flow, zone, row, col).map(|token| token.kind) else {
-        return false;
-    };
-    let next = match kind {
-        FlowTokenKind::Widget => FlowTokenKind::Gap,
-        FlowTokenKind::Gap => FlowTokenKind::Widget,
-    };
-    if let Some(token) = flow_token_at_mut(flow, zone, row, col) {
-        token.kind = next;
-    }
-    if next == FlowTokenKind::Widget {
-        ensure_token_uid(flow, zone, row, col);
-    }
-    true
-}
-
-fn flow_move_row(flow: &mut ProjectorFlow, zone: &str, row: usize, delta: i8) {
-    let Some(rows) = flow.zones.get_mut(zone) else {
-        return;
-    };
-    let target = row as isize + delta as isize;
-    if target < 0 || target as usize >= rows.len() {
-        return;
-    }
-    rows.swap(row, target as usize);
-}
-
-fn flow_remove_row(flow: &mut ProjectorFlow, zone: &str, row: usize) {
-    if let Some(rows) = flow.zones.get_mut(zone) {
-        if row < rows.len() {
-            rows.remove(row);
-        }
-    }
-}
-
-fn flow_remove_token(flow: &mut ProjectorFlow, zone: &str, row: usize, col: usize) {
-    let Some(rows) = flow.zones.get_mut(zone) else {
-        return;
-    };
-    let Some(tokens) = rows.get_mut(row) else {
-        return;
-    };
-    if col >= tokens.len() {
-        return;
-    }
-    tokens.remove(col);
-    if tokens.is_empty() {
-        rows.remove(row);
     }
 }
 
@@ -1468,43 +1297,6 @@ pub enum Message {
         zone: String,
         row: usize,
         col: usize,
-    },
-    #[allow(dead_code)]
-    FlowTokenMove {
-        zone: String,
-        row: usize,
-        col: usize,
-        delta: i8,
-    },
-    #[allow(dead_code)]
-    FlowTokenZone {
-        zone: String,
-        row: usize,
-        col: usize,
-        target: String,
-    },
-    #[allow(dead_code)]
-    FlowTokenToggleGap {
-        zone: String,
-        row: usize,
-        col: usize,
-    },
-    #[allow(dead_code)]
-    FlowTokenRemove {
-        zone: String,
-        row: usize,
-        col: usize,
-    },
-    #[allow(dead_code)]
-    FlowRowMove {
-        zone: String,
-        row: usize,
-        delta: i8,
-    },
-    #[allow(dead_code)]
-    FlowRowRemove {
-        zone: String,
-        row: usize,
     },
     EditorOpen,
     EditorClose,
@@ -2352,27 +2144,6 @@ impl Tab {
         });
     }
 
-    /// Materialize the effective flow into a custom override, apply one edit
-    /// and keep the draft widget list in sync with the resulting tokens.
-    fn edit_effective_flow(
-        &mut self,
-        data: &Data,
-        monitors: &[MonitorInfo],
-        edit: impl FnOnce(&mut ProjectorFlow),
-    ) {
-        let Some(draft) = self.active_draft().cloned() else {
-            return;
-        };
-        let mut flow = self.effective_flow(data, monitors, &draft);
-        edit(&mut flow);
-        let mode = self.mode.clone();
-        self.edit_draft(|draft| {
-            draft.flow = Some(flow);
-            sync_widgets_from_flow(draft);
-        });
-        self.mirror_flow_change(&mode);
-    }
-
     fn capture_flow_position_lock(
         &mut self,
         data: &Data,
@@ -2395,7 +2166,6 @@ impl Tab {
         if kicker.kind != FlowTokenKind::Widget {
             return Err("Position locks apply to widget tokens.".to_string());
         }
-        ensure_token_uid(&mut candidate, zone, row, col);
         let uid = candidate
             .zones
             .get(zone)
@@ -3465,13 +3235,14 @@ impl Tab {
                                     if let Some(token) = flow_token_at_mut(flow, &zone, row, col) {
                                         token.kind = FlowTokenKind::Widget;
                                     }
-                                    ensure_token_uid(flow, &zone, row, col);
+                                    projector_flow::ensure_flow_uids(flow);
                                 }
                             } else {
-                                let uid = unique_flow_uid(flow, &name, None);
-                                let mut token = FlowToken::widget(&name);
-                                token.uid = Some(uid);
-                                flow.zones.entry(home).or_default().push(vec![token]);
+                                flow.zones.entry(home).or_default().push(vec![FlowToken {
+                                    uid: None,
+                                    ..FlowToken::widget(&name)
+                                }]);
+                                projector_flow::ensure_flow_uids(flow);
                             }
                         }
                         sync_widgets_from_flow(draft);
@@ -3923,52 +3694,6 @@ impl Tab {
                 self.edit_draft(|draft| draft.flow = Some(flow));
                 self.mirror_flow_change(&mode);
                 self.flow_error = None;
-                Task::none()
-            }
-            Message::FlowTokenMove {
-                zone,
-                row,
-                col,
-                delta,
-            } => {
-                self.edit_effective_flow(data, monitors, |flow| {
-                    flow_move_token(flow, &zone, row, col, delta);
-                });
-                Task::none()
-            }
-            Message::FlowTokenZone {
-                zone,
-                row,
-                col,
-                target,
-            } => {
-                self.edit_effective_flow(data, monitors, |flow| {
-                    flow_move_token_zone(flow, &zone, row, col, &target);
-                });
-                Task::none()
-            }
-            Message::FlowTokenToggleGap { zone, row, col } => {
-                self.edit_effective_flow(data, monitors, |flow| {
-                    flow_toggle_gap(flow, &zone, row, col);
-                });
-                Task::none()
-            }
-            Message::FlowTokenRemove { zone, row, col } => {
-                self.edit_effective_flow(data, monitors, |flow| {
-                    flow_remove_token(flow, &zone, row, col);
-                });
-                Task::none()
-            }
-            Message::FlowRowMove { zone, row, delta } => {
-                self.edit_effective_flow(data, monitors, |flow| {
-                    flow_move_row(flow, &zone, row, delta);
-                });
-                Task::none()
-            }
-            Message::FlowRowRemove { zone, row } => {
-                self.edit_effective_flow(data, monitors, |flow| {
-                    flow_remove_row(flow, &zone, row);
-                });
                 Task::none()
             }
             Message::EditorOpen => {
@@ -9490,14 +9215,13 @@ mod tests {
         projector_flow::validate_flow(&persisted).unwrap();
 
         // Editing a token materializes a custom override and persists it.
-        let (_, row, col) = token_pos(&expected, "pie");
+        let (zone, row, col) = token_pos(&expected, "pie");
         let _ = update(
             &mut tab,
-            Message::FlowTokenMove {
-                zone: "right".into(),
+            Message::FlowLockSize {
+                zone: zone.clone(),
                 row,
                 col,
-                delta: 1,
             },
             &mut data,
             &mut shared,
@@ -9507,7 +9231,9 @@ mod tests {
             .clone()
             .expect("token edit materializes flow");
         assert_ne!(custom, expected);
-        assert_eq!(custom.zones["right"][row][0].widget, "piePercent");
+        let locked = &custom.zones[&zone][row][col];
+        assert_eq!(locked.widget, "pie");
+        assert!(locked.locks.size);
         let saved = save(&mut tab, &mut data);
         assert!(saved.busy, "{}", saved.error_text());
         assert_eq!(
@@ -9639,46 +9365,6 @@ mod tests {
             &mut data,
             &mut shared,
         );
-        let _ = update(
-            &mut tab,
-            Message::FlowTokenToggleGap {
-                zone: zone.clone(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let token = tab.mode_drafts["boat"].flow.as_ref().unwrap().zones[&zone][row][col].clone();
-        assert_eq!(token.kind, FlowTokenKind::Gap);
-        assert_eq!(token.uid.as_deref(), Some("cCounter"));
-        assert!(token.locks.size);
-        assert!(
-            !tab.mode_drafts["boat"]
-                .widgets
-                .iter()
-                .any(|widget| widget.name == "cCounter")
-        );
-
-        let _ = update(
-            &mut tab,
-            Message::FlowTokenToggleGap {
-                zone: zone.clone(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let token = &tab.mode_drafts["boat"].flow.as_ref().unwrap().zones[&zone][row][col];
-        assert_eq!(token.kind, FlowTokenKind::Widget);
-        assert!(token.locks.size);
-        assert!(
-            tab.mode_drafts["boat"]
-                .widgets
-                .iter()
-                .any(|widget| widget.name == "cCounter")
-        );
 
         let _ = update(
             &mut tab,
@@ -9712,161 +9398,12 @@ mod tests {
         let token = &tab.mode_drafts["boat"].flow.as_ref().unwrap().zones[&zone][row][col];
         assert_eq!(token.kind, FlowTokenKind::Widget);
         assert!(token.locks.size);
+        assert_eq!(token.uid.as_deref(), Some("cCounter"));
         assert!(
             tab.mode_drafts["boat"]
                 .widgets
                 .iter()
                 .any(|widget| widget.name == "cCounter")
-        );
-    }
-
-    #[test]
-    fn flow_tokens_and_rows_move_and_remove_with_cleanup() {
-        let mut data = data_with(profile_with_modes(&[("boat", flow_boat_mode())]));
-        let mut tab = Tab::default();
-        tab.sync(&data.config);
-        let mut shared = Shared::default();
-
-        let effective = tab.effective_flow(&data, &[], &tab.mode_drafts["boat"]);
-        let (zone, row, col) = token_pos(&effective, "pie");
-        assert_eq!((zone.as_str(), row, col), ("right", 3, 0));
-        let _ = update(
-            &mut tab,
-            Message::FlowLockSize {
-                zone: zone.clone(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let _ = update(
-            &mut tab,
-            Message::FlowTokenMove {
-                zone: zone.clone(),
-                row,
-                col,
-                delta: 1,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let tokens = &tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right"][3];
-        assert_eq!(tokens[0].widget, "piePercent");
-        assert_eq!(tokens[1].widget, "pie");
-        assert!(tokens[1].locks.size);
-        assert_eq!(tokens[1].uid.as_deref(), Some("pie"));
-
-        let _ = update(
-            &mut tab,
-            Message::FlowTokenZone {
-                zone: "right".into(),
-                row: 2,
-                col: 0,
-                target: "left".into(),
-            },
-            &mut data,
-            &mut shared,
-        );
-        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
-        assert_eq!(flow.zones["right"].len(), 3);
-        assert_eq!(flow.zones["left"].last().unwrap()[0].widget, "coords");
-        assert!(
-            tab.mode_drafts["boat"]
-                .widgets
-                .iter()
-                .any(|widget| widget.name == "coords")
-        );
-
-        let _ = update(
-            &mut tab,
-            Message::FlowRowMove {
-                zone: "right".into(),
-                row: 2,
-                delta: -1,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
-        assert_eq!(flow.zones["right"][1][0].widget, "piePercent");
-        assert_eq!(flow.zones["right"][1][1].widget, "pie");
-        assert_eq!(flow.zones["right"][2][0].widget, "eCounter");
-
-        let _ = update(
-            &mut tab,
-            Message::FlowRowRemove {
-                zone: "right".into(),
-                row: 0,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
-        assert_eq!(flow.zones["right"].len(), 2);
-        assert!(
-            !tab.mode_drafts["boat"]
-                .widgets
-                .iter()
-                .any(|widget| widget.name == "cCounter")
-        );
-
-        let _ = update(
-            &mut tab,
-            Message::FlowTokenRemove {
-                zone: "left".into(),
-                row: 0,
-                col: 0,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
-        assert_eq!(flow.zones["left"].len(), 1);
-        assert_eq!(flow.zones["left"][0][0].widget, "coords");
-        assert!(
-            !tab.mode_drafts["boat"]
-                .widgets
-                .iter()
-                .any(|widget| widget.name == "eyeZoom")
-        );
-
-        let (_, row, col) = token_pos(flow, "eCounter");
-        let _ = update(
-            &mut tab,
-            Message::FlowTokenRemove {
-                zone: "right".into(),
-                row,
-                col,
-            },
-            &mut data,
-            &mut shared,
-        );
-        assert!(
-            !tab.mode_drafts["boat"]
-                .widgets
-                .iter()
-                .any(|widget| widget.name == "eCounter")
-        );
-        let _ = update(
-            &mut tab,
-            Message::ModeWidget {
-                name: "eCounter".into(),
-                selected: true,
-            },
-            &mut data,
-            &mut shared,
-        );
-        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
-        let (zone, _, _) = token_pos(flow, "eCounter");
-        assert_eq!(zone, "right");
-        assert!(
-            flow.zones[&zone]
-                .iter()
-                .flatten()
-                .find(|token| token.widget == "eCounter")
-                .and_then(|token| token.uid.as_deref())
-                .is_some()
         );
     }
 
