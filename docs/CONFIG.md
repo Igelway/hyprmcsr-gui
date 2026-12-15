@@ -411,7 +411,7 @@ A mode owns its complete projector state with
 `widgets` is the draw order and the widget selection. Each entry names a
 built-in or a custom widget and carries its own position and size fields
 (see the field table below). `background` is a per-mode image drawn behind that
-mode's widgets, aspect-fit with black letterbox bars; it is never stretched,
+mode's widgets, aspect-fit with black letterbox bars; it is never stretched.
 PNG, JPG/JPEG, WebP and BMP are read, and a missing or broken file is ignored
 by the viewer.
 `custom` holds the mode's extra widget definitions. A new custom widget is
@@ -507,21 +507,19 @@ compression (`30x1300` -> `616x810` at 1080p) and the pie's fractional size.
 
 The editor keeps two resolutions apart. **Session** is the game window/source
 geometry; **Output** is the projector monitor from the Output section, where the
-panes land. It shows both, for example `Session 1920×1080 · Output 2560×1440`.
-The session resolution defaults from, in order: an explicit pixel
-`modeSwitch.*.size`, the running game window's geometry, the game monitor's
-**Session layout** mode under Monitors, the game monitor's current mode, and
-only then the output. The session size therefore never silently becomes the
-projector output. The output resolution likewise prefers that output's Session
-layout mode over its current/restore desktop mode, so a 1080p session on a
-1440p-capable monitor previews 1080p instead of the 1440p desktop mode. Because
-the game monitor can still run a 1440p desktop mode while the session is 1080p,
-the editor also has an explicit session width×height control; its **Apply**
-button sets a UI-local preview override and **Auto** clears it. That override
-is preview-only: it is never written into the mode or profile, and `Save` does
-not persist it. The runtime still reads `guiScale` from `options.txt`, the
-editor exposes no GUI-scale control, and no editor setting is written into the
-mode. The background
+panes land. The session resolution is inspected and derived in this order: an
+explicit pixel `modeSwitch.*.size`, the running game window's geometry, the game
+monitor's **Session layout** mode under Monitors, the game monitor's current
+mode, and only then the output. The session size therefore never silently
+becomes the projector output. The output resolution likewise prefers that
+output's Session layout mode over its current/restore desktop mode, so a 1080p
+session on a 1440p-capable monitor previews 1080p instead of the 1440p desktop
+mode. The region picker shows the derived session sizes (`Session W×H · GUI
+scale s`); the GUI has no session width×height controls. A UI-local session
+override exists only internally for tests and is never written into the mode or
+profile, and `Save` does not persist it. The runtime still reads `guiScale` from
+`options.txt`, the editor exposes no GUI-scale control, and no editor setting is
+written into the mode. The background
 `Choose...` button uses the desktop's file dialog (`kdialog` on KDE, otherwise
 `zenity`/`qarma`/`matedialog` when present) and falls back to the in-app
 picker, which stays inside the editor window.
@@ -808,8 +806,9 @@ explicit anchor pins it. Unknown widget names, `zoom` or `size` values below 1
 and empty `src` rects are configuration errors, reported like profile errors. `size` wins over `zoom` when both are present; the editor
 writes `size` for a fine resize and clears the entry's `zoom`. In the GUI,
 `overlayWidth` is edited in the region picker (the only custom widget editor).
-The `cursor` field remains supported in the profile schema, but the GUI leaves
-it automatic (`None`) and exposes no pointer option.
+The `cursor` field remains supported in the profile schema, and existing
+non-`None` values are preserved, not forcibly reset. The GUI exposes no pointer
+option and creates new custom widgets with `cursor: None`.
 
 The `eyeZoom` ruler is generated for the pane's target size: one box per
 magnified source column, alternating pink/light blue, labels 1..12 per side and

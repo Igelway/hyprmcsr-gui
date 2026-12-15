@@ -157,6 +157,33 @@ fn store_manual_aspect_ratio(widget: &mut ProjectorWidget, size: [f64; 2]) {
     );
 }
 
+fn update_region_aspect_ratio(
+    widget: &mut ProjectorWidget,
+    manual: bool,
+    size: Option<[u32; 2]>,
+    zoom: Option<[u32; 2]>,
+    src: [i32; 4],
+) {
+    if !manual || !widget_manual_aspect_locked(widget) {
+        return;
+    }
+    if let Some([width, height]) = size {
+        store_manual_aspect_ratio(widget, [width as f64, height as f64]);
+        return;
+    }
+    if let Some([zoom_x, zoom_y]) = zoom {
+        store_manual_aspect_ratio(
+            widget,
+            [
+                src[2].max(1) as f64 * zoom_x as f64,
+                src[3].max(1) as f64 * zoom_y as f64,
+            ],
+        );
+        return;
+    }
+    widget.extra.remove(MANUAL_ASPECT_RATIO_KEY);
+}
+
 fn aspect_locked_size(ratio: [f64; 2], driver: SizeAxis, value: f64) -> [u32; 2] {
     let ratio_w = ratio[0].max(0.0001);
     let ratio_h = ratio[1].max(0.0001);
@@ -215,8 +242,7 @@ fn draft_flow_override(draft: &ModeDraft) -> bool {
 
 /// Human-readable provenance for a mode: the active template, a custom layout
 /// derived from a template, or fully custom. `base_preset` is what the user
-/// chose, so a detached copy stays custom even while its fields still equal a
-/// template.
+/// chose.
 fn template_state(draft: &ModeDraft, virtual_output: bool) -> String {
     let matches = preset_matches(draft, virtual_output);
     match &draft.base_preset {
@@ -773,12 +799,12 @@ fn ensure_game_widget(draft: &mut ModeDraft) {
     if draft.widgets.iter().any(|widget| widget.name == "game") {
         return;
     }
-    draft.widgets.push(widget("game"));
-    let order = draft.available_widgets();
-    sort_widgets(&order, &mut draft.widgets);
     if draft.flow.is_some() {
+        draft.widgets.push(widget("game"));
         sync_widgets_from_flow(draft);
+        return;
     }
+    draft.widgets.insert(0, widget("game"));
 }
 
 fn flow_home_zone(draft: &ModeDraft, name: &str) -> String {
@@ -1113,6 +1139,34 @@ impl ModeDraft {
         }
         names
     }
+}
+
+fn draft_matches_persisted_mode(profile: &Profile, name: &str, draft: &ModeDraft) -> bool {
+    let Some(mode) = profile.mode_switch.modes.get(name) else {
+        return true;
+    };
+    let setup_matches = match mode.projector.as_ref() {
+        Some(setup) => {
+            setup.widgets == draft.widgets
+                && setup.custom == draft.custom
+                && setup.background.as_deref().unwrap_or("") == draft.background
+                && setup.flow == draft.flow
+                && setup.extra == draft.extra
+        }
+        None => {
+            draft.widgets.is_empty()
+                && draft.custom.is_empty()
+                && draft.background.is_empty()
+                && draft.flow.is_none()
+                && draft.extra.is_empty()
+        }
+    };
+    let layout = mode
+        .projector_layout
+        .filter(|layout| *layout != ProjectorLayout::Auto);
+    setup_matches
+        && layout == Some(draft.layout).filter(|layout| *layout != ProjectorLayout::Auto)
+        && mode.virtual_output == draft.virtual_output
 }
 
 /// One placed widget from the core, reduced to what the preview canvas needs.
@@ -1477,9 +1531,7 @@ impl Tab {
         self.clear_history();
         self.mode_drafts.clear();
         for (name, mode) in &profile.mode_switch.modes {
-            let mut draft = ModeDraft::from_mode(mode);
-            draft.base_preset =
-                preset_matches(&draft, self.effective_virtual(&draft)).map(str::to_string);
+            let draft = self.normalize_loaded_draft(mode);
             self.mode_drafts.insert(name.clone(), draft);
         }
         if !self.mode_drafts.contains_key(&self.mode) {
@@ -1519,6 +1571,16 @@ impl Tab {
         // the projector is off. The draft's raw value is left untouched.
         self.enabled
             && effective_virtual_output(draft.virtual_output, Some(self.default_virtual_output))
+    }
+
+    fn normalize_loaded_draft(&self, mode: &ModeConfig) -> ModeDraft {
+        let mut draft = ModeDraft::from_mode(mode);
+        if !self.effective_virtual(&draft) {
+            ensure_game_widget(&mut draft);
+        }
+        draft.base_preset =
+            preset_matches(&draft, self.effective_virtual(&draft)).map(str::to_string);
+        draft
     }
 
     /// Read `guiScale`/`forceUnicodeFont` from the profile's Minecraft root so
@@ -2519,6 +2581,7 @@ impl Tab {
         self.load_client_options(&shared.profile);
         self.game_window_size = running_game_window_size(shared);
         let selected = if !self.region_widget.is_empty()
+            && self.region_widget != "game"
             && self
                 .active_draft()
                 .is_some_and(|draft| draft.widgets.iter().any(|w| w.name == self.region_widget))
@@ -2528,13 +2591,20 @@ impl Tab {
             self.preview_selected
                 .clone()
                 .filter(|name| {
-                    self.active_draft()
-                        .is_some_and(|draft| draft.widgets.iter().any(|w| &w.name == name))
+                    name != "game"
+                        && self
+                            .active_draft()
+                            .is_some_and(|draft| draft.widgets.iter().any(|w| &w.name == name))
                 })
                 .or_else(|| {
-                    self.active_draft()
-                        .and_then(|draft| draft.widgets.first())
-                        .map(|widget| widget.name.clone())
+                    self.active_draft().and_then(|draft| {
+                        draft
+                            .widgets
+                            .iter()
+                            .find(|widget| widget.name != "game")
+                            .map(|widget| widget.name.clone())
+                            .or_else(|| draft.custom.first().map(|custom| custom.name.clone()))
+                    })
                 })
                 .unwrap_or_default()
         };
@@ -2719,6 +2789,7 @@ impl Tab {
                         }
                     }
                     self.edit_draft(|draft| {
+                        let manual = draft.manual;
                         if name != original {
                             if let Some(custom) = draft
                                 .custom
@@ -2746,6 +2817,7 @@ impl Tab {
                             widget.overlay_width = overlay_width;
                             widget.reference = Some(reference_selection);
                             widget.reference_mapping = Some(mapping);
+                            update_region_aspect_ratio(widget, manual, size, zoom, src);
                         }
                         if is_custom {
                             if let Some(custom) =
@@ -2913,6 +2985,7 @@ impl Tab {
                 };
                 draft.custom.push(custom.clone());
             } else {
+                let manual = draft.manual;
                 let is_custom = draft.custom.iter().any(|custom| custom.name == name);
                 if let Some(widget) = draft.widgets.iter_mut().find(|widget| widget.name == name) {
                     widget.src = Some(src);
@@ -2923,6 +2996,7 @@ impl Tab {
                     widget.overlay_width = overlay_width;
                     widget.reference = Some(reference_selection);
                     widget.reference_mapping = Some(mapping);
+                    update_region_aspect_ratio(widget, manual, size, zoom, src);
                 }
                 if is_custom {
                     if let Some(custom) = draft.custom.iter_mut().find(|custom| custom.name == name)
@@ -2979,6 +3053,7 @@ impl Tab {
         event: keyboard::Event,
         data: &mut Data,
         monitors: &[MonitorInfo],
+        shared: &mut Shared,
     ) -> Task<app::Message> {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
             return Task::none();
@@ -2991,14 +3066,20 @@ impl Tab {
             }
             keyboard::Key::Named(keyboard::key::Named::Enter) => {
                 match self.apply_region_picker(data, monitors) {
-                    Ok(_) => {
+                    Ok(warning) => {
                         self.region_error = None;
+                        match warning {
+                            Some(warning) => {
+                                shared.warn_projector(self.editor_open, "projector.region", warning)
+                            }
+                            None => Task::none(),
+                        }
                     }
                     Err(message) => {
                         self.region_error = Some(message);
+                        Task::none()
                     }
                 }
-                Task::none()
             }
             keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
                 self.nudge_region(data, monitors, -step, 0);
@@ -3087,12 +3168,11 @@ impl Tab {
         self.default_virtual_output = profile.mode_switch.default.virtual_output.unwrap_or(false);
         self.enabled = settings.enabled();
         self.manual_pending_off = false;
+        self.flow_error = None;
         self.clear_history();
         self.mode_drafts.clear();
         for (name, mode) in &profile.mode_switch.modes {
-            let mut draft = ModeDraft::from_mode(mode);
-            draft.base_preset =
-                preset_matches(&draft, self.effective_virtual(&draft)).map(str::to_string);
+            let draft = self.normalize_loaded_draft(mode);
             self.mode_drafts.insert(name.clone(), draft);
         }
         if !self.mode_drafts.contains_key(&self.mode) {
@@ -3483,8 +3563,9 @@ impl Tab {
                         widget.anchor = Some(anchor);
                         widget.offset = Some(offset);
                         // Pin the size the preview showed instead of letting
-                        // the anchored widget fall back to 1x.
-                        if widget.zoom.is_none() {
+                        // the anchored widget fall back to 1x. Manual widgets
+                        // already carry an explicit size.
+                        if widget.zoom.is_none() && widget.size.is_none() {
                             if let Some(zoom) = zoom {
                                 widget.zoom = Some(zoom);
                             }
@@ -3773,8 +3854,8 @@ impl Tab {
                         self.session_override = Some((width, height));
                     }
                     _ => {
-                        return shared.fail_settings(
-                            SettingsTab::Projector,
+                        return shared.fail_projector(
+                            self.editor_open,
                             "projector.session",
                             "Session width and height must be positive whole numbers.",
                         );
@@ -3866,11 +3947,9 @@ impl Tab {
                 Ok(warning) => {
                     self.region_error = None;
                     match warning {
-                        Some(warning) => shared.warn_settings(
-                            SettingsTab::Projector,
-                            "projector.region",
-                            warning,
-                        ),
+                        Some(warning) => {
+                            shared.warn_projector(self.editor_open, "projector.region", warning)
+                        }
                         None => Task::none(),
                     }
                 }
@@ -3976,7 +4055,7 @@ impl Tab {
                 self.region_pan = pan;
                 Task::none()
             }
-            Message::RegionKey(event) => self.region_key(event, data, monitors),
+            Message::RegionKey(event) => self.region_key(event, data, monitors, shared),
             Message::Undo => {
                 self.undo();
                 self.refresh_editor_size_fields(data, monitors);
@@ -3989,6 +4068,7 @@ impl Tab {
             }
             Message::Revert => {
                 self.revert_to_persisted(data);
+                self.refresh_editor_size_fields(data, monitors);
                 Task::none()
             }
             Message::Save => self.save(data, shared, monitors),
@@ -4002,8 +4082,8 @@ impl Tab {
         monitors: &[MonitorInfo],
     ) -> Task<app::Message> {
         if data.config.is_none() {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.save",
                 "Profile is not loaded yet.",
             );
@@ -4012,8 +4092,8 @@ impl Tab {
             "" => None,
             value => match value.parse::<u32>() {
                 Ok(0) | Err(_) => {
-                    return shared.fail_settings(
-                        SettingsTab::Projector,
+                    return shared.fail_projector(
+                        self.editor_open,
                         "projector.save",
                         "FPS must be a positive whole number.",
                     );
@@ -4023,7 +4103,7 @@ impl Tab {
         };
         let monitor = self.monitor.trim();
         if let Some(message) = self.invalid_virtual_output(data) {
-            return shared.fail_settings(SettingsTab::Projector, "projector.save", message);
+            return shared.fail_projector(self.editor_open, "projector.save", message);
         }
         let monitor = if monitor.is_empty() || monitor.eq_ignore_ascii_case("game") {
             None
@@ -4040,35 +4120,39 @@ impl Tab {
             extra: self.global_extra.clone(),
         };
         let had_block = self.had_block;
-        let drafts: Vec<(String, ModeDraft, Option<ProjectorFlow>)> = self
-            .mode_drafts
-            .iter()
-            .map(|(name, draft)| {
-                let mut draft = draft.clone();
-                if !self.effective_virtual(&draft) {
-                    ensure_game_widget(&mut draft);
-                }
-                let flow = if draft.manual {
-                    None
-                } else {
-                    let flow = self.effective_flow_for(data, monitors, name, &draft);
-                    if draft.flow.is_some() || !draft.widgets.is_empty() {
-                        Some(flow)
-                    } else {
-                        None
+        let drafts: Vec<(String, ModeDraft, Option<ProjectorFlow>, bool)> =
+            self.mode_drafts
+                .iter()
+                .map(|(name, draft)| {
+                    let mut draft = draft.clone();
+                    if !self.effective_virtual(&draft) {
+                        ensure_game_widget(&mut draft);
                     }
-                };
-                (name.clone(), draft, flow)
-            })
-            .collect();
+                    let flow = if draft.manual {
+                        None
+                    } else {
+                        let flow = self.effective_flow_for(data, monitors, name, &draft);
+                        if draft.flow.is_some() || !draft.widgets.is_empty() {
+                            Some(flow)
+                        } else {
+                            None
+                        }
+                    };
+                    let persist = draft.dirty
+                        || !data.config.as_ref().is_some_and(|profile| {
+                            draft_matches_persisted_mode(profile, name, &draft)
+                        });
+                    (name.clone(), draft, flow, persist)
+                })
+                .collect();
 
         data.begin_save();
         let profile = data.config.as_mut().expect("profile checked above");
-        for (name, draft, flow) in drafts {
+        for (name, draft, flow, persist) in drafts {
             let Some(mode) = profile.mode_switch.modes.get_mut(&name) else {
                 continue;
             };
-            if !draft.dirty {
+            if !persist {
                 continue;
             }
             mode.projector = Some(setup_selection_with_flow(&draft, flow));
@@ -5671,36 +5755,36 @@ impl Tab {
     ) -> Task<app::Message> {
         let name = self.selected_widget_name();
         if name.is_empty() {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.editor",
                 "Select a widget in the preview first.",
             );
         }
         let Some(draft) = self.active_draft() else {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.editor",
                 "No mode selected.",
             );
         };
         if !draft.manual {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.editor",
                 "Enable manual mode before editing position and size.",
             );
         }
         if name == "game" {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.editor",
                 "game stays centred; edit the mode size on the Modes tab.",
             );
         }
         let Some(widget) = draft.widgets.iter().find(|widget| widget.name == name) else {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.editor",
                 "That widget is not part of the selected mode.",
             );
@@ -5714,8 +5798,8 @@ impl Tab {
             .find(|widget| widget.name == name)
             .map(|widget| widget.size)
         else {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.editor",
                 "That widget is not part of the selected mode.",
             );
@@ -5729,39 +5813,61 @@ impl Tab {
         };
         let (Some(x), Some(y)) = (parse_number(&self.manual_x), parse_number(&self.manual_y))
         else {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.editor",
                 "Position X and Y must be numbers.",
             );
         };
-        let (Some(width), Some(height)) = (
-            parse_number(&self.editor_width),
-            parse_number(&self.editor_height),
-        ) else {
-            return shared.fail_settings(
-                SettingsTab::Projector,
-                "projector.editor",
-                "Width and height must be positive numbers.",
-            );
-        };
-        if width <= 0.0 || height <= 0.0 {
-            return shared.fail_settings(
-                SettingsTab::Projector,
-                "projector.editor",
-                "Width and height must be positive numbers.",
-            );
-        }
+        let parse_positive = |value: &str| parse_number(value).filter(|value| *value > 0.0);
         let size = if aspect_locked {
             let ratio = stored_ratio.unwrap_or(current_size);
-            let driver =
-                driver_axis.unwrap_or_else(|| aspect_locked_driver(current_size, [width, height]));
-            let value = match driver {
-                SizeAxis::Width => width,
-                SizeAxis::Height => height,
+            let (driver, value) = match driver_axis {
+                Some(axis) => {
+                    let raw = match axis {
+                        SizeAxis::Width => &self.editor_width,
+                        SizeAxis::Height => &self.editor_height,
+                    };
+                    let Some(value) = parse_positive(raw) else {
+                        return shared.fail_projector(
+                            self.editor_open,
+                            "projector.editor",
+                            "Width and height must be positive numbers.",
+                        );
+                    };
+                    (axis, value)
+                }
+                None => {
+                    let (Some(width), Some(height)) = (
+                        parse_positive(&self.editor_width),
+                        parse_positive(&self.editor_height),
+                    ) else {
+                        return shared.fail_projector(
+                            self.editor_open,
+                            "projector.editor",
+                            "Width and height must be positive numbers.",
+                        );
+                    };
+                    let driver = aspect_locked_driver(current_size, [width, height]);
+                    let value = match driver {
+                        SizeAxis::Width => width,
+                        SizeAxis::Height => height,
+                    };
+                    (driver, value)
+                }
             };
             aspect_locked_size(ratio, driver, value)
         } else {
+            let (Some(width), Some(height)) = (
+                parse_positive(&self.editor_width),
+                parse_positive(&self.editor_height),
+            ) else {
+                return shared.fail_projector(
+                    self.editor_open,
+                    "projector.editor",
+                    "Width and height must be positive numbers.",
+                );
+            };
             [
                 width.round().clamp(1.0, u32::MAX as f64) as u32,
                 height.round().clamp(1.0, u32::MAX as f64) as u32,
@@ -5772,8 +5878,8 @@ impl Tab {
         if !(-(i32::MAX as f64)..=(i32::MAX as f64)).contains(&offset[0])
             || !(-(i32::MAX as f64)..=(i32::MAX as f64)).contains(&offset[1])
         {
-            return shared.fail_settings(
-                SettingsTab::Projector,
+            return shared.fail_projector(
+                self.editor_open,
                 "projector.editor",
                 "Position is out of range.",
             );
@@ -6431,7 +6537,7 @@ mod tests {
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
-        assert_eq!(tab.mode_drafts["flat"].widget_names(), ["pie"]);
+        assert_eq!(tab.mode_drafts["flat"].widget_names(), ["game", "pie"]);
         assert!(!tab.effective_virtual(&tab.mode_drafts["flat"]));
 
         let _ = update(
@@ -6855,8 +6961,8 @@ mod tests {
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let mut shared = Shared::default();
-        // The mode starts with only the custom "clock" widget.
-        assert_eq!(tab.preview_names(), ["clock"]);
+        // The non-virtual mode keeps its custom widget and gets the game widget.
+        assert_eq!(tab.preview_names(), ["game", "clock"]);
 
         let _ = update(
             &mut tab,
@@ -7214,7 +7320,15 @@ mod tests {
             None
         );
         assert_eq!(
-            modes["tall"].projector.as_ref().unwrap().widgets[0].zoom,
+            modes["tall"]
+                .projector
+                .as_ref()
+                .unwrap()
+                .widgets
+                .iter()
+                .find(|widget| widget.name == "pie")
+                .unwrap()
+                .zoom,
             Some([1, 1])
         );
     }
@@ -9723,7 +9837,7 @@ mod tests {
             &mut shared,
         );
         // The built-in stays part of the mode; the picker reports why.
-        assert_eq!(tab.mode_drafts["flat"].widget_names(), ["pie"]);
+        assert_eq!(tab.mode_drafts["flat"].widget_names(), ["game", "pie"]);
         assert!(tab.region_widget_choices().contains(&"pie".to_string()));
         assert!(
             tab.region_error
@@ -13196,5 +13310,496 @@ mod tests {
         assert!(saved.busy, "{}", saved.error_text());
         assert!(!tab.can_undo());
         assert!(!tab.can_redo());
+    }
+
+    #[test]
+    fn projector_editor_notices_route_to_the_editor_when_open_and_fall_back_when_closed() {
+        use crate::notice::{Level, Place};
+
+        let mut data = data_with(profile_with_modes(&[("boat", setup_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::EditorApplySize, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::Fps("0".into()), &mut data, &mut shared);
+        let _ = update(&mut tab, Message::Save, &mut data, &mut shared);
+
+        let editor: Vec<_> = shared.notices.at(Place::ProjectorEditor).collect();
+        assert_eq!(editor.len(), 2);
+        assert!(
+            editor
+                .iter()
+                .any(|notice| notice.action == "projector.editor" && notice.level == Level::Error)
+        );
+        assert!(
+            editor
+                .iter()
+                .any(|notice| notice.action == "projector.save" && notice.level == Level::Error)
+        );
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Projector))
+                .next()
+                .is_none()
+        );
+
+        let _ = update(&mut tab, Message::EditorClose, &mut data, &mut shared);
+        assert!(!tab.is_editor_open());
+        let _ = update(&mut tab, Message::EditorApplySize, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::Save, &mut data, &mut shared);
+
+        assert!(shared.notices.at(Place::ProjectorEditor).next().is_none());
+        let settings_notices: Vec<_> = shared
+            .notices
+            .at(Place::SettingsTab(SettingsTab::Projector))
+            .collect();
+        assert!(
+            settings_notices
+                .iter()
+                .any(|notice| notice.action == "projector.editor" && notice.level == Level::Error)
+        );
+        assert!(
+            settings_notices
+                .iter()
+                .any(|notice| notice.action == "projector.save" && notice.level == Level::Error)
+        );
+    }
+
+    #[test]
+    fn projector_region_warnings_route_to_the_editor_when_open_and_settings_when_closed() {
+        use crate::notice::{Level, Place};
+
+        let mut data = data_with(profile_with_modes(&[(
+            "narrow",
+            sized_mode("300x750", "pie"),
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSourceAnchor(SourceAnchorChoice::RightBottom),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+
+        let editor: Vec<_> = shared.notices.at(Place::ProjectorEditor).collect();
+        assert_eq!(editor.len(), 1);
+        assert_eq!(editor[0].action, "projector.region");
+        assert_eq!(editor[0].level, Level::Warning);
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Projector))
+                .next()
+                .is_none()
+        );
+
+        let mut closed_data = data_with(profile_with_modes(&[(
+            "narrow",
+            sized_mode("300x750", "pie"),
+        )]));
+        let mut closed_tab = Tab::default();
+        closed_tab.sync(&closed_data.config);
+        let mut closed_shared = Shared::default();
+        let _ = update(
+            &mut closed_tab,
+            Message::RegionOpen,
+            &mut closed_data,
+            &mut closed_shared,
+        );
+        let _ = update(
+            &mut closed_tab,
+            Message::RegionSourceAnchor(SourceAnchorChoice::RightBottom),
+            &mut closed_data,
+            &mut closed_shared,
+        );
+        let _ = update(
+            &mut closed_tab,
+            Message::RegionApply,
+            &mut closed_data,
+            &mut closed_shared,
+        );
+
+        assert!(
+            closed_shared
+                .notices
+                .at(Place::ProjectorEditor)
+                .next()
+                .is_none()
+        );
+        let settings_notices: Vec<_> = closed_shared
+            .notices
+            .at(Place::SettingsTab(SettingsTab::Projector))
+            .collect();
+        assert_eq!(settings_notices.len(), 1);
+        assert_eq!(settings_notices[0].action, "projector.region");
+        assert_eq!(settings_notices[0].level, Level::Warning);
+    }
+
+    #[test]
+    fn revert_refreshes_manual_editor_fields_and_resets_flow_state() {
+        let mode = ModeConfig {
+            size: Some("1920x1080".into()),
+            virtual_output: Some(true),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "pie".into(),
+                    zoom: Some([1, 2]),
+                    ..ProjectorWidget::default()
+                }],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let mut data = data_with(profile_with_modes(&[("boat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::PreviewSelect("pie".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::ManualMode(true), &mut data, &mut shared);
+        for message in [
+            Message::ManualX("1".into()),
+            Message::ManualY("2".into()),
+            Message::EditorWidth("50".into()),
+            Message::EditorHeight("60".into()),
+        ] {
+            let _ = update(&mut tab, message, &mut data, &mut shared);
+        }
+        let _ = update(&mut tab, Message::EditorApplySize, &mut data, &mut shared);
+        assert_eq!(tab.editor_width, "50");
+        assert_eq!(tab.editor_height, "60");
+        tab.manual_pending_off = true;
+        tab.flow_error = Some("stale".into());
+
+        let _ = update(&mut tab, Message::Revert, &mut data, &mut shared);
+
+        let restored = tab.preview_editor(&data, &[]);
+        let pie = restored
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "pie")
+            .expect("restored pie");
+        assert_eq!(tab.editor_width, format!("{:.0}", pie.size[0]));
+        assert_eq!(tab.editor_height, format!("{:.0}", pie.size[1]));
+        assert_ne!(tab.editor_width, "50");
+        assert_ne!(tab.editor_height, "60");
+        assert!(!tab.mode_drafts["boat"].manual);
+        assert!(!tab.manual_pending_off);
+        assert!(tab.flow_error.is_none());
+        let mode_name = tab.mode.clone();
+        assert_eq!(
+            tab.editor_snapshot,
+            Some((mode_name, tab.mode_drafts["boat"].clone()))
+        );
+    }
+
+    #[test]
+    fn preview_drag_keeps_manual_size_without_freezing_zoom() {
+        let auto_mode = ModeConfig {
+            size: Some("1920x1080".into()),
+            virtual_output: Some(true),
+            projector: Some(ModeProjector {
+                widgets: vec![super::widget("game"), super::widget("piePercent")],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let mut data = data_with(profile_with_modes(&[("auto", auto_mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+        let _ = update(
+            &mut tab,
+            Message::PreviewDrag {
+                name: "piePercent".into(),
+                anchor: ProjectorAnchor::TopLeft,
+                offset: [10, 20],
+                zoom: Some([4, 4]),
+            },
+            &mut data,
+            &mut shared,
+        );
+        let pie_percent = widget(&tab.mode_drafts["auto"], "piePercent");
+        assert_eq!(pie_percent.size, None);
+        assert_eq!(pie_percent.zoom, Some([4, 4]));
+
+        let mut manual_data = data_with(profile_with_modes(&[("boat", setup_mode())]));
+        let mut manual_tab = Tab::default();
+        manual_tab.sync(&manual_data.config);
+        let mut shared = Shared::default();
+        let _ = update(
+            &mut manual_tab,
+            Message::PreviewSelect("pie".into()),
+            &mut manual_data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut manual_tab,
+            Message::ManualMode(true),
+            &mut manual_data,
+            &mut shared,
+        );
+        let before = widget(&manual_tab.mode_drafts["boat"], "pie");
+        assert!(before.size.is_some());
+        assert_eq!(before.zoom, None);
+        let size = before.size;
+        let _ = update(
+            &mut manual_tab,
+            Message::PreviewDrag {
+                name: "pie".into(),
+                anchor: ProjectorAnchor::BottomRight,
+                offset: [20, 30],
+                zoom: Some([8, 8]),
+            },
+            &mut manual_data,
+            &mut shared,
+        );
+        let after = widget(&manual_tab.mode_drafts["boat"], "pie");
+        assert_eq!(after.size, size);
+        assert_eq!(after.zoom, None);
+        assert_eq!(after.anchor, Some(ProjectorAnchor::BottomRight));
+        assert_eq!(after.offset, Some([20, 30]));
+    }
+
+    #[test]
+    fn region_picker_updates_locked_manual_aspect_ratio_in_single_and_all_modes() {
+        let locked_manual_mode = || {
+            let mut clock = ProjectorWidget {
+                name: "clock".into(),
+                src: Some([0, 0, 50, 20]),
+                anchor: Some(ProjectorAnchor::TopLeft),
+                offset: Some([10, 10]),
+                zoom: Some([4, 4]),
+                ..ProjectorWidget::default()
+            };
+            clock
+                .extra
+                .insert(MANUAL_ASPECT_LOCK_KEY.to_string(), Value::Bool(true));
+            clock.extra.insert(
+                MANUAL_ASPECT_RATIO_KEY.to_string(),
+                Value::Array(vec![Value::from(200.0), Value::from(80.0)]),
+            );
+            ModeConfig {
+                size: Some("1920x1080".into()),
+                projector: Some(ModeProjector {
+                    widgets: vec![clock],
+                    custom: vec![custom_widget("clock")],
+                    extra: BTreeMap::from([(MANUAL_MODE_KEY.to_string(), Value::Bool(true))]),
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            }
+        };
+
+        let mut data = data_with(profile_with_modes(&[("flat", locked_manual_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionSize("300, 100".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let clock = widget(&tab.mode_drafts["flat"], "clock");
+        assert_eq!(clock.size, Some([300, 100]));
+        assert!(widget_manual_aspect_locked(clock));
+        assert_eq!(widget_manual_aspect_ratio(clock), Some([300.0, 100.0]));
+
+        let mut data = data_with(profile_with_modes(&[
+            ("a", locked_manual_mode()),
+            ("b", locked_manual_mode()),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::RegionAllModes(true),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::RegionZoom("3, 2".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        for mode in ["a", "b"] {
+            let clock = widget(&tab.mode_drafts[mode], "clock");
+            assert_eq!(clock.size, None, "{mode}");
+            assert_eq!(clock.zoom, Some([3, 2]), "{mode}");
+            assert!(widget_manual_aspect_locked(clock), "{mode}");
+            assert_eq!(
+                widget_manual_aspect_ratio(clock),
+                Some([150.0, 40.0]),
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_aspect_lock_enter_validates_only_the_driving_field() {
+        let mut data = data_with(profile_with_modes(&[("boat", setup_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(
+            &mut tab,
+            Message::PreviewSelect("pie".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::ManualMode(true), &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::EditorWidth("413".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::EditorHeight("257".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::EditorApplySize, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::ManualAspectLock(true),
+            &mut data,
+            &mut shared,
+        );
+
+        let _ = update(
+            &mut tab,
+            Message::EditorWidth("700".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::EditorHeight(String::new()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::EditorSizeSubmit(SizeAxis::Width),
+            &mut data,
+            &mut shared,
+        );
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert_eq!(
+            widget(&tab.mode_drafts["boat"], "pie").size,
+            Some([700, 436])
+        );
+        assert_eq!(tab.editor_width, "700");
+        assert_eq!(tab.editor_height, "436");
+
+        let _ = update(
+            &mut tab,
+            Message::EditorHeight("514".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::EditorWidth("not a number".into()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(
+            &mut tab,
+            Message::EditorSizeSubmit(SizeAxis::Height),
+            &mut data,
+            &mut shared,
+        );
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert_eq!(
+            widget(&tab.mode_drafts["boat"], "pie").size,
+            Some([826, 514])
+        );
+        assert_eq!(tab.editor_width, "826");
+        assert_eq!(tab.editor_height, "514");
+    }
+
+    #[test]
+    fn legacy_non_virtual_profile_without_game_is_normalized_and_saved() {
+        let mode = sized_mode("1920x1080", "pie");
+        let mut data = data_with(profile_with_modes(&[("flat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        assert_eq!(tab.mode_drafts["flat"].widget_names(), ["game", "pie"]);
+        assert!(!tab.has_unsaved_changes(&data));
+        let editor = tab.preview_editor(&data, &[]);
+        assert!(editor.widgets.iter().any(|widget| widget.name == "game"));
+
+        let _ = update(
+            &mut tab,
+            Message::Monitor("DP-2".into()),
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.has_saveable_changes(&data));
+        let saved = save(&mut tab, &mut data);
+        assert!(saved.busy, "{}", saved.error_text());
+        let setup = data.config.as_ref().unwrap().mode_switch.modes["flat"]
+            .projector
+            .as_ref()
+            .unwrap();
+        assert_eq!(setup.widget_names(), ["game", "pie"]);
+    }
+
+    #[test]
+    fn legacy_non_virtual_compact_without_game_stays_matched_as_compact() {
+        let mode = ModeConfig {
+            size: Some("1920x1080".into()),
+            projector: Some(ModeProjector {
+                widgets: ["eCounter", "pie", "piePercent"]
+                    .iter()
+                    .map(|name| super::widget(name))
+                    .collect(),
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let data = data_with(profile_with_modes(&[("flat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+
+        assert_eq!(
+            tab.mode_drafts["flat"].widget_names(),
+            ["game", "eCounter", "pie", "piePercent"]
+        );
+        assert_eq!(
+            tab.mode_card_state(&tab.mode_drafts["flat"]),
+            "Template: Compact"
+        );
+        assert!(!tab.has_unsaved_changes(&data));
     }
 }

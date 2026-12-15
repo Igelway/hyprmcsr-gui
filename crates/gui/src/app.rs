@@ -39,6 +39,14 @@ pub struct Shared {
     pub version_dismissed: bool,
 }
 
+fn projector_place(editor_open: bool) -> Place {
+    if editor_open {
+        Place::ProjectorEditor
+    } else {
+        Place::SettingsTab(SettingsTab::Projector)
+    }
+}
+
 impl Shared {
     pub fn locked(&self) -> bool {
         self.status.as_ref().map(Status::running).unwrap_or(false)
@@ -132,6 +140,54 @@ impl Shared {
             Level::Warning,
             Origin::Settings,
             Place::SettingsTab(tab),
+            action,
+            title,
+            None,
+        );
+        Task::none()
+    }
+
+    pub fn fail_projector(
+        &mut self,
+        editor_open: bool,
+        action: &str,
+        title: impl Into<String>,
+    ) -> Task<Message> {
+        self.fail_with(
+            Origin::Settings,
+            projector_place(editor_open),
+            action,
+            title,
+            None,
+        )
+    }
+
+    pub fn fail_projector_with(
+        &mut self,
+        editor_open: bool,
+        action: &str,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> Task<Message> {
+        self.fail_with(
+            Origin::Settings,
+            projector_place(editor_open),
+            action,
+            title,
+            detail,
+        )
+    }
+
+    pub fn warn_projector(
+        &mut self,
+        editor_open: bool,
+        action: &str,
+        title: impl Into<String>,
+    ) -> Task<Message> {
+        self.notify(
+            Level::Warning,
+            Origin::Settings,
+            projector_place(editor_open),
             action,
             title,
             None,

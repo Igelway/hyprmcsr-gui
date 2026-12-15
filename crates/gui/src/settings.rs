@@ -1119,12 +1119,18 @@ impl Settings {
                     }
                     Err(err) => {
                         self.data.restore_save();
-                        let task = shared.fail_settings_with(
-                            tab,
-                            &action,
-                            format!("{} failed: {}", label.trim_end_matches('.'), err.summary()),
-                            Some(err.details()),
-                        );
+                        let title =
+                            format!("{} failed: {}", label.trim_end_matches('.'), err.summary());
+                        let task = if action == "projector.save" {
+                            shared.fail_projector_with(
+                                self.projector_tab.is_editor_open(),
+                                &action,
+                                title,
+                                Some(err.details()),
+                            )
+                        } else {
+                            shared.fail_settings_with(tab, &action, title, Some(err.details()))
+                        };
                         if close_matched {
                             self.tab = tab;
                             let _ = self.advance_close_save(false, shared);
@@ -2374,6 +2380,65 @@ mod tests {
                 .next()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn projector_save_failure_routes_to_the_editor_when_open_and_settings_when_closed() {
+        let mut settings = settings_with(profile_with_mode());
+        let mut shared = Shared::default();
+        let _ = settings.update(
+            Message::ProjectorTab(super::projector_tab::Message::EditorOpen),
+            &mut shared,
+        );
+        assert!(settings.projector_tab.is_editor_open());
+
+        let _ = settings.update(
+            done(
+                "Projector settings saved.",
+                "projector.save",
+                SettingsTab::Projector,
+                Err(rejected()),
+            ),
+            &mut shared,
+        );
+        let editor: Vec<_> = shared.notices.at(Place::ProjectorEditor).collect();
+        assert_eq!(editor.len(), 1);
+        assert_eq!(editor[0].level, Level::Error);
+        assert!(editor[0].title.contains("rejected"), "{}", editor[0].title);
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Projector))
+                .next()
+                .is_none()
+        );
+
+        let mut closed = settings_with(profile_with_mode());
+        let mut closed_shared = Shared::default();
+        assert!(!closed.projector_tab.is_editor_open());
+        let _ = closed.update(
+            done(
+                "Projector settings saved.",
+                "projector.save",
+                SettingsTab::Projector,
+                Err(rejected()),
+            ),
+            &mut closed_shared,
+        );
+        assert!(
+            closed_shared
+                .notices
+                .at(Place::ProjectorEditor)
+                .next()
+                .is_none()
+        );
+        let settings_notices: Vec<_> = closed_shared
+            .notices
+            .at(Place::SettingsTab(SettingsTab::Projector))
+            .collect();
+        assert_eq!(settings_notices.len(), 1);
+        assert_eq!(settings_notices[0].level, Level::Error);
+        assert!(settings_notices[0].title.contains("rejected"));
     }
 
     #[test]

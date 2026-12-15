@@ -120,37 +120,59 @@ fn upload_texture(width: u32, height: u32, format: u32, pixels: &[u8]) -> u32 {
     t
 }
 
-fn load_overlay(path: &str) -> Option<ImageTex> {
-    let reader = match image::ImageReader::open(path) {
-        Ok(reader) => reader,
-        Err(err) => {
-            eprintln!("cannot open overlay {path:?}: {err}");
-            return None;
-        }
-    };
-    let reader = match reader.with_guessed_format() {
-        Ok(reader) => reader,
-        Err(err) => {
-            eprintln!("cannot read overlay {path:?}: {err}");
-            return None;
-        }
-    };
-    let decoded = match reader.decode() {
-        Ok(decoded) => decoded,
-        Err(err) => {
-            eprintln!("cannot decode overlay {path:?}: {err}");
-            return None;
-        }
-    };
+#[derive(Debug)]
+struct DecodedImage {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+fn decode_image(path: &str) -> Result<DecodedImage, String> {
+    let reader = image::ImageReader::open(path)
+        .map_err(|err| format!("cannot open overlay {path:?}: {err}"))?;
+    let reader = reader
+        .with_guessed_format()
+        .map_err(|err| format!("cannot read overlay {path:?}: {err}"))?;
+    if !matches!(
+        reader.format(),
+        Some(
+            image::ImageFormat::Png
+                | image::ImageFormat::Jpeg
+                | image::ImageFormat::WebP
+                | image::ImageFormat::Bmp
+        )
+    ) {
+        let format = reader.format();
+        return Err(format!(
+            "unsupported overlay format for {path:?}: {format:?}"
+        ));
+    }
+    let decoded = reader
+        .decode()
+        .map_err(|err| format!("cannot decode overlay {path:?}: {err}"))?;
     let rgba = decoded.to_rgba8();
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
-        eprintln!("overlay {path:?} is empty");
-        return None;
+        return Err(format!("overlay {path:?} is empty"));
     }
+    Ok(DecodedImage {
+        width,
+        height,
+        pixels: rgba.into_raw(),
+    })
+}
+
+fn load_overlay(path: &str) -> Option<ImageTex> {
+    let decoded = match decode_image(path) {
+        Ok(decoded) => decoded,
+        Err(err) => {
+            eprintln!("{err}");
+            return None;
+        }
+    };
     Some(ImageTex {
-        id: upload_texture(width, height, gl::RGBA, rgba.as_raw()),
-        size: (width, height),
+        id: upload_texture(decoded.width, decoded.height, gl::RGBA, &decoded.pixels),
+        size: (decoded.width, decoded.height),
     })
 }
 
@@ -346,5 +368,60 @@ impl Gfx {
         let image = load_overlay(path);
         self.images.insert(path.to_string(), image);
         image
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+
+    use super::decode_image;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_path(extension: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "hyprmcsr-gfx-{}-{}.{extension}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn decode_image_accepts_png_jpeg_webp_and_bmp() {
+        let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(2, 3, Rgb([10, 20, 30])));
+        for (format, extension) in [
+            (ImageFormat::Png, "png"),
+            (ImageFormat::Jpeg, "jpg"),
+            (ImageFormat::WebP, "webp"),
+            (ImageFormat::Bmp, "bmp"),
+        ] {
+            let path = temp_path(extension);
+            image
+                .save_with_format(&path, format)
+                .unwrap_or_else(|err| panic!("{extension}: {err}"));
+            let decoded = decode_image(path.to_str().expect("utf8 temp path"))
+                .unwrap_or_else(|err| panic!("{extension}: {err}"));
+            assert_eq!((decoded.width, decoded.height), (2, 3), "{extension}");
+            assert_eq!(decoded.pixels.len(), 2 * 3 * 4, "{extension}");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn decode_image_rejects_gif() {
+        let path = temp_path("gif");
+        let gif = [
+            71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 0, 0, 0, 255, 255, 255, 33, 249, 4, 1,
+            0, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1, 68, 0, 59,
+        ];
+        std::fs::write(&path, gif).expect("write gif");
+        let err =
+            decode_image(path.to_str().expect("utf8 temp path")).expect_err("GIF must be rejected");
+        assert!(err.contains("unsupported"), "{err}");
+        let _ = std::fs::remove_file(path);
     }
 }
