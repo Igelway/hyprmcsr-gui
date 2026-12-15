@@ -24,8 +24,12 @@ express the real policy:
   edge** with a constant size.
 - `eyeZoom` is recomputed from the mode (a centred `30 × min(1300, H)` strip).
 - `game` is the visible **band** of the mode.
-- A free custom crop is drawn on the visible band (fixed framebuffer pixels,
-  shifted by `band_offset` for tall/boat-eye modes).
+- New/unmapped custom or unknown widget names default to GUI-scale mapping
+  (`guiScale` / `start`, `band: false`) like the built-in text widgets. A free
+  fixed crop is still available through the picker’s **Fixed pixels** choice
+  (fixed framebuffer pixels, shifted by `band_offset` for tall/boat-eye
+  modes), and legacy profiles that explicitly stored fixed+band keep it unless
+  the F3 line-band rule resolves it.
 
 Goal: store the **reference selection + mapping policy** canonically and
 recompute each mode's `src` in core whenever it is needed (runtime, preview,
@@ -49,7 +53,7 @@ In scope:
 Out of scope (unchanged):
 
 - Capture, OCR, pixel classification, resets, RPC.
-- Projector placement (`place`), the control file format, the viewer.
+- Legacy projector placement (`place`), the control file format, the viewer.
 - Writing across profiles. "Apply to all modes" stays scoped to the current
   profile; cross-profile fan-out would be a separate feature with its own gate.
 - `#151` (handle/footer/overlay) and `#160` (custom widgets) behaviour.
@@ -293,7 +297,15 @@ behaviour.
   policy, and use the returned rect. Otherwise keep today’s path (explicit
   `src`, else computed default). `game`/`eyeZoom` use their recompute classes.
   No caller has to change: `modes.rs`, `projector_calc`, the preview and the
-  editor all read the same function result.
+  editor all read the same function result. After `widget_specs`, placement
+  goes through `projector_flow::effective_flow` (stored or automatic flow; legacy
+  `place` only for `manualMode`) so runtime, calculator and preview agree.
+  For a custom reference-driven widget, `WidgetSpec` also carries the reference
+  selection size; `flow_base_size` uses that 1080p baseline (× any explicit
+  zoom) instead of the mode-window `src` crop, so the token-flow output size
+  stays uniform across modes and scales with output height/1080. Built-ins keep
+  their source-rect × base-zoom baseline; explicit zoom/token-size overrides
+  still win.
 
 - `widget_specs_with_skips(...) -> (Vec<WidgetSpec>, Vec<String>)`: the runtime
   and the picker use this to log/report skipped reference widgets with a reason.
@@ -317,7 +329,25 @@ is the GUI-preset view of it.
 | `piePercent` | Axes | `framebufferPixels` / `end` | `framebufferPixels` / `end` | no |
 | `game` | Band | — | — | yes |
 | `eyeZoom` | Centred | — | — | — |
-| custom | Axes | `framebufferPixels` / `start` | `framebufferPixels` / `start` | yes |
+| custom / unknown | Axes | `guiScale` / `start` | `guiScale` / `start` | no |
+
+New or unmapped custom selections (`reference` without `referenceMapping`, or
+a fresh custom widget in the picker) default to `guiScale` / `start` /
+`band: false`. The picker’s **Source mapping** dropdown still exposes
+**Fixed pixels** (`framebufferPixels` / `start` / `band: true`) alongside GUI
+scale, right/bottom margin and centred, so an explicit fixed crop remains
+selectable.
+
+**Automatic F3 line-band resolution.** A legacy stored custom fixed+band
+mapping (`framebufferPixels` / `start` / `band: true`) whose reference selection
+matches the left F3 debug-line row grid is resolved to `guiScale` / `start` /
+`band: false`. `projector::is_f3_line_band` checks the grid against
+`ReferenceFrame.gui_scale`: height `9 * s`, top `(1 + 9 * i) * s`, wholly in the
+left half of the reference. `resolve_reference` / `resolve_custom_reference`
+return this effective mapping, so runtime, calculator, preview and the region
+picker agree; the picker shows and applies the resolved policy. A genuinely
+non-F3 crop such as `[100, 300, 80, 40]` explicitly stored with fixed+band
+keeps that policy.
 
 The picker’s existing **Source mapping** dropdown stays and maps to a policy
 (so an advanced user can still choose):
@@ -371,9 +401,17 @@ Worked forward mappings:
 `eyeZoom` (`Centred`): `[945, 0, 30, 1080]` → 384×16384 `[177, 7542, 30,
 1300]`, 350×750 `[160, 0, 30, 750]`, 1920×420 `[945, 0, 30, 420]`.
 
-Custom (`framebufferPixels`/`start`, band), selection `[100, 300, 80, 40]`:
-1920×1080 → `[100, 300, 80, 40]`; Boat Eye virtual (`band_y = 7652`) →
+Custom default (`guiScale`/`start`, band=false), selection `[100, 300, 80, 40]`:
+1920×1080 s3 → `[100, 300, 80, 40]`; tall 384×16384 s1 → `[33, 100, 27, 13]`.
+An explicit Fixed pixels selection (`framebufferPixels`/`start`, band=true) is
+still available: the same selection on Boat Eye virtual (`band_y = 7652`) →
 `[100, 7952, 80, 40]`.
+
+F3-lined custom `ChunkCoords` (old fixed+band mapping auto-resolved to
+`guiScale`/`start`, band false): tall selection `[107, 327, 278, 27]` at s1 →
+`[36, 109, 93, 9]`; Boat Eye `[98, 327, 277, 27]` at s1 → `[33, 109, 92, 9]`;
+normal 1920×1080 s3 → `[98, 327, 277, 27]`. Its 1080p token-flow natural size
+is the reference size (278×27 / 277×27), not the scaled source crop.
 
 Right F3 column as a `guiScale` custom selection `[1600, 60, 40, 20]` on a
 384×16384 s1 mode → `[533, 20, 13, 7]`, hidden (x beyond 384).
@@ -420,9 +458,10 @@ The GUI draws only; every rect and every visibility decision still comes from
 3. **First edit of a legacy `src` — accepted.** The picker seeds from the
    inverse mapping; Apply makes it reference-driven. Non-integer GUI-scale
    factors round by ≤1 px; default-policy built-ins are unaffected.
-4. **F3 layout beyond geometry — still open.** Only the geometric
-   window/capture checks are modelled; the right F3 column existence at a given
-   scale is not.
+4. **F3 layout beyond geometry — partly modelled.** The left F3 line row grid
+   (`is_f3_line_band`) auto-resolves old custom fixed+band mappings; otherwise
+   only geometric window/capture checks are modelled and the right F3 column
+   existence at a given scale is not.
 5. **ModeFraction — kept.** Implemented and tested; no built-in default uses
    it, it is available for hand-edited policies.
 
@@ -437,7 +476,8 @@ Core (`cargo test -p hyprmcsr-core projector` and config tests):
    formula.
 2. **Anchors/metrics**: Start/End/Center for `GuiScale`,
    `FramebufferPixels`, `ModeFraction`; negative margins; rounding.
-3. **Band**: custom selection in a Boat Eye band; wide-window horizontal band.
+3. **Band**: explicit fixed custom selection in a Boat Eye band; wide-window
+   horizontal band; default custom mapping is `guiScale`/`start`/band=false.
 4. **Visibility**: right F3 column wholly outside the window (skip); pie wholly
    outside the capture on a physical monitor but visible on a virtual output;
    a partly visible `eyeZoom` strip is `visible` and clipped; `eyeZoom` with

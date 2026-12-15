@@ -465,7 +465,7 @@ sticky footer so it stays visible while the page scrolls.
 
 The editor offers the read-only **Boat Eye** and **Compact** templates; the
 older **Default** and **Tall** shapes are still recognized for existing
-profiles and Boat Eye/Tall flow sync, but are no longer offered as buttons.
+profiles, but are no longer offered as buttons.
 Selecting a template is a deterministic starting point: it rebuilds the mode's
 `widgets` from the template defaults and discards any prior per-widget `src`,
 `anchor`, `offset`, `zoom` or `size` override, so the same template produces the
@@ -496,9 +496,12 @@ current 1:2 ratio. Creating, renaming, duplicating and deleting custom widgets,
 and editing their `overlayWidth`, live in the region picker; the editor
 keeps custom widgets in its widget checklist but offers no separate
 custom-widget form. Every widget the core places is drawn at
-the exact `widget_specs` + `place` result
+the exact `widget_specs` + flow/`place` result
 (same `dst`, target size and source size); the editor has no separate preview
-cascade and no built-in size table of its own. A widget the core drops (it does
+cascade and no built-in size table of its own. Non-manual modes without a
+stored flow use the automatic token flow (`projector_flow::effective_flow`),
+while `manualMode` keeps the anchored legacy placement path; the runtime,
+calculator and preview all call that selector. A widget the core drops (it does
 not fit) is listed as **not placed by the core** and is not drawn with a
 fabricated rect or made movable/resizable. The editor preview scales the whole
 projector monitor at one uniform scale on both axes and centres the letterbox,
@@ -611,7 +614,24 @@ Default policies (`RegionMapping::for_widget`):
 | `pie`, `piePercent` | axes | `framebufferPixels` / `end` | no |
 | `game` | band | — | — |
 | `eyeZoom` | centred | — | — |
-| custom | axes | `framebufferPixels` / `start` | yes |
+| custom / unknown | axes | `guiScale` / `start` | no |
+
+New or unmapped custom selections therefore default to GUI-scale mapping like
+the built-in text widgets. The region picker’s **Source mapping** dropdown
+still offers **Fixed pixels** (`framebufferPixels` / `start` / `band: true`),
+**GUI scale**, **Right/bottom margin** and **Centred** for explicit choices.
+
+Automatic F3 line-band resolution: when a legacy profile explicitly stores a
+custom `axes` mapping using `framebufferPixels` / `start` / `band: true` and
+its reference selection matches the left F3 debug-line row grid
+(`height = 9 * s`, top at `(1 + 9 * i) * s`, wholly in the left half of the
+1920×1080 / s3 reference), core resolves it as `guiScale` / `start` /
+`band: false`. For example the tall `ChunkCoords` selection
+`[107, 327, 278, 27]` maps to `[36, 109, 93, 9]` at s1 and the boat-eye
+`[98, 327, 277, 27]` to `[33, 109, 92, 9]`, while the normal s3 mode keeps
+`[98, 327, 277, 27]`. The region picker displays and applies the effective
+mapping. Non-F3 custom selections explicitly stored with fixed+band (e.g.
+`[100, 300, 80, 40]`) keep that policy.
 
 Compatibility: a widget **without** `reference` is unchanged (`src` or the
 computed default, no recompute). `reference` without `referenceMapping` uses
@@ -639,9 +659,9 @@ layout and a widget selection. It returns the effective GUI scale, each
 widget's source rect in game-window pixels, its placement kind and destination
 rect on the projector, the free regions and the core's placement/capture
 warnings. It is a read-only composition of the canonical core helpers
-(`effective_gui_scale`, `reserved_game_rect`, `widget_specs`, `place`,
-`control`) in `crates/core/src/projector_calc.rs`; the GUI computes no geometry
-itself. All calculator inputs are UI-local: they are not written to the profile
+(`effective_gui_scale`, `reserved_game_rect`, `widget_specs`,
+`projector_flow::effective_flow`, `place_with_flow`/`place`, `control`) in
+`crates/core/src/projector_calc.rs`; the GUI computes no geometry itself. All calculator inputs are UI-local: they are not written to the profile
 and add no projector field. The calculator still runs with no profile loaded.
 
 The same calculation is available from the CLI for support and debugging, with
@@ -720,7 +740,16 @@ next even value when `forceUnicodeFont:true` is set, like
 `calculateScaleFactor` in 1.16.1. At the 384 px Boat Eye width it is always
 `1` unless the Unicode font is forced. The F3 text and the counters are drawn in
 GUI·s space, so their rects scale with `s`; the profiler `pie`/`piePercent` and
-`eyeZoom` are drawn in framebuffer/physical pixels and ignore `s`. The vanilla
+`eyeZoom` are drawn in framebuffer/physical pixels and ignore `s`. In the token
+flow the natural token size comes from `WidgetSpec::flow_base_size`: built-ins
+use the computed source rect × the widget's base zoom, so a GUI-scale change
+scales the text widgets' output size together with their crop; `eyeZoom` keeps
+its 616×810 panel baseline and `pie`/`piePercent` keep their framebuffer sizes.
+A custom reference-driven widget instead uses its 1080p reference selection size
+(× any explicit zoom) as the baseline, scaled uniformly by the existing
+output-height/1080 flow factor: `ChunkCoords` stays 278×27 (tall) or 277×27
+(normal) at 1080p output even though its mode-window crop is 93×9 / 92×9.
+Explicit zoom, token-size and output-size overrides still win. The vanilla
 pie ellipse bbox is `320×160`; the repo captures `319×169` (it clips ~1–2 px on
 the right of the ellipse and includes ~9 px below it), which is a capture-margin
 choice, not the vanilla bbox. The F3 lines are 9 GUI px apart from `y = 2`, so

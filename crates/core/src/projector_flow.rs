@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::ProjectorLayout;
+use crate::config::{ModeProjector, ProjectorLayout};
 use crate::projector::{PlacedPane, Rect, WidgetSpec};
 
 pub const REF_W: f64 = 1920.0;
@@ -309,6 +309,9 @@ pub struct FlowLayout {
     pub k: u32,
     pub rects_by_uid: BTreeMap<String, FlowRect>,
     pub rects: BTreeMap<String, FlowRect>,
+    /// Natural logical (1080p-baseline) size per widget, derived from the
+    /// current effective GUI scale and widget overrides.
+    pub natural_sizes: BTreeMap<String, FlowSize>,
     pub placements: Vec<FlowPlacement>,
     pub conflicts: Vec<FlowConflict>,
     pub dropped: Vec<FlowDropped>,
@@ -449,6 +452,26 @@ fn above_below_extra_zone(
         }
     }
     target
+}
+
+/// The flow a mode actually renders with: the stored flow when present, the
+/// generated automatic flow when it is not, or `None` for manual mode (which
+/// uses the legacy anchored placement path). Runtime and GUI preview both call
+/// this so an unsaved mode cannot lay out differently on screen.
+pub fn effective_flow(
+    setup: &ModeProjector,
+    monitor: (u32, u32),
+    game: Option<Rect>,
+    layout: ProjectorLayout,
+) -> Option<ProjectorFlow> {
+    if setup.manual_mode() {
+        return None;
+    }
+    if let Some(flow) = setup.flow.as_ref().filter(|flow| !flow.is_empty()) {
+        return Some(flow.clone());
+    }
+    let flow = auto_flow(&setup.widget_names(), monitor, game, layout);
+    (!flow.is_empty()).then_some(flow)
 }
 
 /// Build the automatic token flow for the selected widgets, monitor, reserved
@@ -866,7 +889,11 @@ fn flow_dragged_size(
         );
     }
     let scale = layout.metrics.scale;
-    widget_base(&dragged_token.widget)
+    layout
+        .natural_sizes
+        .get(&dragged_token.widget)
+        .map(|size| (size.w, size.h))
+        .or_else(|| widget_base(&dragged_token.widget))
         .map(|(w, h)| ((w * scale).round().max(1.0), (h * scale).round().max(1.0)))
         .unwrap_or((100.0 * scale, 50.0 * scale))
 }
@@ -1842,12 +1869,14 @@ impl TokenNode {
 }
 
 fn base_for(widget: &str, specs: &BTreeMap<String, &WidgetSpec>) -> (f64, f64) {
-    if let Some(base) = widget_base(widget) {
-        return base;
+    if widget == "eyeZoom" {
+        return widget_base(widget).unwrap_or((616.0, 810.0));
     }
     if let Some(spec) = specs.get(widget) {
-        let [w, h] = spec.source_size();
-        return (w.max(1) as f64, h.max(1) as f64);
+        return spec.flow_base_size();
+    }
+    if let Some(base) = widget_base(widget) {
+        return base;
     }
     (100.0, 50.0)
 }
@@ -3172,6 +3201,21 @@ fn layout_engine(
         .collect();
     let mut geo = build_geo(flow, sw, sh, scale, game, layout);
     let mut zones = build_nodes(flow, &specs);
+    let mut natural_sizes = BTreeMap::new();
+    for rows in zones.values() {
+        for row in rows {
+            for node in row {
+                if node.token.kind == FlowTokenKind::Widget {
+                    natural_sizes
+                        .entry(node.token.widget.clone())
+                        .or_insert(FlowSize {
+                            w: node.base.0,
+                            h: node.base.1,
+                        });
+                }
+            }
+        }
+    }
     let available: Vec<&str> = match geo.orientation {
         FlowOrientation::LeftRight => vec!["right", "left"],
         FlowOrientation::AboveBelow => FIELD_ZONE_KEYS.to_vec(),
@@ -3466,6 +3510,7 @@ fn layout_engine(
         k,
         rects_by_uid,
         rects,
+        natural_sizes,
         placements,
         conflicts,
         dropped,
@@ -3611,6 +3656,12 @@ pub fn resize_flow_token(
             token
                 .size
                 .map(|size| (size.w * scale, size.h * scale))
+                .or_else(|| {
+                    layout
+                        .natural_sizes
+                        .get(&token.widget)
+                        .map(|base| (base.w * scale, base.h * scale))
+                })
                 .or_else(|| widget_base(&token.widget).map(|base| (base.0 * scale, base.1 * scale)))
         })
         .filter(|(w, h)| *w > 0.0 && *h > 0.0 && w.is_finite() && h.is_finite())
@@ -3634,9 +3685,12 @@ pub fn resize_flow_token(
     };
     let unchanged = match token.size {
         Some(size) => (logical.w - size.w).abs() <= 0.01 && (logical.h - size.h).abs() <= 0.01,
-        None => widget_base(&token.widget).is_some_and(|base| {
-            (logical.w - base.0).abs() <= 0.01 && (logical.h - base.1).abs() <= 0.01
-        }),
+        None => match layout.natural_sizes.get(&token.widget) {
+            Some(base) => (logical.w - base.w).abs() <= 0.01 && (logical.h - base.h).abs() <= 0.01,
+            None => widget_base(&token.widget).is_some_and(|base| {
+                (logical.w - base.0).abs() <= 0.01 && (logical.h - base.1).abs() <= 0.01
+            }),
+        },
     };
     if unchanged {
         return Ok(false);
@@ -3781,7 +3835,10 @@ pub fn capture_lock_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ModeProjector, ProjectorLayout, ProjectorWidget};
+    use crate::config::{
+        AxisAnchor, AxisMapping, AxisScale, CustomWidget, ModeProjector, ProjectorAnchor,
+        ProjectorLayout, ProjectorWidget, RegionMapping,
+    };
     use crate::projector::{self, Geometry};
 
     type RectMap = BTreeMap<String, [i64; 4]>;
@@ -3820,6 +3877,31 @@ mod tests {
             window,
             monitor,
         )
+    }
+
+    fn specs_at_scale(
+        names: &[&str],
+        window: (u32, u32),
+        monitor: (u32, u32),
+        gui_scale: u32,
+    ) -> Vec<WidgetSpec> {
+        let setup = ModeProjector {
+            widgets: names
+                .iter()
+                .map(|name| ProjectorWidget {
+                    name: (*name).to_string(),
+                    ..ProjectorWidget::default()
+                })
+                .collect(),
+            ..ModeProjector::default()
+        };
+        let geometry = Geometry {
+            window,
+            capture: window,
+            origin: (0, 0),
+            projector: monitor,
+        };
+        projector::widget_specs(&setup, &geometry, gui_scale)
     }
 
     fn rect_of(panes: &[PlacedPane], name: &str) -> [i64; 4] {
@@ -3913,6 +3995,232 @@ mod tests {
             .into_iter()
             .map(|(name, rect)| (name, rect.to_array()))
             .collect()
+    }
+
+    #[test]
+    fn flow_natural_sizes_follow_the_effective_gui_scale() {
+        let monitor = (1920, 1080);
+        let names = [
+            "eyeZoom",
+            "cCounter",
+            "eCounter",
+            "coords",
+            "pie",
+            "piePercent",
+        ];
+        let specs = specs_at_scale(&names, monitor, monitor, 2);
+        let by_name: BTreeMap<String, &WidgetSpec> = specs
+            .iter()
+            .map(|spec| (spec.name().to_string(), spec))
+            .collect();
+        assert_eq!(base_for("eCounter", &by_name), (368.0, 112.0));
+        assert_eq!(base_for("cCounter", &by_name), (752.0, 112.0));
+        assert_eq!(base_for("coords", &by_name), (848.0, 76.0));
+        // Framebuffer-space widgets and the EyeZoom panel do not scale with
+        // the GUI scale.
+        assert_eq!(base_for("pie", &by_name), (319.0, 338.0));
+        assert_eq!(base_for("piePercent", &by_name), (88.0, 248.0));
+        assert_eq!(base_for("eyeZoom", &by_name), (616.0, 810.0));
+
+        let flow = ProjectorFlow {
+            zones: BTreeMap::from([(
+                "right".to_string(),
+                vec![vec![FlowToken::widget("eCounter")]],
+            )]),
+            ..ProjectorFlow::default()
+        };
+        let layout = compute_flow_layout(
+            "scaled",
+            monitor,
+            None,
+            &specs,
+            &flow,
+            ProjectorLayout::LeftRight,
+        );
+        let rect = layout.rects["eCounter"];
+        assert_eq!((rect.w, rect.h), (368, 112));
+        assert_eq!(layout.natural_sizes["eCounter"].w, 368.0);
+        assert_eq!(layout.natural_sizes["eCounter"].h, 112.0);
+
+        // Resizing back to the scaled natural size is a no-op, not a custom
+        // size pinned to the scale-1 baseline.
+        let mut flow = flow;
+        assert!(!resize_flow_token(&mut flow, &layout, "eCounter", (368.0, 112.0)).unwrap());
+        assert!(flow.zones["right"][0][0].size.is_none());
+    }
+
+    fn chunk_coords_flow_specs(
+        window: (u32, u32),
+        monitor: (u32, u32),
+        selection: [i64; 4],
+        gui_scale: u32,
+        zoom: Option<[u32; 2]>,
+    ) -> Vec<WidgetSpec> {
+        let mapping = RegionMapping::Axes {
+            x: AxisMapping {
+                scale: AxisScale::FramebufferPixels,
+                anchor: AxisAnchor::Start,
+            },
+            y: AxisMapping {
+                scale: AxisScale::FramebufferPixels,
+                anchor: AxisAnchor::Start,
+            },
+            band: true,
+        };
+        let setup = ModeProjector {
+            widgets: vec![
+                ProjectorWidget {
+                    name: "eCounter".into(),
+                    ..ProjectorWidget::default()
+                },
+                ProjectorWidget {
+                    name: "coords".into(),
+                    ..ProjectorWidget::default()
+                },
+                ProjectorWidget {
+                    name: "pie".into(),
+                    ..ProjectorWidget::default()
+                },
+                ProjectorWidget {
+                    name: "ChunkCoords".into(),
+                    reference: Some(selection),
+                    reference_mapping: Some(mapping),
+                    zoom,
+                    ..ProjectorWidget::default()
+                },
+            ],
+            custom: vec![CustomWidget {
+                name: "ChunkCoords".into(),
+                src: [
+                    selection[0] as i32,
+                    selection[1] as i32,
+                    selection[2] as i32,
+                    selection[3] as i32,
+                ],
+                anchor: ProjectorAnchor::TopLeft,
+                offset: None,
+                zoom,
+                cursor: None,
+                overlay_width: None,
+                reference: Some(selection),
+                reference_mapping: Some(mapping),
+                extra: BTreeMap::new(),
+            }],
+            ..ModeProjector::default()
+        };
+        let geometry = Geometry {
+            window,
+            capture: window,
+            origin: (0, 0),
+            projector: monitor,
+        };
+        projector::widget_specs(&setup, &geometry, gui_scale)
+    }
+
+    fn chunk_coords_flow() -> ProjectorFlow {
+        ProjectorFlow {
+            zones: BTreeMap::from([(
+                "right".to_string(),
+                vec![
+                    vec![FlowToken::widget("eCounter")],
+                    vec![FlowToken::widget("coords")],
+                    vec![FlowToken::widget("pie")],
+                    vec![FlowToken::widget("ChunkCoords")],
+                ],
+            )]),
+            ..ProjectorFlow::default()
+        }
+    }
+
+    #[test]
+    fn reference_driven_custom_natural_size_comes_from_the_reference_selection() {
+        let monitor = (1920, 1080);
+        let cases = [
+            ((350, 1080), 1, [107, 327, 278, 27]),
+            ((1920, 1080), 3, [98, 327, 277, 27]),
+            ((384, 16384), 1, [98, 327, 277, 27]),
+        ];
+        for (window, gui_scale, selection) in cases {
+            let specs = chunk_coords_flow_specs(window, monitor, selection, gui_scale, None);
+            let flow = chunk_coords_flow();
+            let layout = compute_flow_layout(
+                "chunk",
+                monitor,
+                None,
+                &specs,
+                &flow,
+                ProjectorLayout::LeftRight,
+            );
+            let natural = layout.natural_sizes["ChunkCoords"];
+            assert_eq!(
+                (natural.w, natural.h),
+                (selection[2] as f64, selection[3] as f64),
+                "window {window:?}"
+            );
+            let rect = layout.rects["ChunkCoords"];
+            assert_eq!(
+                (rect.w, rect.h),
+                (selection[2], selection[3]),
+                "window {window:?}"
+            );
+            // Built-in natural sizes keep following the effective GUI scale.
+            let counter = layout.natural_sizes["eCounter"];
+            assert_eq!(
+                (counter.w, counter.h),
+                (184.0 * gui_scale as f64, 56.0 * gui_scale as f64)
+            );
+        }
+    }
+
+    #[test]
+    fn reference_driven_custom_natural_size_scales_with_output_height() {
+        let monitor = (2560, 1440);
+        let selection = [98, 327, 277, 27];
+        let specs = chunk_coords_flow_specs((1920, 1080), monitor, selection, 3, None);
+        let layout = compute_flow_layout(
+            "chunk",
+            monitor,
+            None,
+            &specs,
+            &chunk_coords_flow(),
+            ProjectorLayout::LeftRight,
+        );
+        let natural = layout.natural_sizes["ChunkCoords"];
+        assert_eq!((natural.w, natural.h), (277.0, 27.0));
+        let rect = layout.rects["ChunkCoords"];
+        assert_eq!(rect.h, (27.0_f64 * 1440.0 / 1080.0).round() as i64);
+        assert_eq!(rect.w, (277.0_f64 * 1440.0 / 1080.0).round() as i64);
+    }
+
+    #[test]
+    fn explicit_zoom_and_token_size_overrides_still_win_over_reference_size() {
+        let monitor = (1920, 1080);
+        let selection = [98, 327, 277, 27];
+        let specs = chunk_coords_flow_specs((1920, 1080), monitor, selection, 3, Some([2, 2]));
+        let layout = compute_flow_layout(
+            "chunk",
+            monitor,
+            None,
+            &specs,
+            &chunk_coords_flow(),
+            ProjectorLayout::LeftRight,
+        );
+        let natural = layout.natural_sizes["ChunkCoords"];
+        assert_eq!((natural.w, natural.h), (554.0, 54.0));
+
+        let mut flow = chunk_coords_flow();
+        flow.zones.get_mut("right").unwrap().last_mut().unwrap()[0].size =
+            Some(FlowSize { w: 400.0, h: 40.0 });
+        let layout = compute_flow_layout(
+            "chunk",
+            monitor,
+            None,
+            &specs,
+            &flow,
+            ProjectorLayout::LeftRight,
+        );
+        let natural = layout.natural_sizes["ChunkCoords"];
+        assert_eq!((natural.w, natural.h), (400.0, 40.0));
     }
 
     #[test]
@@ -5097,6 +5405,7 @@ mod tests {
             k: 1,
             rects_by_uid: BTreeMap::new(),
             rects: BTreeMap::new(),
+            natural_sizes: BTreeMap::new(),
             placements: vec![
                 placement(
                     "a",

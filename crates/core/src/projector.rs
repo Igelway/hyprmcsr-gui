@@ -432,9 +432,9 @@ impl RegionMapping {
             "game" => RegionMapping::Band,
             "eyeZoom" => RegionMapping::Centred,
             _ => RegionMapping::Axes {
-                x: axis(AxisScale::FramebufferPixels, AxisAnchor::Start),
-                y: axis(AxisScale::FramebufferPixels, AxisAnchor::Start),
-                band: true,
+                x: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                y: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                band: false,
             },
         }
     }
@@ -479,21 +479,95 @@ impl SourceAnchor {
     }
 }
 
-/// Resolves a widget's canonical reference and its policy: the widget's own
-/// fields win over the custom definition, and an absent mapping falls back to
-/// [`RegionMapping::for_widget`]. A mapping without a reference is ignored.
+/// True when `selection` lies on the left F3 debug-line row grid of the
+/// reference frame. Each line band is `9 * s` reference pixels tall (the
+/// backdrop spans `y - 1` through `y + 8` in GUI pixels), starts at
+/// `(1 + 9 * i) * s`, and stays in the left half of the frame.
+pub fn is_f3_line_band(selection: [i64; 4], reference: ReferenceFrame) -> bool {
+    let [x, y, w, h] = selection;
+    let s = reference.gui_scale.max(1) as i64;
+    let line_height = 9 * s;
+    if w <= 0 || h != line_height {
+        return false;
+    }
+    if x < 0 || x + w > reference.width as i64 / 2 {
+        return false;
+    }
+    if y < s || (y - s) % line_height != 0 {
+        return false;
+    }
+    y + h <= reference.height as i64
+}
+
+fn is_fixed_band_mapping(mapping: RegionMapping) -> bool {
+    matches!(
+        mapping,
+        RegionMapping::Axes { x, y, band: true }
+            if x.scale == AxisScale::FramebufferPixels
+                && x.anchor == AxisAnchor::Start
+                && y.scale == AxisScale::FramebufferPixels
+                && y.anchor == AxisAnchor::Start
+    )
+}
+
+fn effective_reference_mapping(
+    selection: [i64; 4],
+    mapping: RegionMapping,
+    reference: ReferenceFrame,
+) -> RegionMapping {
+    if is_fixed_band_mapping(mapping) && is_f3_line_band(selection, reference) {
+        return RegionMapping::Axes {
+            x: AxisMapping {
+                scale: AxisScale::GuiScale,
+                anchor: AxisAnchor::Start,
+            },
+            y: AxisMapping {
+                scale: AxisScale::GuiScale,
+                anchor: AxisAnchor::Start,
+            },
+            band: false,
+        };
+    }
+    mapping
+}
+
+/// Resolves a widget's canonical reference and its effective policy: the
+/// widget's own fields win over the custom definition, and an absent mapping
+/// falls back to [`RegionMapping::for_widget`]. A mapping without a reference is
+/// ignored. An old/default custom fixed+band selection on the left F3 line grid
+/// resolves to GUI-scale start without the band offset.
 pub fn resolve_reference(
     widget: &ProjectorWidget,
     custom: Option<&CustomWidget>,
+    reference: ReferenceFrame,
 ) -> Option<([i64; 4], RegionMapping)> {
-    let reference = widget
+    let selection = widget
         .reference
         .or_else(|| custom.and_then(|custom| custom.reference))?;
     let mapping = widget
         .reference_mapping
         .or_else(|| custom.and_then(|custom| custom.reference_mapping))
         .unwrap_or_else(|| RegionMapping::for_widget(&widget.name));
-    Some((reference, mapping))
+    Some((
+        selection,
+        effective_reference_mapping(selection, mapping, reference),
+    ))
+}
+
+/// Like [`resolve_reference`] for a custom definition that is not in the mode's
+/// widget list (the picker still lists it).
+pub fn resolve_custom_reference(
+    custom: &CustomWidget,
+    reference: ReferenceFrame,
+) -> Option<([i64; 4], RegionMapping)> {
+    let selection = custom.reference?;
+    let mapping = custom
+        .reference_mapping
+        .unwrap_or_else(|| RegionMapping::for_widget(&custom.name));
+    Some((
+        selection,
+        effective_reference_mapping(selection, mapping, reference),
+    ))
 }
 
 /// The result of mapping a reference selection into a mode.
@@ -845,6 +919,11 @@ pub struct WidgetSpec {
     name: String,
     builtin: Option<Builtin>,
     src: Rect,
+    /// The reference selection size for a custom reference-driven widget, at
+    /// the 1080p reference baseline. The token flow uses this instead of the
+    /// mode-window source crop size so the output size does not shrink with
+    /// the mode's GUI scale.
+    reference_size: Option<[i64; 2]>,
     cursor: bool,
     overlay: Option<String>,
     overlay_width: Option<u32>,
@@ -889,6 +968,19 @@ impl WidgetSpec {
     /// region picker seeds its rectangle from this so it shows the real crop.
     pub fn source_rect(&self) -> [i64; 4] {
         [self.src.x, self.src.y, self.src.w, self.src.h]
+    }
+
+    /// The natural 1080p-baseline token size for the flow layout: the source
+    /// rect at the widget's base zoom, so a GUI-scale change scales the text
+    /// widgets' output size with their source crop. The flow layout scales the
+    /// result with the projector height.
+    pub(crate) fn flow_base_size(&self) -> (f64, f64) {
+        let zoom = self.zoom.unwrap_or_else(|| base_zoom(self.builtin, 1));
+        let [width, height] = self.reference_size.unwrap_or([self.src.w, self.src.h]);
+        (
+            (width * zoom[0] as i64).max(1) as f64,
+            (height * zoom[1] as i64).max(1) as f64,
+        )
     }
 
     pub(crate) fn is_game(&self) -> bool {
@@ -1035,8 +1127,9 @@ pub fn widget_specs_with_skips(
 
         // A canonical reference wins over the explicit `src` cache: the field
         // is the source of truth whenever it is present.
-        if let Some((selection, mapping)) = resolve_reference(widget, custom) {
-            let frame = ReferenceFrame::canonical(geometry);
+        let mut reference_size = None;
+        let frame = ReferenceFrame::canonical(geometry);
+        if let Some((selection, mapping)) = resolve_reference(widget, custom, frame) {
             let mapped = map_reference_region(selection, mapping, frame, geometry, gui_scale);
             if !mapped.visible {
                 let reason = mapped.reason.unwrap_or_else(|| "unknown".to_string());
@@ -1049,6 +1142,9 @@ pub fn widget_specs_with_skips(
                 mapped.rect[2],
                 mapped.rect[3],
             );
+            if builtin.is_none() {
+                reference_size = Some([selection[2], selection[3]]);
+            }
         } else if let Some(value) = widget.src {
             src = Rect::from_array(value);
         }
@@ -1075,6 +1171,7 @@ pub fn widget_specs_with_skips(
             name: name.clone(),
             builtin,
             src,
+            reference_size,
             cursor,
             overlay,
             overlay_width,
@@ -3162,7 +3259,7 @@ mod tests {
         assert_eq!(reference.band, [0, 7652]);
         let mapped = map_reference_region(
             [100, 300, 80, 40],
-            RegionMapping::for_widget("clock"),
+            SourceAnchor::Fixed.mapping(),
             reference,
             &geometry,
             1,
@@ -3178,7 +3275,7 @@ mod tests {
         assert_eq!(reference.band, [960, 0]);
         let mapped = map_reference_region(
             [100, 10, 40, 40],
-            RegionMapping::for_widget("clock"),
+            SourceAnchor::Fixed.mapping(),
             reference,
             &wide,
             1,
@@ -3314,6 +3411,176 @@ mod tests {
         let second = src(&normal_geometry((1920, 420)), 2);
         assert_eq!(second.0, [1590, 20, 319, 169]);
         assert_eq!(second.1, [28, 76, 46, 14]);
+    }
+
+    fn old_fixed_band_mapping() -> RegionMapping {
+        RegionMapping::Axes {
+            x: AxisMapping {
+                scale: AxisScale::FramebufferPixels,
+                anchor: AxisAnchor::Start,
+            },
+            y: AxisMapping {
+                scale: AxisScale::FramebufferPixels,
+                anchor: AxisAnchor::Start,
+            },
+            band: true,
+        }
+    }
+
+    fn f3_gui_scale_mapping() -> RegionMapping {
+        RegionMapping::Axes {
+            x: AxisMapping {
+                scale: AxisScale::GuiScale,
+                anchor: AxisAnchor::Start,
+            },
+            y: AxisMapping {
+                scale: AxisScale::GuiScale,
+                anchor: AxisAnchor::Start,
+            },
+            band: false,
+        }
+    }
+
+    fn chunk_coords_setup(selection: [i64; 4]) -> ModeProjector {
+        settings(&format!(
+            r#"{{
+              "widgets": [
+                {{"name": "ChunkCoords",
+                  "reference": {selection:?},
+                  "referenceMapping": {{"kind": "axes",
+                    "x": {{"scale": "framebufferPixels", "anchor": "start"}},
+                    "y": {{"scale": "framebufferPixels", "anchor": "start"}},
+                    "band": true}}}}
+              ],
+              "custom": [
+                {{"name": "ChunkCoords", "src": {selection:?}, "anchor": "topLeft",
+                  "reference": {selection:?},
+                  "referenceMapping": {{"kind": "axes",
+                    "x": {{"scale": "framebufferPixels", "anchor": "start"}},
+                    "y": {{"scale": "framebufferPixels", "anchor": "start"}},
+                    "band": true}}}}
+              ]
+            }}"#
+        ))
+    }
+
+    #[test]
+    fn f3_line_band_detection_uses_the_reference_gui_scale_and_left_half() {
+        let reference = ReferenceFrame::canonical(&normal_geometry((350, 1080)));
+        assert!(is_f3_line_band([107, 327, 278, 27], reference));
+        assert!(is_f3_line_band([98, 327, 277, 27], reference));
+        // Height is not one F3 line band.
+        assert!(!is_f3_line_band([100, 300, 80, 40], reference));
+        // Row grid is off by one pixel.
+        assert!(!is_f3_line_band([107, 328, 278, 27], reference));
+        // Right half of the reference is not the left F3 column.
+        assert!(!is_f3_line_band([1000, 327, 277, 27], reference));
+    }
+
+    #[test]
+    fn default_custom_mapping_is_gui_scale_start_without_band() {
+        let geometry = normal_geometry((350, 1080));
+        let selection = [107, 327, 278, 27];
+        let setup = settings(&format!(
+            r#"{{
+              "widgets": [{{"name": "ChunkCoords", "reference": {selection:?}}}],
+              "custom": [{{"name": "ChunkCoords", "src": {selection:?},
+                "anchor": "topLeft", "reference": {selection:?}}}]
+            }}"#
+        ));
+        let reference = ReferenceFrame::canonical(&geometry);
+        let custom = setup.custom.first();
+        assert_eq!(
+            RegionMapping::for_widget("ChunkCoords"),
+            f3_gui_scale_mapping()
+        );
+        assert_eq!(SourceAnchor::for_widget("ChunkCoords"), SourceAnchor::Scale);
+        let (resolved_selection, mapping) =
+            resolve_reference(setup.widgets.first().unwrap(), custom, reference).unwrap();
+        assert_eq!(resolved_selection, selection);
+        assert_eq!(mapping, f3_gui_scale_mapping());
+        let specs = widget_specs(&setup, &geometry, 1);
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name() == "ChunkCoords")
+            .unwrap();
+        assert_eq!(spec.source_rect(), [36, 109, 93, 9]);
+    }
+
+    #[test]
+    fn old_custom_f3_reference_crops_resolve_to_gui_scale_mapping() {
+        let cases = [
+            ((384, 16384), 1, [98, 327, 277, 27], [33, 109, 92, 9]),
+            ((350, 1080), 1, [107, 327, 278, 27], [36, 109, 93, 9]),
+            ((1920, 1080), 3, [98, 327, 277, 27], [98, 327, 277, 27]),
+        ];
+        for (window, scale, selection, expected) in cases {
+            let geometry = normal_geometry(window);
+            let setup = chunk_coords_setup(selection);
+            let reference = ReferenceFrame::canonical(&geometry);
+            let custom = setup.custom.first();
+            let (resolved_selection, mapping) =
+                resolve_reference(setup.widgets.first().unwrap(), custom, reference).unwrap();
+            assert_eq!(resolved_selection, selection);
+            assert_eq!(mapping, f3_gui_scale_mapping(), "window {window:?}");
+            let specs = widget_specs(&setup, &geometry, scale);
+            let spec = specs
+                .iter()
+                .find(|spec| spec.name() == "ChunkCoords")
+                .unwrap();
+            assert_eq!(spec.source_rect(), expected, "window {window:?}");
+            assert_eq!(
+                spec.flow_base_size(),
+                (selection[2] as f64, selection[3] as f64)
+            );
+        }
+    }
+
+    #[test]
+    fn non_f3_custom_selection_keeps_fixed_band_mapping() {
+        let geometry = normal_geometry((384, 16384));
+        let setup = chunk_coords_setup([100, 300, 80, 40]);
+        let reference = ReferenceFrame::canonical(&geometry);
+        let custom = setup.custom.first();
+        let (_, mapping) =
+            resolve_reference(setup.widgets.first().unwrap(), custom, reference).unwrap();
+        assert_eq!(mapping, old_fixed_band_mapping());
+        let specs = widget_specs(&setup, &geometry, 1);
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name() == "ChunkCoords")
+            .unwrap();
+        assert_eq!(spec.source_rect(), [100, 7952, 80, 40]);
+    }
+
+    #[test]
+    fn builtin_reference_policies_stay_gui_scale_and_framebuffer() {
+        let reference = ReferenceFrame::canonical(&normal_geometry((384, 16384)));
+        for (name, selection, expected) in [
+            (
+                "eCounter",
+                [42, 114, 69, 21],
+                RegionMapping::for_widget("eCounter"),
+            ),
+            (
+                "coords",
+                [3, 270, 636, 57],
+                RegionMapping::for_widget("coords"),
+            ),
+            (
+                "pie",
+                [1590, 680, 319, 169],
+                RegionMapping::for_widget("pie"),
+            ),
+        ] {
+            let setup = settings(&format!(
+                r#"{{"widgets": [{{"name": "{name}", "reference": {selection:?}}}]}}"#
+            ));
+            let (resolved_selection, mapping) =
+                resolve_reference(setup.widgets.first().unwrap(), None, reference).unwrap();
+            assert_eq!(resolved_selection, selection);
+            assert_eq!(mapping, expected, "{name}");
+        }
     }
 
     #[test]

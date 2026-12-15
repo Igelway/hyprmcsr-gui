@@ -146,7 +146,9 @@ pub fn calculate(input: &CalculatorInput) -> CalculatorReport {
     );
     let (specs, skips) = projector::widget_specs_with_skips(&setup, &geometry, gui_scale);
     warnings.extend(skips);
-    let (placed, place_warnings) = match setup.flow.as_ref().filter(|flow| !flow.is_empty()) {
+    let flow =
+        crate::projector_flow::effective_flow(&setup, geometry.projector, reserved, input.layout);
+    let (placed, place_warnings) = match flow.as_ref() {
         Some(flow) => crate::projector_flow::place_with_flow(
             "calculator",
             geometry.projector,
@@ -329,21 +331,22 @@ mod tests {
 
         let eye = by_name(&report, "eyeZoom");
         assert_eq!(eye.source_rect, [177, 7542, 30, 1300]);
-        assert_eq!(eye.destination, Some([76, 135, 616, 810]));
+        assert_eq!(eye.destination, Some([77, 135, 616, 810]));
         assert_eq!(eye.size, Some([616, 810]));
 
         let pie = by_name(&report, "pie");
         assert_eq!(pie.source_rect, [54, 15984, 319, 169]);
-        assert_eq!(pie.destination, Some([1320, 411, 319, 338]));
-        assert_eq!(pie.scale, Some([1, 2]));
+        assert_eq!(pie.destination, Some([1321, 411, 319, 338]));
+        assert_eq!(pie.scale, None);
+        assert_eq!(pie.size, Some([319, 338]));
 
         let percent = by_name(&report, "piePercent");
         assert_eq!(percent.source_rect, [292, 16164, 11, 31]);
-        assert_eq!(percent.destination, Some([1663, 456, 88, 248]));
+        assert_eq!(percent.destination, Some([1664, 456, 88, 248]));
 
         let counter = by_name(&report, "eCounter");
         assert_eq!(counter.source_rect, [14, 38, 23, 7]);
-        assert_eq!(counter.destination, Some([1320, 331, 184, 56]));
+        assert_eq!(counter.destination, Some([1321, 331, 184, 56]));
     }
 
     #[test]
@@ -357,19 +360,19 @@ mod tests {
         assert_eq!(game.destination, Some([1088, 0, 384, 1440]));
 
         let eye = by_name(&report, "eyeZoom");
-        assert_eq!(eye.destination, Some([108, 180, 872, 1080]));
+        assert_eq!(eye.destination, Some([103, 180, 821, 1080]));
 
         assert_eq!(
             by_name(&report, "pie").destination,
-            Some([1593, 454, 638, 676])
+            Some([1761, 548, 425, 451])
         );
         assert_eq!(
             by_name(&report, "piePercent").destination,
-            Some([2263, 544, 176, 496])
+            Some([2218, 608, 117, 331])
         );
         assert_eq!(
             by_name(&report, "eCounter").destination,
-            Some([1593, 310, 368, 112])
+            Some([1761, 441, 245, 75])
         );
     }
 
@@ -392,15 +395,15 @@ mod tests {
 
         assert_eq!(
             by_name(&report, "eCounter").destination,
-            Some([1312, 331, 184, 56])
+            Some([1321, 331, 184, 56])
         );
         assert_eq!(
             by_name(&report, "pie").destination,
-            Some([1312, 411, 319, 338])
+            Some([1321, 411, 319, 338])
         );
         assert_eq!(
             by_name(&report, "piePercent").destination,
-            Some([1655, 456, 88, 248])
+            Some([1664, 456, 88, 248])
         );
     }
 
@@ -424,11 +427,11 @@ mod tests {
 
         assert_eq!(
             by_name(&report, "eCounter").destination,
-            Some([776, 194, 368, 112])
+            Some([883, 141, 154, 47])
         );
         let pie = by_name(&report, "pie");
-        assert_eq!(pie.destination, Some([835, 783, 249, 264]));
-        assert_eq!(pie.size, Some([249, 264]));
+        assert_eq!(pie.destination, Some([827, 774, 266, 282]));
+        assert_eq!(pie.size, Some([266, 282]));
         assert_eq!(pie.scale, None);
     }
 
@@ -501,15 +504,15 @@ mod tests {
 
     #[test]
     fn a_dropped_widget_has_a_warning_and_no_destination() {
-        // A fullscreen game on the projector's own output reserves the whole
-        // monitor, so nothing fits and the core drops the widget.
+        // A 350x750 window with the above/below forced layout leaves flat
+        // strips too short for the pie, so the flow drops the widget.
         let input = CalculatorInput {
-            window: (1920, 1080),
+            window: (350, 750),
             monitor: (1920, 1080),
             client: ClientOptions::default(),
             virtual_output: false,
             projector_on_game_monitor: true,
-            layout: ProjectorLayout::Auto,
+            layout: ProjectorLayout::AboveBelow,
             setup: names(&["pie"]),
         };
         let report = calculate(&input);
@@ -537,6 +540,7 @@ mod tests {
             layout: ProjectorLayout::Auto,
             setup: settings(
                 r#"{
+                  "manualMode": true,
                   "widgets": [
                     {"name": "clock", "anchor": "topLeft", "offset": [10, 10], "zoom": [4, 4]}
                   ],
@@ -552,6 +556,33 @@ mod tests {
         assert_eq!(clock.placement, PlacementKind::Anchored);
         assert_eq!(clock.source_rect, [0, 0, 50, 20]);
         assert_eq!(clock.destination, Some([10, 10, 200, 80]));
+    }
+
+    #[test]
+    fn a_custom_widget_without_manual_mode_uses_the_flow() {
+        let input = CalculatorInput {
+            window: (384, 16384),
+            monitor: (1920, 1080),
+            client: ClientOptions::default(),
+            virtual_output: true,
+            projector_on_game_monitor: false,
+            layout: ProjectorLayout::Auto,
+            setup: settings(
+                r#"{
+                  "widgets": [
+                    {"name": "clock", "anchor": "topLeft", "offset": [10, 10], "zoom": [4, 4]}
+                  ],
+                  "custom": [
+                    {"name": "clock", "src": [0, 0, 50, 20], "anchor": "topLeft",
+                     "offset": [10, 10], "zoom": [4, 4]}
+                  ]
+                }"#,
+            ),
+        };
+        let report = calculate(&input);
+        let clock = by_name(&report, "clock");
+        assert_eq!(clock.source_rect, [0, 0, 50, 20]);
+        assert_eq!(clock.destination, Some([1321, 460, 400, 160]));
     }
 
     #[test]
