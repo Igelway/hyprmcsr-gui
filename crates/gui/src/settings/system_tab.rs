@@ -84,6 +84,19 @@ impl Tab {
     }
 
     pub fn has_unsaved_changes(&self, data: &Data) -> bool {
+        self.audio_target_dirty() || self.world_cleanup_dirty(data)
+    }
+
+    pub fn audio_target_dirty(&self) -> bool {
+        let saved = self
+            .audio
+            .as_ref()
+            .and_then(|status| status.target.as_deref())
+            .unwrap_or("");
+        self.audio_target.trim() != saved.trim()
+    }
+
+    pub fn world_cleanup_dirty(&self, data: &Data) -> bool {
         let Some(profile) = data.config.as_ref() else {
             return false;
         };
@@ -101,6 +114,15 @@ impl Tab {
         self.world_cleanup_enabled != cleanup.enabled()
             || self.world_regex != cleanup.regex()
             || self.world_keep != cleanup.keep().to_string()
+    }
+
+    pub fn discard(&mut self, data: &Data) {
+        self.sync_world_cleanup(&data.config);
+        self.audio_target = self
+            .audio
+            .as_ref()
+            .and_then(|status| status.target.clone())
+            .unwrap_or_default();
     }
 
     pub fn update(

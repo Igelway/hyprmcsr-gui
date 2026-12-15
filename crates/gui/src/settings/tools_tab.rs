@@ -49,6 +49,28 @@ impl Message {
 }
 
 impl Tab {
+    pub fn has_unsaved_changes(&self, shared: &Shared) -> bool {
+        match &self.repo_form.original {
+            Some(original) => {
+                let saved = shared
+                    .jars
+                    .as_ref()
+                    .and_then(|jars| jars.repositories.get(original));
+                match saved {
+                    Some(slug) => self.repo_form.name != *original || self.repo_form.slug != *slug,
+                    None => true,
+                }
+            }
+            None => {
+                !self.repo_form.name.trim().is_empty() || !self.repo_form.slug.trim().is_empty()
+            }
+        }
+    }
+
+    pub fn discard(&mut self) {
+        self.repo_form = RepoForm::default();
+    }
+
     pub fn update(
         &mut self,
         message: Message,

@@ -10,11 +10,21 @@ use crate::ui::{card, delete_button, t_muted, tip};
 use hyprmcsr_core::config::Command;
 use hyprmcsr_core::protocol::{ProgramsPreviewReport, Request};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramForm {
     pub name: String,
     pub command: String,
     pub remember_pid: bool,
+}
+
+impl Default for ProgramForm {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: String::new(),
+            remember_pid: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +109,14 @@ fn run_jar_command(name: &str, floating: bool) -> String {
 }
 
 impl Tab {
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.program_form != ProgramForm::default()
+    }
+
+    pub fn discard(&mut self) {
+        self.program_form = ProgramForm::default();
+    }
+
     pub fn run_jar_programs(&self, data: &Data, shared: &Shared) -> Vec<RunJarProgram> {
         let mut rows: Vec<RunJarProgram> = Vec::new();
         let mut configured: std::collections::BTreeMap<String, (String, bool)> =
@@ -210,10 +228,7 @@ impl Tab {
                     data.begin_save();
                     data.config = Some(profile);
                     data.sync_advanced();
-                    self.program_form = ProgramForm {
-                        remember_pid: true,
-                        ..ProgramForm::default()
-                    };
+                    self.program_form = ProgramForm::default();
                     settings::save_config(
                         shared,
                         &data.config,

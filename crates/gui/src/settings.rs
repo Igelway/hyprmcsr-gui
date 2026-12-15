@@ -169,9 +169,12 @@ pub(crate) enum SaveStep {
     ModesMode,
     ModesCustom,
     System,
+    Programs,
     Profile,
     Monitors,
     Input,
+    Tools,
+    SystemAudio,
     ModesToggle,
 }
 
@@ -183,10 +186,12 @@ impl SaveStep {
             SaveStep::ModesMode | SaveStep::ModesCustom | SaveStep::ModesToggle => {
                 SettingsTab::Modes
             }
-            SaveStep::System => SettingsTab::System,
+            SaveStep::System | SaveStep::SystemAudio => SettingsTab::System,
+            SaveStep::Programs => SettingsTab::Programs,
             SaveStep::Profile => SettingsTab::Profile,
             SaveStep::Monitors => SettingsTab::Monitors,
             SaveStep::Input => SettingsTab::Input,
+            SaveStep::Tools => SettingsTab::Tools,
         }
     }
 
@@ -200,9 +205,12 @@ impl SaveStep {
             SaveStep::ModesCustom => Some("modes.custom-bind"),
             SaveStep::ModesToggle => Some("modes.toggle-bind"),
             SaveStep::System => Some("system.world-cleanup"),
+            SaveStep::SystemAudio => Some("system.audio"),
+            SaveStep::Programs => Some("programs.add"),
             SaveStep::Profile => Some("profiles.save"),
             SaveStep::Monitors => Some("monitors.save"),
             SaveStep::Input => None,
+            SaveStep::Tools => Some("tools.repo"),
         }
     }
 
@@ -214,9 +222,12 @@ impl SaveStep {
             SaveStep::ModesCustom => Message::ModesTab(modes_tab::Message::CustomSave),
             SaveStep::ModesToggle => Message::ModesTab(modes_tab::Message::ToggleBindSave),
             SaveStep::System => Message::SystemTab(system_tab::Message::WorldCleanupSave),
+            SaveStep::SystemAudio => Message::SystemTab(system_tab::Message::AudioEnable),
+            SaveStep::Programs => Message::ProgramsTab(programs_tab::Message::ProgramAdd),
             SaveStep::Profile => Message::ProfileTab(profile_tab::Message::SaveProfile),
             SaveStep::Monitors => Message::MonitorsTab(monitors_tab::Message::MonitorsSave),
             SaveStep::Input => Message::InputTab(input_tab::Message::Apply),
+            SaveStep::Tools => Message::ToolsTab(tools_tab::Message::RepoSave),
         }
     }
 }
@@ -597,7 +608,6 @@ impl Settings {
         let mut settings = Self::default();
         settings.system_tab.world_keep = system_tab::DEFAULT_WORLD_KEEP.to_string();
         settings.system_tab.world_regex = system_tab::DEFAULT_WORLD_REGEX.to_string();
-        settings.programs_tab.program_form.remember_pid = true;
         settings
     }
 
@@ -725,22 +735,21 @@ impl Settings {
     }
 
     /// Tabs holding drafts that a close would lose, in tab-bar order.
-    pub(crate) fn dirty_tabs(&self) -> Vec<SettingsTab> {
+    pub(crate) fn dirty_tabs(&self, shared: &Shared) -> Vec<SettingsTab> {
         SettingsTab::ALL
             .into_iter()
-            .filter(|tab| self.tab_dirty(*tab))
+            .filter(|tab| self.tab_dirty(*tab, shared))
             .collect()
     }
 
-    fn tab_dirty(&self, tab: SettingsTab) -> bool {
+    fn tab_dirty(&self, tab: SettingsTab, shared: &Shared) -> bool {
         match tab {
             SettingsTab::Profile => self.data.config_dirty(),
             SettingsTab::Modes => self.modes_tab.has_unsaved_changes(&self.data),
             SettingsTab::Projector => self.projector_tab.has_unsaved_changes(&self.data),
             SettingsTab::Input => self.input_tab.has_unsaved_changes(),
-            // Programs and Tools inputs are only staged for an immediate add /
-            // save action; they do not edit the profile until that action runs.
-            SettingsTab::Programs | SettingsTab::Tools => false,
+            SettingsTab::Programs => self.programs_tab.has_unsaved_changes(),
+            SettingsTab::Tools => self.tools_tab.has_unsaved_changes(shared),
             SettingsTab::Monitors => self.monitors_tab.has_unsaved_changes(),
             SettingsTab::Advanced => !self.data.advanced_in_sync(),
             SettingsTab::System => self.system_tab.has_unsaved_changes(&self.data),
@@ -784,8 +793,11 @@ impl Settings {
                 steps.push(SaveStep::ModesCustom);
             }
         }
-        if dirty.contains(&SettingsTab::System) {
+        if dirty.contains(&SettingsTab::System) && self.system_tab.world_cleanup_dirty(&self.data) {
             steps.push(SaveStep::System);
+        }
+        if dirty.contains(&SettingsTab::Programs) {
+            steps.push(SaveStep::Programs);
         }
         if dirty.contains(&SettingsTab::Profile) {
             steps.push(SaveStep::Profile);
@@ -795,6 +807,12 @@ impl Settings {
         }
         if dirty.contains(&SettingsTab::Input) {
             steps.push(SaveStep::Input);
+        }
+        if dirty.contains(&SettingsTab::Tools) {
+            steps.push(SaveStep::Tools);
+        }
+        if dirty.contains(&SettingsTab::System) && self.system_tab.audio_target_dirty() {
+            steps.push(SaveStep::SystemAudio);
         }
         if dirty.contains(&SettingsTab::Modes) && self.modes_tab.toggle_key_dirty(&self.data) {
             steps.push(SaveStep::ModesToggle);
@@ -858,8 +876,10 @@ impl Settings {
     /// the close is abandoned instead of waiting for a completion that will
     /// never arrive.
     fn dispatch_save_step(&mut self, step: SaveStep, shared: &mut Shared) -> Task<app::Message> {
+        let tab = step.tab();
         let task = self.update(step.message(), shared);
         if !shared.busy {
+            self.tab = tab;
             self.data.close = None;
         }
         task
@@ -871,8 +891,10 @@ impl Settings {
         self.projector_tab.discard(&self.data);
         self.input_tab.discard();
         self.data.sync_advanced();
+        self.programs_tab.discard();
         self.monitors_tab.discard();
-        self.system_tab.sync_world_cleanup(&self.data.config);
+        self.tools_tab.discard();
+        self.system_tab.discard(&self.data);
         input_tab::load_task(&shared.profile)
     }
 
@@ -902,7 +924,7 @@ impl Settings {
                 Task::batch([app::core_tasks(&shared.profile), tasks(&shared.profile)])
             }
             Message::Close => {
-                let dirty = self.dirty_tabs();
+                let dirty = self.dirty_tabs(shared);
                 match close_decision(!dirty.is_empty(), None) {
                     CloseDecision::Close => Task::done(app::Message::CloseSettings),
                     CloseDecision::Ask => {
@@ -1185,7 +1207,16 @@ impl Settings {
                 task
             }
             Message::ProgramsTab(message) => {
-                self.programs_tab.update(message, &mut self.data, shared)
+                let previewed = matches!(&message, programs_tab::Message::ProgramsPreviewed(_));
+                let task = self.programs_tab.update(message, &mut self.data, shared);
+                if previewed
+                    && self.close_step_matches(SettingsTab::Programs, Some("programs.add"))
+                    && !shared.busy
+                {
+                    self.tab = SettingsTab::Programs;
+                    let _ = self.advance_close_save(false, shared);
+                }
+                task
             }
             Message::MonitorsTab(message) => {
                 self.monitors_tab.update(message, &mut self.data, shared)
@@ -1507,6 +1538,7 @@ mod tests {
     use crate::data::{Binds, MonitorData, ProfileDetail};
     use crate::notice::{Level, Origin, Place};
     use hyprmcsr_core::config::{Command, ModeConfig, Profile};
+    use hyprmcsr_core::protocol::AudioStatusReport;
     use iced::widget::text_editor;
     use serde_json::json;
 
@@ -2173,13 +2205,13 @@ mod tests {
     #[test]
     fn clean_settings_close_without_a_dialog() {
         let mut settings = settings_with(Profile::default());
+        let mut shared = Shared::default();
         assert!(
-            settings.dirty_tabs().is_empty(),
+            settings.dirty_tabs(&shared).is_empty(),
             "{:?}",
-            settings.dirty_tabs()
+            settings.dirty_tabs(&shared)
         );
 
-        let mut shared = Shared::default();
         let _ = settings.update(Message::Close, &mut shared);
 
         assert!(settings.data.close.is_none());
@@ -2189,43 +2221,269 @@ mod tests {
     fn per_tab_dirty_detection() {
         let mut settings = settings_with(Profile::default());
         let mut shared = Shared::default();
-        assert!(settings.dirty_tabs().is_empty());
+        assert!(settings.dirty_tabs(&shared).is_empty());
 
         settings.input_tab.dirty = true;
-        assert_eq!(settings.dirty_tabs(), vec![SettingsTab::Input]);
+        assert_eq!(settings.dirty_tabs(&shared), vec![SettingsTab::Input]);
         settings.input_tab.dirty = false;
 
         make_advanced_dirty(&mut settings);
-        assert_eq!(settings.dirty_tabs(), vec![SettingsTab::Advanced]);
+        assert_eq!(settings.dirty_tabs(&shared), vec![SettingsTab::Advanced]);
         settings.data.sync_advanced();
 
         begin_mode_edit(&mut settings, &mut shared);
-        assert!(settings.dirty_tabs().contains(&SettingsTab::Modes));
+        assert!(settings.dirty_tabs(&shared).contains(&SettingsTab::Modes));
         settings.modes_tab.discard(&settings.data);
-        assert!(!settings.dirty_tabs().contains(&SettingsTab::Modes));
+        assert!(!settings.dirty_tabs(&shared).contains(&SettingsTab::Modes));
 
         let _ = settings.update(
             Message::ProjectorTab(super::projector_tab::Message::Toggle(false)),
             &mut shared,
         );
-        assert!(settings.dirty_tabs().contains(&SettingsTab::Projector));
+        assert!(
+            settings
+                .dirty_tabs(&shared)
+                .contains(&SettingsTab::Projector)
+        );
         settings.projector_tab.discard(&settings.data);
-        assert!(!settings.dirty_tabs().contains(&SettingsTab::Projector));
+        assert!(
+            !settings
+                .dirty_tabs(&shared)
+                .contains(&SettingsTab::Projector)
+        );
 
         settings.monitors_tab.load(monitors_with_output());
-        assert!(!settings.dirty_tabs().contains(&SettingsTab::Monitors));
+        assert!(
+            !settings
+                .dirty_tabs(&shared)
+                .contains(&SettingsTab::Monitors)
+        );
         let _ = settings.update(
             Message::MonitorsTab(super::monitors_tab::Message::MonitorResetLayout),
             &mut shared,
         );
-        assert!(settings.dirty_tabs().contains(&SettingsTab::Monitors));
+        assert!(
+            settings
+                .dirty_tabs(&shared)
+                .contains(&SettingsTab::Monitors)
+        );
 
         settings.system_tab.world_regex = "custom".to_string();
-        assert!(settings.dirty_tabs().contains(&SettingsTab::System));
+        assert!(settings.dirty_tabs(&shared).contains(&SettingsTab::System));
 
         settings.data.saved_config = Some(Profile::default());
         settings.data.config = Some(profile_with_mode());
-        assert!(settings.dirty_tabs().contains(&SettingsTab::Profile));
+        assert!(settings.dirty_tabs(&shared).contains(&SettingsTab::Profile));
+    }
+
+    #[test]
+    fn staged_programs_tools_and_system_audio_drafts_block_silent_close() {
+        let mut shared = Shared::default();
+
+        let mut programs = settings_with(Profile::default());
+        let _ = programs.update(
+            Message::ProgramsTab(super::programs_tab::Message::ProgramCommand(
+                "kanata".to_string(),
+            )),
+            &mut shared,
+        );
+        assert_eq!(programs.dirty_tabs(&shared), vec![SettingsTab::Programs]);
+        let _ = programs.update(Message::Close, &mut shared);
+        assert!(programs.data.close.is_some());
+        let _ = programs.update(Message::CloseDiscard, &mut shared);
+        assert!(!programs.programs_tab.has_unsaved_changes());
+        assert!(programs.data.close.is_none());
+
+        let mut tools = settings_with(Profile::default());
+        let _ = tools.update(
+            Message::ToolsTab(super::tools_tab::Message::RepoName("Map".to_string())),
+            &mut shared,
+        );
+        assert_eq!(tools.dirty_tabs(&shared), vec![SettingsTab::Tools]);
+        let _ = tools.update(Message::Close, &mut shared);
+        assert!(tools.data.close.is_some());
+        let _ = tools.update(Message::CloseDiscard, &mut shared);
+        assert!(!tools.tools_tab.has_unsaved_changes(&shared));
+        assert!(tools.data.close.is_none());
+
+        let mut system = settings_with(Profile::default());
+        let _ = system.update(
+            Message::AudioLoaded(Ok(AudioStatusReport {
+                enabled: false,
+                target: Some("sink-a".to_string()),
+                path: "/tmp/split.conf".to_string(),
+                sinks: vec!["sink-a".to_string()],
+                default_sink: None,
+                pactl_available: true,
+            })),
+            &mut shared,
+        );
+        assert!(!system.system_tab.has_unsaved_changes(&system.data));
+        let _ = system.update(
+            Message::SystemTab(super::system_tab::Message::AudioTarget(
+                "sink-b".to_string(),
+            )),
+            &mut shared,
+        );
+        assert_eq!(system.dirty_tabs(&shared), vec![SettingsTab::System]);
+        let _ = system.update(Message::Close, &mut shared);
+        assert!(system.data.close.is_some());
+        let _ = system.update(Message::CloseDiscard, &mut shared);
+        assert_eq!(system.system_tab.audio_target, "sink-a");
+        assert!(!system.system_tab.has_unsaved_changes(&system.data));
+        assert!(system.data.close.is_none());
+    }
+
+    #[test]
+    fn save_all_routes_staged_forms_to_their_save_actions() {
+        let mut shared = Shared::default();
+
+        let mut programs = settings_with(Profile::default());
+        let _ = programs.update(
+            Message::ProgramsTab(super::programs_tab::Message::ProgramCommand(
+                "kanata".to_string(),
+            )),
+            &mut shared,
+        );
+        let _ = programs.update(Message::Close, &mut shared);
+        let _ = programs.update(Message::CloseSave, &mut shared);
+        assert!(shared.busy, "{}", shared.error_text());
+        assert_eq!(
+            programs
+                .data
+                .close
+                .as_ref()
+                .and_then(|prompt| prompt.saving.as_ref())
+                .map(|saving| saving.current),
+            Some(super::SaveStep::Programs)
+        );
+        let _ = programs.update(
+            done(
+                "Program added.",
+                "programs.add",
+                SettingsTab::Programs,
+                Ok(()),
+            ),
+            &mut shared,
+        );
+        assert!(programs.data.close.is_none());
+
+        let mut tools = settings_with(Profile::default());
+        let _ = tools.update(
+            Message::ToolsTab(super::tools_tab::Message::RepoName("Map".to_string())),
+            &mut shared,
+        );
+        let _ = tools.update(
+            Message::ToolsTab(super::tools_tab::Message::RepoSlug(
+                "owner/repo".to_string(),
+            )),
+            &mut shared,
+        );
+        let _ = tools.update(Message::Close, &mut shared);
+        let _ = tools.update(Message::CloseSave, &mut shared);
+        assert!(shared.busy, "{}", shared.error_text());
+        assert_eq!(
+            tools
+                .data
+                .close
+                .as_ref()
+                .and_then(|prompt| prompt.saving.as_ref())
+                .map(|saving| saving.current),
+            Some(super::SaveStep::Tools)
+        );
+        let _ = tools.update(
+            done(
+                "Repository “Map” added.",
+                "tools.repo",
+                SettingsTab::Tools,
+                Ok(()),
+            ),
+            &mut shared,
+        );
+        assert!(tools.data.close.is_none());
+
+        let mut system = settings_with(Profile::default());
+        let _ = system.update(
+            Message::AudioLoaded(Ok(AudioStatusReport {
+                enabled: false,
+                target: Some("sink-a".to_string()),
+                path: "/tmp/split.conf".to_string(),
+                sinks: vec!["sink-a".to_string()],
+                default_sink: None,
+                pactl_available: true,
+            })),
+            &mut shared,
+        );
+        let _ = system.update(
+            Message::SystemTab(super::system_tab::Message::AudioTarget(
+                "sink-b".to_string(),
+            )),
+            &mut shared,
+        );
+        let _ = system.update(Message::Close, &mut shared);
+        let _ = system.update(Message::CloseSave, &mut shared);
+        assert!(shared.busy, "{}", shared.error_text());
+        assert_eq!(
+            system
+                .data
+                .close
+                .as_ref()
+                .and_then(|prompt| prompt.saving.as_ref())
+                .map(|saving| saving.current),
+            Some(super::SaveStep::SystemAudio)
+        );
+        let _ = system.update(
+            done(
+                "Audio splitter enabled.",
+                "system.audio",
+                SettingsTab::System,
+                Ok(()),
+            ),
+            &mut shared,
+        );
+        assert!(system.data.close.is_none());
+    }
+
+    #[test]
+    fn sync_save_failure_selects_the_failing_tab() {
+        let mut shared = Shared::default();
+        let mut tools = settings_with(Profile::default());
+        tools.tab = SettingsTab::Profile;
+        let _ = tools.update(
+            Message::ToolsTab(super::tools_tab::Message::RepoName("repo".to_string())),
+            &mut shared,
+        );
+        let _ = tools.update(Message::Close, &mut shared);
+        assert!(tools.data.close.is_some());
+        let _ = tools.update(Message::CloseSave, &mut shared);
+        assert_eq!(tools.tab, SettingsTab::Tools);
+        assert!(tools.data.close.is_none());
+        assert!(!shared.busy);
+        assert!(
+            shared.error_text().contains("Invalid GitHub repository"),
+            "{}",
+            shared.error_text()
+        );
+
+        let mut programs = settings_with(Profile::default());
+        programs.tab = SettingsTab::Profile;
+        let _ = programs.update(
+            Message::ProgramsTab(super::programs_tab::Message::ProgramName(
+                "kanata".to_string(),
+            )),
+            &mut shared,
+        );
+        let _ = programs.update(Message::Close, &mut shared);
+        assert!(programs.data.close.is_some());
+        let _ = programs.update(Message::CloseSave, &mut shared);
+        assert_eq!(programs.tab, SettingsTab::Programs);
+        assert!(programs.data.close.is_none());
+        assert!(!shared.busy);
+        assert!(
+            shared.error_text().contains("Please enter a command"),
+            "{}",
+            shared.error_text()
+        );
     }
 
     #[test]
@@ -2257,9 +2515,9 @@ mod tests {
         assert!(settings.data.advanced_in_sync());
         assert!(!settings.input_tab.dirty);
         assert!(
-            settings.dirty_tabs().is_empty(),
+            settings.dirty_tabs(&shared).is_empty(),
             "{:?}",
-            settings.dirty_tabs()
+            settings.dirty_tabs(&shared)
         );
     }
 
