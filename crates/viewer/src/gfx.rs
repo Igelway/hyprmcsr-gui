@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::num::NonZeroU32;
+use std::time::SystemTime;
 
 use glutin::context::PossiblyCurrentContext;
 use glutin::surface::{GlSurface, Surface, WindowSurface};
@@ -38,6 +39,25 @@ struct ImageTex {
     size: (u32, u32),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ImageStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn image_stamp(path: &str) -> Option<ImageStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(ImageStamp {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+    })
+}
+
+struct ImageEntry {
+    stamp: Option<ImageStamp>,
+    tex: Option<ImageTex>,
+}
+
 pub struct Gfx {
     ctx: PossiblyCurrentContext,
     surf: Surface<WindowSurface>,
@@ -48,7 +68,9 @@ pub struct Gfx {
     /// Generated EyeZoom rulers, keyed by target size, source width,
     /// `overlayWidth` and box height; regenerated when any of those changes.
     eyezooms: HashMap<(u32, u32, u32, u32, u32), u32>,
-    images: HashMap<String, Option<ImageTex>>,
+    /// Loaded images keyed by path and file metadata; a changed or newly
+    /// appearing/replaced file is reloaded on the next draw.
+    images: HashMap<String, ImageEntry>,
 }
 
 const VS: &str =
@@ -129,10 +151,10 @@ struct DecodedImage {
 
 fn decode_image(path: &str) -> Result<DecodedImage, String> {
     let reader = image::ImageReader::open(path)
-        .map_err(|err| format!("cannot open overlay {path:?}: {err}"))?;
+        .map_err(|err| format!("cannot open image {path:?}: {err}"))?;
     let reader = reader
         .with_guessed_format()
-        .map_err(|err| format!("cannot read overlay {path:?}: {err}"))?;
+        .map_err(|err| format!("cannot read image {path:?}: {err}"))?;
     if !matches!(
         reader.format(),
         Some(
@@ -143,17 +165,15 @@ fn decode_image(path: &str) -> Result<DecodedImage, String> {
         )
     ) {
         let format = reader.format();
-        return Err(format!(
-            "unsupported overlay format for {path:?}: {format:?}"
-        ));
+        return Err(format!("unsupported image format for {path:?}: {format:?}"));
     }
     let decoded = reader
         .decode()
-        .map_err(|err| format!("cannot decode overlay {path:?}: {err}"))?;
+        .map_err(|err| format!("cannot decode image {path:?}: {err}"))?;
     let rgba = decoded.to_rgba8();
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
-        return Err(format!("overlay {path:?} is empty"));
+        return Err(format!("image {path:?} is empty"));
     }
     Ok(DecodedImage {
         width,
@@ -162,15 +182,9 @@ fn decode_image(path: &str) -> Result<DecodedImage, String> {
     })
 }
 
-fn load_overlay(path: &str) -> Option<ImageTex> {
-    let decoded = match decode_image(path) {
-        Ok(decoded) => decoded,
-        Err(err) => {
-            eprintln!("{err}");
-            return None;
-        }
-    };
-    Some(ImageTex {
+fn load_image(path: &str) -> Result<ImageTex, String> {
+    let decoded = decode_image(path)?;
+    Ok(ImageTex {
         id: upload_texture(decoded.width, decoded.height, gl::RGBA, &decoded.pixels),
         size: (decoded.width, decoded.height),
     })
@@ -322,7 +336,10 @@ impl Gfx {
         match pane.overlay.as_deref().map(str::trim) {
             None | Some("") | Some("none") => 0,
             Some("eyezoom") => self.eyezoom(pane),
-            Some(path) => self.image_texture(path).map(|image| image.id).unwrap_or(0),
+            Some(path) => self
+                .image_texture(path, "overlay")
+                .map(|image| image.id)
+                .unwrap_or(0),
         }
     }
 
@@ -350,24 +367,41 @@ impl Gfx {
     }
 
     /// The control file's `background`: absent/blank draws nothing, otherwise
-    /// The image is loaded and cached once. A missing or broken file is logged
-    /// and ignored, never an error.
+    /// the image is loaded and cached by path plus file metadata. A missing or
+    /// broken file is logged once per file state and ignored, never an error.
     pub fn background(&mut self, path: Option<&str>) -> Option<(u32, u32, u32)> {
         let path = path?.trim();
         if path.is_empty() {
             return None;
         }
-        self.image_texture(path)
+        self.image_texture(path, "background")
             .map(|image| (image.id, image.size.0, image.size.1))
     }
 
-    fn image_texture(&mut self, path: &str) -> Option<ImageTex> {
-        if let Some(image) = self.images.get(path) {
-            return *image;
+    fn image_texture(&mut self, path: &str, kind: &str) -> Option<ImageTex> {
+        let stamp = image_stamp(path);
+        if self
+            .images
+            .get(path)
+            .is_some_and(|entry| entry.stamp == stamp)
+        {
+            return self.images.get(path).and_then(|entry| entry.tex);
         }
-        let image = load_overlay(path);
-        self.images.insert(path.to_string(), image);
-        image
+        let tex = match load_image(path) {
+            Ok(image) => Some(image),
+            Err(err) => {
+                eprintln!("projector: ignoring {kind} image {path:?}: {err}");
+                None
+            }
+        };
+        if let Some(old) = self.images.get(path).and_then(|entry| entry.tex) {
+            unsafe {
+                gl::DeleteTextures(1, &old.id);
+            }
+        }
+        self.images
+            .insert(path.to_string(), ImageEntry { stamp, tex });
+        tex
     }
 }
 

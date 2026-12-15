@@ -799,6 +799,11 @@ fn ensure_game_widget(draft: &mut ModeDraft) {
     if draft.widgets.iter().any(|widget| widget.name == "game") {
         return;
     }
+    let has_widgets =
+        !draft.widgets.is_empty() || draft.flow.as_ref().is_some_and(|flow| !flow.is_empty());
+    if !has_widgets {
+        return;
+    }
     if draft.flow.is_some() {
         draft.widgets.push(widget("game"));
         sync_widgets_from_flow(draft);
@@ -6305,6 +6310,37 @@ mod tests {
             data.config.as_ref().unwrap().mode_switch.modes["boat"].projector,
             mode.projector
         );
+    }
+
+    #[test]
+    fn saving_a_background_only_mode_writes_the_background_and_no_widgets() {
+        let mut data = data_with(profile_with_modes(&[(
+            "tall",
+            ModeConfig {
+                size: Some("350x750".into()),
+                projector: Some(ModeProjector::default()),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let _ = update(
+            &mut tab,
+            Message::Background("/home/player/bg.png".into()),
+            &mut data,
+            &mut Shared::default(),
+        );
+        let shared = save(&mut tab, &mut data);
+        assert!(shared.busy, "{}", shared.error_text());
+
+        let profile = data.config.as_ref().unwrap();
+        let setup = profile.mode_switch.modes["tall"]
+            .projector
+            .as_ref()
+            .expect("background-only setup saved");
+        assert!(setup.widgets.is_empty());
+        assert_eq!(setup.background.as_deref(), Some("/home/player/bg.png"));
+        assert!(profile.wants_projector());
     }
 
     #[test]

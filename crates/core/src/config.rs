@@ -178,7 +178,7 @@ impl Profile {
 
     /// The complete projector state for a mode, or `None` when the mode shows
     /// nothing: the global switch is off, the mode is fullscreen, it has no
-    /// setup, or its widget list is empty.
+    /// setup, or it has neither widgets nor a background.
     pub fn projector_setup(&self, mode: &str) -> Option<ModeProjector> {
         // The global switch wins: an explicit off shows nothing and leaves the
         // per-mode state untouched.
@@ -194,7 +194,7 @@ impl Profile {
             return None;
         }
         let setup = config.and_then(|config| config.projector.as_ref())?;
-        (!setup.widgets.is_empty()).then(|| setup.clone())
+        (!setup.widgets.is_empty() || setup.has_background()).then(|| setup.clone())
     }
 
     /// The widget names a mode shows. Kept as a convenience over
@@ -205,8 +205,8 @@ impl Profile {
             .unwrap_or_default()
     }
 
-    /// Whether any mode can show at least one widget. Without a mode that can
-    /// display something, no projector window is started.
+    /// Whether any mode can show at least one widget or a background. Without
+    /// a mode that can display something, no projector window is started.
     pub fn wants_projector(&self) -> bool {
         if !self.projector_settings().enabled() {
             return false;
@@ -217,7 +217,7 @@ impl Profile {
         }
         modes
             .into_iter()
-            .any(|mode| !self.projector_widgets(&mode).is_empty())
+            .any(|mode| self.projector_setup(&mode).is_some())
     }
 
     /// Whether a mode moves the game to the headless output, with or without a
@@ -721,6 +721,14 @@ impl ModeProjector {
             .iter()
             .map(|widget| widget.name.clone())
             .collect()
+    }
+
+    /// Whether a non-blank background path is configured.
+    pub fn has_background(&self) -> bool {
+        self.background
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|path| !path.is_empty())
     }
 }
 
@@ -2298,6 +2306,41 @@ mod tests {
             .projector = None;
         assert!(profile.projector_widgets("boat-eye").is_empty());
         assert!(!profile.wants_projector());
+    }
+
+    #[test]
+    fn a_background_only_mode_counts_as_a_projector_setup() {
+        let mut profile = Profile::default();
+        profile.mode_switch.modes.insert(
+            "tall".into(),
+            ModeConfig {
+                size: Some("350x750".into()),
+                projector: Some(ModeProjector {
+                    background: Some("/home/player/bg.png".into()),
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        );
+        assert!(profile.wants_projector());
+        let setup = profile.projector_setup("tall").expect("background setup");
+        assert!(setup.widgets.is_empty());
+        assert!(setup.has_background());
+        assert_eq!(setup.background.as_deref(), Some("/home/player/bg.png"));
+        assert!(profile.projector_widgets("tall").is_empty());
+
+        // A blank background with no widgets still shows nothing.
+        profile
+            .mode_switch
+            .modes
+            .get_mut("tall")
+            .unwrap()
+            .projector
+            .as_mut()
+            .unwrap()
+            .background = Some("   ".into());
+        assert!(!profile.wants_projector());
+        assert!(profile.projector_setup("tall").is_none());
     }
 
     #[test]
