@@ -824,7 +824,7 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
     assert_eq!(panes[0]["cursor"], serde_json::json!(true));
     assert_eq!(panes[1]["name"], serde_json::json!("eyeZoom"));
     assert_eq!(panes[1]["src"], serde_json::json!([177, 7542, 30, 1300]));
-    assert_eq!(panes[1]["dst"], serde_json::json!([76, 135]));
+    assert_eq!(panes[1]["dst"], serde_json::json!([77, 135]));
     assert_eq!(panes[1]["size"], serde_json::json!([616, 810]));
     assert_eq!(panes[1]["overlay"], serde_json::json!("eyezoom"));
     assert_eq!(panes[1]["overlayBoxHeight"], serde_json::json!(50));
@@ -839,6 +839,88 @@ fn a_projector_mode_writes_the_control_file_and_goes_black_again() {
     assert_eq!(
         store.read("projector.pid").unwrap().as_deref(),
         Some("999999")
+    );
+}
+
+#[test]
+fn projector_runtime_matches_the_effective_flow_at_the_configured_gui_scale() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        profile.mode_switch.modes.insert(
+            "flat".into(),
+            ModeConfig {
+                size: Some("1280x720".into()),
+                projector: Some(ModeProjector {
+                    widgets: ["eCounter", "cCounter", "coords", "pie", "piePercent"]
+                        .iter()
+                        .map(|name| ProjectorWidget {
+                            name: (*name).to_string(),
+                            ..ProjectorWidget::default()
+                        })
+                        .collect(),
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        );
+    });
+    let mc = fixture._dir.path().join("mc");
+    fs::create_dir_all(&mc).unwrap();
+    fs::write(
+        mc.join("options.txt"),
+        "guiScale:2\nforceUnicodeFont:false\n",
+    )
+    .unwrap();
+
+    let store = StateStore::from_paths(&fixture.paths);
+    store.set_window_address("0x1").unwrap();
+    store.set_current_mode("normal").unwrap();
+    store.set_minecraft_root(mc.to_str().unwrap()).unwrap();
+
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let env = ChildEnv::new();
+    modes::apply_exact(&hypr, &store, &profile, "flat", &env).unwrap();
+
+    let actual: hyprmcsr_core::projector::ControlFile =
+        serde_json::from_str(&fs::read_to_string(store.path("projector.json")).unwrap()).unwrap();
+    let geometry = hyprmcsr_core::projector::Geometry {
+        window: (1280, 720),
+        capture: (1920, 1080),
+        origin: (320, 180),
+        projector: (1920, 1080),
+    };
+    let client = hyprmcsr_core::projector::read_client_options(Some(&mc));
+    let scale = hyprmcsr_core::projector::effective_gui_scale(1280, 720, client);
+    assert_eq!(scale, 2);
+    let setup = profile.projector_setup("flat").unwrap();
+    let layout = profile.projector_layout("flat");
+    let game = hyprmcsr_core::projector::reserved_game_rect(&geometry, false, false, true);
+    let specs = hyprmcsr_core::projector::widget_specs(&setup, &geometry, scale);
+    let flow =
+        hyprmcsr_core::projector_flow::effective_flow(&setup, geometry.projector, game, layout)
+            .expect("an automatic flow for a non-manual mode");
+    let (placed, _) = hyprmcsr_core::projector_flow::place_with_flow(
+        "flat",
+        geometry.projector,
+        game,
+        &specs,
+        &flow,
+        layout,
+    );
+    let (expected, _) = hyprmcsr_core::projector::control(&placed, &geometry, "DP-1", None);
+    assert_eq!(actual, expected);
+
+    let sources = hyprmcsr_core::projector::sources(1280, 720, scale);
+    let counter = actual
+        .panes
+        .iter()
+        .find(|pane| pane.name == "eCounter")
+        .expect("eCounter pane");
+    assert_eq!(counter.src, [348, 256, 46, 14]);
+    assert_eq!(
+        counter.src[2..],
+        [sources.e_counter.w() as i32, sources.e_counter.h() as i32]
     );
 }
 

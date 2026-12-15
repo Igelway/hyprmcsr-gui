@@ -2029,16 +2029,10 @@ impl Tab {
         mode: &str,
         draft: &ModeDraft,
     ) -> ProjectorFlow {
-        if let Some(flow) = draft.flow.as_ref() {
-            return flow.clone();
-        }
         let (geometry, game, _) = self.preview_inputs_for(data, monitors, mode, draft);
-        projector_flow::auto_flow(
-            &draft.widget_names(),
-            geometry.projector,
-            game,
-            draft.layout,
-        )
+        let setup = setup_selection(draft);
+        projector_flow::effective_flow(&setup, geometry.projector, game, draft.layout)
+            .unwrap_or_default()
     }
 
     fn effective_flow(
@@ -7478,6 +7472,62 @@ mod tests {
             !value.to_string().to_ascii_lowercase().contains("guiscale"),
             "the editor must not persist a GUI scale: {value}"
         );
+    }
+
+    #[test]
+    fn the_preview_scales_flow_widgets_with_the_configured_gui_scale() {
+        let data = data_with(profile_with_modes(&[(
+            "flat",
+            ModeConfig {
+                size: Some("640x480".into()),
+                projector: Some(ModeProjector {
+                    widgets: ["eyeZoom", "eCounter"]
+                        .iter()
+                        .map(|name| ProjectorWidget {
+                            name: (*name).to_string(),
+                            ..ProjectorWidget::default()
+                        })
+                        .collect(),
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let monitors = [MonitorInfo {
+            name: "DP-1".into(),
+            width: 2560.0,
+            height: 1440.0,
+            ..MonitorInfo::default()
+        }];
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.mode = "flat".into();
+
+        tab.client_options = ClientOptions {
+            gui_scale: 1,
+            force_unicode_font: false,
+        };
+        let one = tab.preview_editor(&data, &monitors);
+        let one_counter = one
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "eCounter")
+            .expect("eCounter preview box");
+        assert_eq!(one_counter.source_size, [23.0, 7.0]);
+        assert_eq!(one_counter.size, [245.0, 75.0]);
+
+        tab.client_options = ClientOptions {
+            gui_scale: 2,
+            force_unicode_font: false,
+        };
+        let two = tab.preview_editor(&data, &monitors);
+        let two_counter = two
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "eCounter")
+            .expect("eCounter preview box");
+        assert_eq!(two_counter.source_size, [46.0, 14.0]);
+        assert_eq!(two_counter.size, [491.0, 149.0]);
     }
 
     #[test]

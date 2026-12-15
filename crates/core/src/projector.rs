@@ -891,6 +891,18 @@ impl WidgetSpec {
         [self.src.x, self.src.y, self.src.w, self.src.h]
     }
 
+    /// The natural 1080p-baseline token size for the flow layout: the source
+    /// rect at the widget's base zoom, so a GUI-scale change scales the text
+    /// widgets' output size with their source crop. The flow layout scales the
+    /// result with the projector height.
+    pub(crate) fn flow_base_size(&self) -> (f64, f64) {
+        let zoom = self.zoom.unwrap_or_else(|| base_zoom(self.builtin, 1));
+        (
+            (self.src.w * zoom[0] as i64).max(1) as f64,
+            (self.src.h * zoom[1] as i64).max(1) as f64,
+        )
+    }
+
     pub(crate) fn is_game(&self) -> bool {
         self.builtin == Some(Builtin::Game)
     }

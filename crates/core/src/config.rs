@@ -715,6 +715,15 @@ pub struct ModeProjector {
 }
 
 impl ModeProjector {
+    /// Whether the mode uses the manual (anchored) placement path instead of
+    /// the token flow. The editor stores this marker in the mode's extra map.
+    pub fn manual_mode(&self) -> bool {
+        self.extra
+            .get("manualMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
     /// The selected widget names in draw order.
     pub fn widget_names(&self) -> Vec<String> {
         self.widgets

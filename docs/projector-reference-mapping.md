@@ -49,7 +49,7 @@ In scope:
 Out of scope (unchanged):
 
 - Capture, OCR, pixel classification, resets, RPC.
-- Projector placement (`place`), the control file format, the viewer.
+- Legacy projector placement (`place`), the control file format, the viewer.
 - Writing across profiles. "Apply to all modes" stays scoped to the current
   profile; cross-profile fan-out would be a separate feature with its own gate.
 - `#151` (handle/footer/overlay) and `#160` (custom widgets) behaviour.
@@ -293,7 +293,9 @@ behaviour.
   policy, and use the returned rect. Otherwise keep today’s path (explicit
   `src`, else computed default). `game`/`eyeZoom` use their recompute classes.
   No caller has to change: `modes.rs`, `projector_calc`, the preview and the
-  editor all read the same function result.
+  editor all read the same function result. After `widget_specs`, placement
+  goes through `projector_flow::effective_flow` (stored or automatic flow; legacy
+  `place` only for `manualMode`) so runtime, calculator and preview agree.
 
 - `widget_specs_with_skips(...) -> (Vec<WidgetSpec>, Vec<String>)`: the runtime
   and the picker use this to log/report skipped reference widgets with a reason.
