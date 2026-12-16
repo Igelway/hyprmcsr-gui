@@ -2,16 +2,15 @@ use iced::widget::{Stack, button, column, container, row, scrollable, space, tex
 use iced::{Alignment, Element, Fill, Length, Size, Task};
 
 use crate::app::{self, Shared};
-use crate::client::{self, CallError, Ignored};
+use crate::client::{CallError, Ignored};
 use crate::data::{self, Binds, Instances, MonitorData, ProfileDetail};
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
-use crate::ui::{icon_button, t_muted, t_warn, tip};
+use crate::ui::{icon_button, t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
 use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport, Request, VersionReport};
 
 pub mod advanced_tab;
-pub mod docs;
 pub mod input_tab;
 pub mod json_editor;
 pub mod modes_tab;
@@ -428,7 +427,6 @@ pub enum Message {
     NoticeToggle(u64),
     Copy(String),
     ConfirmCancel,
-    OpenDoc(docs::DocTopic),
 
     ProfileTab(profile_tab::Message),
     ModesTab(modes_tab::Message),
@@ -1174,12 +1172,6 @@ impl Settings {
                 Task::none()
             }
             Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
-            Message::OpenDoc(topic) => {
-                if let Err(err) = client::open_url(&topic.url()) {
-                    return shared.fail_settings(self.tab, "settings.open-doc", err);
-                }
-                Task::none()
-            }
             Message::ProfileTab(message) => {
                 self.profile_tab.update(message, &mut self.data, shared)
             }
@@ -1255,12 +1247,6 @@ impl Settings {
         let header = row![
             column![text("Settings").size(24), profile_line].spacing(2),
             space::horizontal(),
-            tip(
-                button(text("Learn more"))
-                    .on_press(Message::OpenDoc(self.tab.doc_topic()))
-                    .style(style::secondary_button),
-                self.tab.doc_topic().hint(),
-            ),
             button(text("Refresh"))
                 .on_press(Message::Refresh)
                 .style(style::secondary_button),
