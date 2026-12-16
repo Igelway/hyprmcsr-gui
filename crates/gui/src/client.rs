@@ -376,12 +376,12 @@ pub fn configure_main_window(floating: bool, size: Option<(u32, u32)>) {
         };
         if floating {
             if let Some((width, height)) = size {
-                // The compositor may still be processing the relaxed min/max
-                // hints (and a previous layout's size) when this thread
-                // starts. Retry until Hyprland reports the requested size.
-                for _ in 0..60 {
+                // The compositor may still be processing the fresh min/max
+                // hints from winit when this thread starts. Retry the exact
+                // resize briefly until Hyprland reports the requested size.
+                for _ in 0..10 {
                     let _ = hypr.resize_window(&client.address, width, height);
-                    std::thread::sleep(Duration::from_millis(50));
+                    std::thread::sleep(Duration::from_millis(40));
                     let matches = hypr
                         .clients()
                         .ok()

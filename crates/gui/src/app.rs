@@ -255,7 +255,6 @@ pub enum Message {
     SetQuickLaunchBar(QuickLaunchBar),
     SetCompactMainWindow(bool),
     AutoCollapseQuickLaunch(u64),
-    MainWindowResized(u64),
     /// A keyboard event tagged with the window it came from. `listened` is true
     /// when no widget consumed it (so shortcuts may act on it).
     KeyRouting {
@@ -285,7 +284,6 @@ pub struct App {
     pub main: main_screen::Main,
     pub settings: settings::Settings,
     pub main_window_layout: Option<MainWindowLayout>,
-    pub main_window_resize_generation: u64,
     pub compact_expand_generation: u64,
 }
 
@@ -366,22 +364,18 @@ fn main_window_geometry(
     }
 }
 
-fn main_window_target_size(layout: MainWindowLayout) -> Size {
+/// Target size, minimum size and maximum size for a main-window layout. The
+/// full window cannot be shrunk below its intended layout height (400 stopped,
+/// 350 running-expanded); compact stays fixed at its fitted size.
+fn main_window_constraints(layout: MainWindowLayout) -> (Size, Size, Option<Size>) {
     match layout {
-        MainWindowLayout::Compact { bar, profile_chars } => compact_main_size(bar, profile_chars),
-        MainWindowLayout::ExpandedRunning => FULL_RUNNING_SIZE,
-        MainWindowLayout::Stopped => FULL_STOPPED_SIZE,
+        MainWindowLayout::Compact { bar, profile_chars } => {
+            let size = compact_main_size(bar, profile_chars);
+            (size, size, Some(size))
+        }
+        MainWindowLayout::ExpandedRunning => (FULL_RUNNING_SIZE, FULL_RUNNING_SIZE, None),
+        MainWindowLayout::Stopped => (FULL_STOPPED_SIZE, FULL_STOPPED_SIZE, None),
     }
-}
-
-/// The full window cannot be shrunk below its intended layout height (400
-/// stopped, 350 running-expanded); compact stays fixed at its fitted size.
-fn main_window_min_size(layout: MainWindowLayout) -> Size {
-    main_window_target_size(layout)
-}
-
-fn main_window_max_size(layout: MainWindowLayout) -> Option<Size> {
-    matches!(layout, MainWindowLayout::Compact { .. }).then(|| main_window_target_size(layout))
 }
 
 pub(crate) fn rpc_task<T, M>(
@@ -510,14 +504,11 @@ impl App {
         )
     }
 
-    /// Applies the compact/full presentation to the existing main window.
-    ///
-    /// The size hints are deliberately relaxed first: Wayland clients cannot
-    /// set their own toplevel size directly, so Hyprland is asked to resize
-    /// off the UI thread. Old min/max hints (for example the previous compact
-    /// width, or the larger full-window minimum) can otherwise clamp that
-    /// request and leave the window at the old size until it is moved. Once
-    /// the exact resize is confirmed, the layout's min/max hints are applied.
+    /// Applies the compact/full presentation to the existing main window. The
+    /// min/max hints are updated before Hyprland is asked (off the UI thread)
+    /// to resize the floating window: Wayland clients cannot set their own
+    /// toplevel size, and `set_resizable(false)` would pin the old size as the
+    /// new max/min hint before the resize lands.
     fn sync_main_window_layout(&mut self) -> Task<Message> {
         let next = self.desired_main_window_layout();
         if self.main_window_layout == Some(next) {
@@ -556,32 +547,22 @@ impl App {
         let Some(id) = self.main_id else {
             return auto_collapse;
         };
+        let (size, min_size, max_size) = main_window_constraints(next);
         let compact = matches!(next, MainWindowLayout::Compact { .. });
         client::set_main_no_frame_rule(compact);
         let (floating, hypr_size) = main_window_geometry(next, self.shared.gui.float_window);
-        let size = main_window_target_size(next);
-        self.main_window_resize_generation = self.main_window_resize_generation.wrapping_add(1);
-        let generation = self.main_window_resize_generation;
-        let configure = Task::perform(
-            async move {
-                tokio::time::sleep(Duration::from_millis(60)).await;
-                let _ = tokio::task::spawn_blocking(move || {
-                    client::configure_main_window(floating, hypr_size);
-                })
-                .await;
-            },
-            move |_| Message::MainWindowResized(generation),
-        );
-        let relaxed = window::set_resizable(id, true)
-            .chain(window::set_max_size(id, None))
-            .chain(window::set_min_size(id, None))
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            client::configure_main_window(floating, hypr_size);
+        });
+        let mut tasks = window::set_resizable(id, true)
+            .chain(window::set_max_size(id, max_size))
+            .chain(window::set_min_size(id, Some(min_size)))
             .chain(window::resize(id, size));
-        let relaxed = if compact {
-            relaxed.chain(window::maximize(id, false))
-        } else {
-            relaxed
-        };
-        Task::batch([relaxed.chain(configure), auto_collapse])
+        if matches!(next, MainWindowLayout::Compact { .. }) {
+            tasks = tasks.chain(window::maximize(id, false));
+        }
+        Task::batch([tasks, auto_collapse])
     }
 
     pub fn new() -> (Self, Task<Message>) {
@@ -938,16 +919,6 @@ impl App {
                     return self.sync_main_window_layout();
                 }
                 Task::none()
-            }
-            Message::MainWindowResized(generation) => {
-                if generation != self.main_window_resize_generation {
-                    return Task::none();
-                }
-                let (Some(id), Some(layout)) = (self.main_id, self.main_window_layout) else {
-                    return Task::none();
-                };
-                window::set_max_size(id, main_window_max_size(layout))
-                    .chain(window::set_min_size(id, Some(main_window_min_size(layout))))
             }
             Message::KeyRouting {
                 window,
@@ -1409,29 +1380,18 @@ mod tests {
     #[test]
     fn full_window_min_size_matches_the_layout_height() {
         assert_eq!(
-            main_window_min_size(MainWindowLayout::Stopped),
-            FULL_STOPPED_SIZE
+            main_window_constraints(MainWindowLayout::Stopped),
+            (FULL_STOPPED_SIZE, FULL_STOPPED_SIZE, None)
         );
         assert_eq!(
-            main_window_min_size(MainWindowLayout::ExpandedRunning),
-            FULL_RUNNING_SIZE
+            main_window_constraints(MainWindowLayout::ExpandedRunning),
+            (FULL_RUNNING_SIZE, FULL_RUNNING_SIZE, None)
         );
         let compact = MainWindowLayout::Compact {
             bar: QuickLaunchBar::Collapsed,
             profile_chars: 5,
         };
-        assert_eq!(
-            main_window_min_size(compact),
-            compact_main_size(QuickLaunchBar::Collapsed, 5)
-        );
-        assert_eq!(
-            main_window_max_size(compact),
-            Some(compact_main_size(QuickLaunchBar::Collapsed, 5))
-        );
-        assert_eq!(main_window_max_size(MainWindowLayout::Stopped), None);
-        assert_eq!(
-            main_window_max_size(MainWindowLayout::ExpandedRunning),
-            None
-        );
+        let size = compact_main_size(QuickLaunchBar::Collapsed, 5);
+        assert_eq!(main_window_constraints(compact), (size, size, Some(size)));
     }
 }
