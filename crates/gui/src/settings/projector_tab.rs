@@ -4183,15 +4183,20 @@ impl Tab {
                 .step(0.25_f32)
                 .width(Length::Fixed(160.0)),
             t_muted(format!("{:.0}%", self.preview_zoom * 100.0)),
-            self.history_button("\u{21b6}", "Undo", self.can_undo(), Message::Undo),
-            self.history_button("\u{21b7}", "Redo", self.can_redo(), Message::Redo),
             space::horizontal(),
         ];
         if !draft.manual {
             preview_toolbar = preview_toolbar.push(t_muted("Shift-drag: swap tiles"));
         }
         let preview_toolbar = preview_toolbar.spacing(6).align_y(Alignment::Center);
-        let left = column![preview].width(Length::Fill);
+        let history_bar = row![
+            space::horizontal(),
+            self.history_button("\u{21b6}", "Undo", self.can_undo(), Message::Undo),
+            self.history_button("\u{21b7}", "Redo", self.can_redo(), Message::Redo),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let left = column![history_bar, preview].spacing(4).width(Length::Fill);
 
         let mut right_column = column![
             text("Selected widget").size(13),
@@ -4274,7 +4279,7 @@ impl Tab {
         let mut body = column![
             row![self.template_card(), self.background_field(draft)].spacing(gap),
             preview_toolbar,
-            row![left, right].spacing(gap),
+            row![left, right].spacing(gap).align_y(Alignment::End),
         ]
         .spacing(8);
         if let Some(layout) = self.preview_flow_layout(data, monitors, draft) {
