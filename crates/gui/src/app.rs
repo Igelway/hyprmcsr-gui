@@ -555,13 +555,14 @@ impl App {
             std::thread::sleep(Duration::from_millis(80));
             client::configure_main_window(floating, hypr_size);
         });
-        let mut tasks = window::set_resizable(id, true)
+        let tasks = window::set_resizable(id, true)
             .chain(window::set_max_size(id, max_size))
             .chain(window::set_min_size(id, Some(min_size)))
             .chain(window::resize(id, size));
-        if matches!(next, MainWindowLayout::Compact { .. }) {
-            tasks = tasks.chain(window::maximize(id, false));
-        }
+        // Do not call `window::maximize(id, false)` here: Hyprland 0.57.x treats
+        // `xdg_toplevel.unset_maximized()` on an unmaximized window as a toggle
+        // and maximizes it instead. `client::configure_main_window` clears real
+        // fullscreen/maximized state explicitly through Hyprland IPC.
         tasks
     }
 

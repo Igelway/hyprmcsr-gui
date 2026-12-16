@@ -369,6 +369,13 @@ pub fn configure_main_window(floating: bool, size: Option<(u32, u32)>) {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
+        // Hyprland 0.57.x treats xdg_toplevel.unset_maximized() on an
+        // unmaximized window as a toggle and maximizes it, so clear real
+        // fullscreen/maximized state explicitly through Hyprland IPC instead of
+        // asking the Wayland client to do it.
+        if client.fullscreen != 0 {
+            let _ = hypr.unset_fullscreen(&client.address);
+        }
         let _ = if floating {
             hypr.set_floating(&client.address)
         } else {
