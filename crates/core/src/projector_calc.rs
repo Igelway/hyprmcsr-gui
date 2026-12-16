@@ -338,17 +338,17 @@ mod tests {
 
         let pie = by_name(&report, "pie");
         assert_eq!(pie.source_rect, [54, 15984, 319, 169]);
-        assert_eq!(pie.destination, Some([1321, 731, 319, 338]));
+        assert_eq!(pie.destination, Some([1321, 411, 319, 338]));
         assert_eq!(pie.scale, None);
         assert_eq!(pie.size, Some([319, 338]));
 
         let percent = by_name(&report, "piePercent");
         assert_eq!(percent.source_rect, [292, 16164, 11, 31]);
-        assert_eq!(percent.destination, Some([1664, 776, 88, 248]));
+        assert_eq!(percent.destination, Some([1664, 456, 88, 248]));
 
         let counter = by_name(&report, "eCounter");
         assert_eq!(counter.source_rect, [14, 38, 23, 7]);
-        assert_eq!(counter.destination, Some([1321, 512, 184, 56]));
+        assert_eq!(counter.destination, Some([1321, 331, 184, 56]));
     }
 
     #[test]
@@ -366,15 +366,15 @@ mod tests {
 
         assert_eq!(
             by_name(&report, "pie").destination,
-            Some([1761, 974, 425, 451])
+            Some([1761, 548, 425, 451])
         );
         assert_eq!(
             by_name(&report, "piePercent").destination,
-            Some([2218, 1034, 117, 331])
+            Some([2218, 608, 117, 331])
         );
         assert_eq!(
             by_name(&report, "eCounter").destination,
-            Some([1761, 682, 245, 75])
+            Some([1761, 441, 245, 75])
         );
     }
 
@@ -397,15 +397,15 @@ mod tests {
 
         assert_eq!(
             by_name(&report, "eCounter").destination,
-            Some([1321, 512, 184, 56])
+            Some([1321, 331, 184, 56])
         );
         assert_eq!(
             by_name(&report, "pie").destination,
-            Some([1321, 731, 319, 338])
+            Some([1321, 411, 319, 338])
         );
         assert_eq!(
             by_name(&report, "piePercent").destination,
-            Some([1664, 776, 88, 248])
+            Some([1664, 456, 88, 248])
         );
     }
 

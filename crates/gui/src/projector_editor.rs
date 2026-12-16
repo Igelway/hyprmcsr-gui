@@ -3802,7 +3802,9 @@ mod tests {
             projector: (1920, 1080),
         };
         let specs = projector::widget_specs(&setup, &geometry, 1);
-        let flow = projector_flow::default_boat_flow();
+        let mut flow = projector_flow::default_boat_flow();
+        let pie_row = flow.zones.get_mut("right-middle").unwrap().pop().unwrap();
+        flow.zones.insert("right-bottom".to_string(), vec![pie_row]);
         let layout = projector_flow::compute_flow_layout(
             "boat",
             (1920, 1080),

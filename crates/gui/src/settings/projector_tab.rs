@@ -6364,15 +6364,18 @@ mod tests {
         );
         assert_eq!(tab.effective_flow(&data, &[], draft), expected);
         assert_eq!(expected.zones["left-middle"][0][0].widget, "eyeZoom");
-        assert_eq!(expected.zones["right-middle"][0][0].widget, "eCounter");
         assert_eq!(
-            expected.zones["right-bottom"]
+            expected.zones["right-middle"]
                 .iter()
-                .flatten()
-                .map(|token| token.widget.as_str())
+                .map(|row| {
+                    row.iter()
+                        .map(|token| token.widget.as_str())
+                        .collect::<Vec<_>>()
+                })
                 .collect::<Vec<_>>(),
-            ["pie", "piePercent"]
+            vec![vec!["eCounter"], vec!["pie", "piePercent"]]
         );
+        assert!(!expected.zones.contains_key("right-bottom"));
         let _ = update(
             &mut tab,
             Message::ModeWidget {
@@ -9854,6 +9857,19 @@ mod tests {
         }
     }
 
+    fn flow_with_pie_in_right_bottom() -> ProjectorFlow {
+        let mut flow = projector_flow::default_boat_flow();
+        let pie_row = flow.zones.get_mut("right-middle").unwrap().pop().unwrap();
+        flow.zones.insert("right-bottom".to_string(), vec![pie_row]);
+        flow
+    }
+
+    fn flow_boat_mode_with_pie_in_right_bottom() -> ModeConfig {
+        let mut mode = flow_boat_mode();
+        mode.projector.as_mut().unwrap().flow = Some(flow_with_pie_in_right_bottom());
+        mode
+    }
+
     fn token_pos(flow: &ProjectorFlow, name: &str) -> (String, usize, usize) {
         for (zone, rows) in &flow.zones {
             for (row_index, row) in rows.iter().enumerate() {
@@ -9957,7 +9973,7 @@ mod tests {
         assert_eq!(tall_layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(
             tall_layout.rects["piePercent"].to_array(),
-            [1664, 776, 88, 248]
+            [1664, 487, 88, 248]
         );
 
         // A wide/short window automatically switches to the 2x3 fields.
@@ -10244,19 +10260,9 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>(),
-            vec![vec!["eCounter"], vec!["coords"]]
+            vec![vec!["eCounter"], vec!["coords"], vec!["pie", "piePercent"]]
         );
-        assert_eq!(
-            flow.zones["right-bottom"]
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|token| token.widget.as_str())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>(),
-            vec![vec!["pie", "piePercent"]]
-        );
+        assert!(!flow.zones.contains_key("right-bottom"));
         assert_eq!(
             flow.zones["left-middle"]
                 .iter()
@@ -10273,7 +10279,7 @@ mod tests {
             flow.zones[&zone][row][col].size,
             Some(projector_flow::FlowSize { w: 200.0, h: 60.0 })
         );
-        let pie = &flow.zones["right-bottom"][0][0];
+        let pie = &flow.zones["right-middle"][2][0];
         assert!(pie.locks.size);
         assert_eq!(pie.uid.as_deref(), Some("pie"));
         assert!(
@@ -10311,7 +10317,7 @@ mod tests {
         assert_eq!(token.uid.as_deref(), Some("cCounter"));
         assert!(!token.locks.size);
         assert_eq!(token.size, None);
-        assert!(flow.zones["right-bottom"][0][0].locks.size);
+        assert!(flow.zones["right-middle"][2][0].locks.size);
         assert!(
             tab.mode_drafts["boat"]
                 .widgets
@@ -10330,7 +10336,7 @@ mod tests {
         );
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
         assert_eq!(
-            flow.zones["right-bottom"]
+            flow.zones["right-middle"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -10338,9 +10344,9 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>(),
-            vec![vec!["pie"]]
+            vec![vec!["eCounter"], vec!["coords"], vec!["pie"]]
         );
-        assert!(flow.zones["right-bottom"][0][0].locks.size);
+        assert!(flow.zones["right-middle"][2][0].locks.size);
         assert!(
             flow.zones
                 .values()
@@ -10475,16 +10481,16 @@ mod tests {
                 "right-middle",
                 0,
                 0,
-                [1321.0, 481.0, 184.0, 56.0],
+                [1321.0, 300.0, 184.0, 56.0],
             ),
-            ("coords", "right-middle", 1, 0, [1321.0, 561.0, 424.0, 38.0]),
-            ("pie", "right-bottom", 0, 0, [1321.0, 731.0, 319.0, 338.0]),
+            ("coords", "right-middle", 1, 0, [1321.0, 380.0, 424.0, 38.0]),
+            ("pie", "right-middle", 2, 0, [1321.0, 442.0, 319.0, 338.0]),
             (
                 "piePercent",
-                "right-bottom",
-                0,
+                "right-middle",
+                2,
                 1,
-                [1664.0, 776.0, 88.0, 248.0],
+                [1664.0, 487.0, 88.0, 248.0],
             ),
         ];
         let editor = tab.preview_editor(&data, &monitors);
@@ -10535,7 +10541,7 @@ mod tests {
             .iter()
             .find(|widget| widget.name == "pie")
             .unwrap();
-        assert_eq!(pie.dst, [1321.0, 731.0]);
+        assert_eq!(pie.dst, [1321.0, 442.0]);
         assert_eq!(pie.size, [319.0, 338.0]);
     }
 
@@ -10623,7 +10629,10 @@ mod tests {
 
     #[test]
     fn flow_drag_preview_vertical_gap_inserts_new_row_between_rows() {
-        let mut data = data_with(profile_with_modes(&[("boat", flow_boat_mode())]));
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            flow_boat_mode_with_pie_in_right_bottom(),
+        )]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let monitors = flow_monitors();
@@ -10763,6 +10772,7 @@ mod tests {
         );
 
         let _ = update(&mut tab, Message::FlowResetAuto, &mut data, &mut shared);
+        tab.mode_drafts.get_mut("boat").unwrap().flow = Some(flow_with_pie_in_right_bottom());
         let layout = tab
             .preview_flow_layout(&data, &monitors, &tab.mode_drafts["boat"])
             .unwrap();
@@ -10804,6 +10814,7 @@ mod tests {
         assert_eq!((pie_pos.1, pie_pos.2), (0, 1));
 
         let _ = update(&mut tab, Message::FlowResetAuto, &mut data, &mut shared);
+        tab.mode_drafts.get_mut("boat").unwrap().flow = Some(flow_with_pie_in_right_bottom());
         let layout = tab
             .preview_flow_layout(&data, &monitors, &tab.mode_drafts["boat"])
             .unwrap();
@@ -11461,7 +11472,7 @@ mod tests {
     #[test]
     fn flow_drag_into_the_gap_above_pie_switches_to_new_row_immediately() {
         let mut mode = flow_boat_mode();
-        mode.projector.as_mut().unwrap().flow = Some(projector_flow::default_boat_flow());
+        mode.projector.as_mut().unwrap().flow = Some(flow_with_pie_in_right_bottom());
         let mut data = data_with(profile_with_modes(&[("boat", mode)]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
@@ -11640,7 +11651,7 @@ mod tests {
 
     #[test]
     fn flow_gap_drop_fills_gap_materializes_source_gap_and_rejects_gap_source() {
-        let mut flow = projector_flow::default_boat_flow();
+        let mut flow = flow_with_pie_in_right_bottom();
         let coords_before = projector_flow::flow_token_location(&flow, "coords").unwrap();
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".into());
@@ -11730,7 +11741,7 @@ mod tests {
 
     #[test]
     fn flow_locked_target_blocks_before_valid_side_and_accepts_after() {
-        let mut flow = projector_flow::default_boat_flow();
+        let mut flow = flow_with_pie_in_right_bottom();
         {
             let right = flow.zones.get_mut("right-bottom").unwrap();
             right[0] = vec![FlowToken::widget("pie")];
@@ -11892,7 +11903,10 @@ mod tests {
 
     #[test]
     fn flow_drop_commits_the_last_shown_preview_target_across_side_deadband() {
-        let mut data = data_with(profile_with_modes(&[("boat", flow_boat_mode())]));
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            flow_boat_mode_with_pie_in_right_bottom(),
+        )]));
         let mut tab = Tab::default();
         tab.sync(&data.config);
         let monitors = flow_monitors();

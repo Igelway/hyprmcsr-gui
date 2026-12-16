@@ -382,8 +382,7 @@ pub fn auto_side_zone(widget: &str) -> Option<&'static str> {
     match widget {
         "eyeZoom" => Some("left-middle"),
         "cCounter" => Some("right-top"),
-        "eCounter" | "coords" => Some("right-middle"),
-        "pie" | "piePercent" => Some("right-bottom"),
+        "eCounter" | "coords" | "pie" | "piePercent" => Some("right-middle"),
         _ => None,
     }
 }
@@ -624,15 +623,15 @@ pub fn auto_flow(
             match (has("pie"), has("piePercent")) {
                 (true, true) => push_row(
                     &mut zones,
-                    "right-bottom",
+                    "right-middle",
                     vec![FlowToken::widget("pie"), FlowToken::widget("piePercent")],
                 ),
                 (true, false) => {
-                    push_row(&mut zones, "right-bottom", vec![FlowToken::widget("pie")])
+                    push_row(&mut zones, "right-middle", vec![FlowToken::widget("pie")])
                 }
                 (false, true) => push_row(
                     &mut zones,
-                    "right-bottom",
+                    "right-middle",
                     vec![FlowToken::widget("piePercent")],
                 ),
                 (false, false) => {}
@@ -714,14 +713,8 @@ pub fn default_shared_flow() -> ProjectorFlow {
         vec![
             vec![FlowToken::widget("eCounter")],
             vec![FlowToken::widget("coords")],
+            vec![FlowToken::widget("pie"), FlowToken::widget("piePercent")],
         ],
-    );
-    zones.insert(
-        "right-bottom".to_string(),
-        vec![vec![
-            FlowToken::widget("pie"),
-            FlowToken::widget("piePercent"),
-        ]],
     );
     ProjectorFlow {
         zones,
@@ -2066,6 +2059,15 @@ impl FRect {
 
     fn bottom(self) -> f64 {
         self.y + self.h
+    }
+
+    fn inflate(self, pad: f64) -> Self {
+        Self {
+            x: self.x - pad,
+            y: self.y - pad,
+            w: self.w + 2.0 * pad,
+            h: self.h + 2.0 * pad,
+        }
     }
 }
 
@@ -3702,14 +3704,26 @@ fn layout_engine(
     let mut unplaced_placements: Vec<FlowPlacement> = Vec::new();
     let mut rects_by_uid: BTreeMap<String, FlowRect> = BTreeMap::new();
     let mut rects: BTreeMap<String, FlowRect> = BTreeMap::new();
-    let mut zone_obstacles = layout_obstacles.clone();
+    let mut zone_obstacles: Vec<FRect> = Vec::new();
     let cross_zone_avoidance = geo.orientation == FlowOrientation::LeftRight;
     for key in &available {
         let rows = zones.get(*key).cloned().unwrap_or_default();
-        let obstacles = if cross_zone_avoidance {
-            &zone_obstacles
-        } else {
-            &layout_obstacles
+        let cross_obstacles = cross_zone_avoidance.then(|| {
+            layout_obstacles
+                .iter()
+                .copied()
+                .chain(
+                    fixed_entries
+                        .iter()
+                        .filter(|entry| entry.zone != *key)
+                        .map(|entry| entry.rect.inflate(geo.gap)),
+                )
+                .chain(zone_obstacles.iter().copied())
+                .collect::<Vec<_>>()
+        });
+        let obstacles: &[FRect] = match &cross_obstacles {
+            Some(obstacles) => obstacles,
+            None => &layout_obstacles,
         };
         let zl = layout_zone(
             key,
@@ -3791,7 +3805,7 @@ fn layout_engine(
         if cross_zone_avoidance {
             for row in &zl.rows {
                 for entry in &row.entries {
-                    zone_obstacles.push(entry.rect);
+                    zone_obstacles.push(entry.rect.inflate(geo.gap));
                 }
             }
         }
@@ -4338,6 +4352,13 @@ mod tests {
             .collect()
     }
 
+    fn boat_flow_with_pie_in_right_bottom() -> ProjectorFlow {
+        let mut flow = default_boat_flow();
+        let pie_row = flow.zones.get_mut("right-middle").unwrap().pop().unwrap();
+        flow.zones.insert("right-bottom".to_string(), vec![pie_row]);
+        flow
+    }
+
     #[test]
     fn flow_natural_sizes_follow_the_effective_gui_scale() {
         let monitor = (1920, 1080);
@@ -4570,10 +4591,10 @@ mod tests {
         let expected = BTreeMap::from([
             ("eyeZoom".to_string(), [77, 135, 616, 810]),
             ("cCounter".to_string(), [1321, 152, 376, 56]),
-            ("eCounter".to_string(), [1321, 481, 184, 56]),
-            ("coords".to_string(), [1321, 561, 424, 38]),
-            ("pie".to_string(), [1321, 731, 319, 338]),
-            ("piePercent".to_string(), [1664, 776, 88, 248]),
+            ("eCounter".to_string(), [1321, 300, 184, 56]),
+            ("coords".to_string(), [1321, 380, 424, 38]),
+            ("pie".to_string(), [1321, 442, 319, 338]),
+            ("piePercent".to_string(), [1664, 487, 88, 248]),
         ]);
         let flow = default_boat_flow();
         let guides = resolve_guides(&flow, 1920, 1080);
@@ -4635,10 +4656,10 @@ mod tests {
                 BTreeMap::from([
                     ("eyeZoom".to_string(), [103, 180, 821, 1080]),
                     ("cCounter".to_string(), [1761, 202, 501, 75]),
-                    ("eCounter".to_string(), [1761, 641, 245, 75]),
-                    ("coords".to_string(), [1761, 748, 565, 51]),
-                    ("pie".to_string(), [1761, 974, 425, 451]),
-                    ("piePercent".to_string(), [2218, 1034, 117, 331]),
+                    ("eCounter".to_string(), [1761, 399, 245, 75]),
+                    ("coords".to_string(), [1761, 506, 565, 51]),
+                    ("pie".to_string(), [1761, 589, 425, 451]),
+                    ("piePercent".to_string(), [2218, 649, 117, 331]),
                 ]),
             ),
             (
@@ -4647,7 +4668,7 @@ mod tests {
                 BTreeMap::from([
                     ("eyeZoom".to_string(), [51, 90, 411, 540]),
                     ("cCounter".to_string(), [881, 101, 251, 37]),
-                    ("pie".to_string(), [881, 487, 213, 225]),
+                    ("pie".to_string(), [881, 294, 213, 225]),
                 ]),
             ),
         ];
@@ -4809,7 +4830,7 @@ mod tests {
         }
         assert_eq!(
             default_rects(&flow, monitor, game, (384, 16384))["piePercent"],
-            [1664, 776, 88, 248]
+            [1664, 487, 88, 248]
         );
     }
 
@@ -4836,7 +4857,7 @@ mod tests {
             ProjectorLayout::Auto,
         );
         assert_eq!(layout.rects["cCounter"].to_array(), [2367, 202, 501, 75]);
-        assert_eq!(layout.rects["piePercent"].to_array()[0..2], [2824, 1034]);
+        assert_eq!(layout.rects["piePercent"].to_array()[0..2], [2824, 649]);
         let back = compute_flow_layout(
             "test",
             (1920, 1080),
@@ -5007,7 +5028,7 @@ mod tests {
         let monitor = (1920, 1080);
         let specs = all_specs((384, 16384), monitor);
         let game = boat_game(monitor);
-        let mut base = default_boat_flow();
+        let mut base = boat_flow_with_pie_in_right_bottom();
         lock_token(
             &mut base,
             "pie",
@@ -5109,8 +5130,8 @@ mod tests {
             &flow,
             ProjectorLayout::Auto,
         );
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 731, 319, 338]);
-        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 776, 88, 248]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 487, 88, 248]);
     }
 
     #[test]
@@ -5339,7 +5360,7 @@ mod tests {
         assert_eq!(tall_layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(
             tall_layout.rects["piePercent"].to_array(),
-            [1664, 776, 88, 248]
+            [1664, 487, 88, 248]
         );
 
         let wide = centered_game(monitor, (1920.0, 420.0));
@@ -5418,7 +5439,7 @@ mod tests {
         let flow = auto_flow(&only_percent, monitor, Some(tall), ProjectorLayout::Auto);
         assert!(!flow.zones.contains_key("left-middle"));
         assert_eq!(
-            flow.zones["right-bottom"][0]
+            flow.zones["right-middle"][0]
                 .iter()
                 .map(|token| token.widget.as_str())
                 .collect::<Vec<_>>(),
@@ -5445,7 +5466,7 @@ mod tests {
             ["eyeZoom"]
         );
         assert_eq!(
-            flow.zones["right-bottom"]
+            flow.zones["right-middle"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -5466,7 +5487,7 @@ mod tests {
         let without_eye = vec!["pie".to_string()];
         let flow = auto_flow(&without_eye, monitor, Some(tall), ProjectorLayout::Auto);
         assert!(!flow.zones.contains_key("left-middle"));
-        assert_eq!(flow.zones["right-bottom"][0][0].widget, "pie");
+        assert_eq!(flow.zones["right-middle"][0][0].widget, "pie");
 
         let above_subset = vec!["piePercent".to_string(), "eyeZoom".to_string()];
         let flow = auto_flow(&above_subset, monitor, Some(wide), ProjectorLayout::Auto);
@@ -5632,7 +5653,7 @@ mod tests {
     fn drop_target_docks_on_token_and_blocks_outside_or_missing() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let flow = default_boat_flow();
+        let flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let pie = placement_rect(&layout, "pie");
         let center_x = pie.x as f64 + pie.w as f64 / 2.0;
@@ -5834,7 +5855,7 @@ mod tests {
 
     #[test]
     fn apply_dock_before_after_and_noop_keeps_row() {
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let changed = apply_flow_drop(
             &mut flow,
             "coords",
@@ -5904,7 +5925,7 @@ mod tests {
 
     #[test]
     fn apply_new_row_reorders_up_and_down_and_clamps() {
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let changed = apply_flow_drop(
             &mut flow,
             "coords",
@@ -5972,7 +5993,7 @@ mod tests {
     fn drop_target_free_canvas_returns_new_row_and_moves_there() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let target = flow_drop_target(&flow, &layout, "eCounter", (1600.0, 1075.0));
         assert_eq!(
@@ -6009,7 +6030,7 @@ mod tests {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
         let fresh = || {
-            let flow = default_boat_flow();
+            let flow = boat_flow_with_pie_in_right_bottom();
             let layout = layout_for(&flow, monitor, game, (384, 16384));
             (flow, layout)
         };
@@ -6129,7 +6150,7 @@ mod tests {
     fn drop_target_inside_row_span_docks_beside_and_at_token_center() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let flow = default_boat_flow();
+        let flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
 
         let c_counter = placement_rect(&layout, "cCounter");
@@ -6248,7 +6269,7 @@ mod tests {
         );
         assert_eq!(flow, before);
 
-        let mut flow2 = default_boat_flow();
+        let mut flow2 = boat_flow_with_pie_in_right_bottom();
         flow2.zones.get_mut("right-bottom").unwrap()[0] = vec![FlowToken::widget("pie")];
         flow2
             .zones
@@ -6302,7 +6323,7 @@ mod tests {
     fn drop_target_gap_priority_over_dock_and_swap() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         flow.zones.get_mut("right-bottom").unwrap()[0][1] = FlowToken::gap("piePercent");
         ensure_flow_uids(&mut flow);
         let layout = layout_for(&flow, monitor, game, (384, 16384));
@@ -6330,7 +6351,7 @@ mod tests {
             expected
         );
 
-        let mut flow2 = default_boat_flow();
+        let mut flow2 = boat_flow_with_pie_in_right_bottom();
         flow2.zones.get_mut("left-middle").unwrap()[0][0] = FlowToken::gap("eyeZoom");
         ensure_flow_uids(&mut flow2);
         let layout2 = layout_for(&flow2, monitor, game, (384, 16384));
@@ -6355,7 +6376,7 @@ mod tests {
 
     #[test]
     fn apply_gap_fill_moves_widget_swaps_in_gap_and_cleans_rows() {
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".to_string());
         gap.locks.size = true;
@@ -6424,7 +6445,7 @@ mod tests {
         );
         validate_flow(&flow).unwrap();
 
-        let mut flow2 = default_boat_flow();
+        let mut flow2 = boat_flow_with_pie_in_right_bottom();
         let mut gap2 = FlowToken::gap("piePercent");
         gap2.uid = Some("gap2".to_string());
         gap2.locks.size = true;
@@ -6454,7 +6475,7 @@ mod tests {
 
     #[test]
     fn apply_gap_fill_rejects_invalid_sources_and_targets() {
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".to_string());
         flow.zones.get_mut("right-bottom").unwrap()[0][1] = gap;
@@ -6513,7 +6534,7 @@ mod tests {
     fn drop_target_shift_swap_and_apply_swaps_tokens() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let pie_rect = placement_rect(&layout, "pie");
         let pointer = (
@@ -6662,7 +6683,7 @@ mod tests {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
         let specs = all_specs((384, 16384), monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let pie = placement_rect(&layout, "pie");
         let pointer = (pie.x as f64 + 8.0, pie.y as f64 + pie.h as f64 / 2.0);
@@ -6765,7 +6786,7 @@ mod tests {
                 if reason.contains("cannot be swapped")
         ));
 
-        let mut with_game = default_boat_flow();
+        let mut with_game = boat_flow_with_pie_in_right_bottom();
         with_game
             .zones
             .get_mut("right-bottom")
@@ -6807,7 +6828,7 @@ mod tests {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
         let specs = all_specs((384, 16384), monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         lock_token(
             &mut flow,
             "pie",
@@ -7406,7 +7427,7 @@ mod tests {
         assert_eq!(natural.to_array(), [1321, 152, 376, 56]);
         assert!(reset_flow_token_size(&mut flow, "missing").is_err());
 
-        let mut gap_flow = default_boat_flow();
+        let mut gap_flow = boat_flow_with_pie_in_right_bottom();
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".to_string());
         gap.size = Some(FlowSize { w: 88.0, h: 248.0 });
@@ -7435,7 +7456,7 @@ mod tests {
         let specs = all_specs(window, monitor);
         let expected_size = FlowSize { w: 470.0, h: 70.0 };
 
-        let mut gap_flow = default_boat_flow();
+        let mut gap_flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&gap_flow, monitor, game, window);
         assert!(resize_flow_token(&mut gap_flow, &layout, "cCounter", (470.0, 60.0)).unwrap());
         let mut gap = FlowToken::gap("piePercent");
@@ -7711,15 +7732,9 @@ mod tests {
                     .map(|token| token.widget.as_str())
                     .collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
-            vec![vec!["eCounter"], vec!["coords"]]
+            vec![vec!["eCounter"], vec!["coords"], vec!["pie", "piePercent"]]
         );
-        assert_eq!(
-            flow.zones["right-bottom"][0]
-                .iter()
-                .map(|token| token.widget.as_str())
-                .collect::<Vec<_>>(),
-            vec!["pie", "piePercent"]
-        );
+        assert!(!flow.zones.contains_key("right-bottom"));
         let layout = compute_flow_layout(
             "tall",
             monitor,
@@ -7763,10 +7778,10 @@ mod tests {
         }
         assert_eq!(layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
-        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 481, 184, 56]);
-        assert_eq!(layout.rects["coords"].to_array(), [1321, 561, 424, 38]);
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 731, 319, 338]);
-        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 776, 88, 248]);
+        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 300, 184, 56]);
+        assert_eq!(layout.rects["coords"].to_array(), [1321, 380, 424, 38]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 487, 88, 248]);
     }
 
     #[test]
@@ -7810,8 +7825,8 @@ mod tests {
             ("cCounter", "right-top"),
             ("eCounter", "right-middle"),
             ("coords", "right-middle"),
-            ("pie", "right-bottom"),
-            ("piePercent", "right-bottom"),
+            ("pie", "right-middle"),
+            ("piePercent", "right-middle"),
         ] {
             let placement = layout
                 .placements
@@ -7822,7 +7837,7 @@ mod tests {
         }
         assert_eq!(layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 731, 319, 338]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
     }
 
     #[test]
@@ -7849,12 +7864,12 @@ mod tests {
             "eyeZoom protrudes below left-middle"
         );
 
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         flow.zones.insert(
             "right-middle".to_string(),
             vec![vec![FlowToken::widget("eCounter")]],
         );
-        token_mut(&mut flow, "eCounter").size = Some(FlowSize { w: 184.0, h: 400.0 });
+        token_mut(&mut flow, "eCounter").size = Some(FlowSize { w: 184.0, h: 350.0 });
         let layout = compute_flow_layout(
             "test",
             monitor,
@@ -7888,8 +7903,10 @@ mod tests {
             FRect::from_flow(e_rect),
             FRect::from_flow(pie_rect)
         ));
-        assert_eq!(e_rect.y + e_rect.h, 740);
-        assert_eq!(pie_rect.y, 740);
+        assert_eq!(
+            pie_rect.y as f64,
+            e_rect.y as f64 + e_rect.h as f64 + layout.metrics.gap_px
+        );
 
         let mut flow = default_shared_flow();
         lock_token(
@@ -7932,7 +7949,7 @@ mod tests {
     fn side_zone_drop_targets_and_new_rows_map_across_areas() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let target = flow_drop_target(&flow, &layout, "piePercent", (1400.0, 550.0));
         assert_eq!(
@@ -7959,6 +7976,7 @@ mod tests {
             Some(("right-bottom".to_string(), 0, 0))
         );
 
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let target = flow_drop_target(&flow, &layout, "cCounter", (1400.0, 1078.0));
         assert_eq!(

@@ -509,12 +509,13 @@ rows of widget tokens in its zone order, and that order drives the fixed-slot
 flow layout. Legacy stored `left`/`right` flows migrate to the six side zones on
 layout so no stored widget is lost. The automatic LeftRight layout places the
 standard widgets in fixed slots: `eyeZoom` in `left-middle`, `cCounter` in
-`right-top`, `eCounter` and `coords` in `right-middle`, and `pie` with
-`piePercent` in `right-bottom`; AboveBelow keeps its existing field mapping.
+`right-top`, and `eCounter`, `coords`, `pie` and `piePercent` in
+`right-middle`; AboveBelow keeps its existing field mapping.
 A widget may protrude out of its own zone into a neighbouring area (for example
 the tall `eyeZoom` panel in `left-middle`), but widgets belonging to different
 zones must never overlap: the layout engine sweeps later zones around earlier
-placements, and an unavoidable cross-zone overlap is reported as a conflict.
+placements with the same gap it uses between rows inside a zone, and an
+unavoidable cross-zone overlap is reported as a conflict.
 Drag a tile onto another tile to insert it before or after the target (the
 pointer half picks the side) or onto free space to insert a new row; the other
 tiles reflow in the live preview without overlaps. Drag onto a gap token to
@@ -895,11 +896,12 @@ The automatic placement:
 On a 1920x1080 projector the default Boat Eye result in the fixed side-zone
 flow is the game band at `(768, 0, 384, 1080)`, the EyeZoom panel at
 `(77, 135, 616, 810)` in `left-middle` with the ruler, the E counter at
-`(1321, 512, 184, 56)` in `right-middle`, the pie at `(1321, 731, 319, 338)`
-in `right-bottom` and the percentages at `(1664, 776, 88, 248)` beside it.
+`(1321, 331, 184, 56)`, the pie at `(1321, 411, 319, 338)` and the percentages
+at `(1664, 456, 88, 248)` beside it, all in `right-middle`.
 With `cCounter` and `coords` enabled, the C counter sits at
-`(1321, 152, 376, 56)` in `right-top` and the coordinates at
-`(1321, 561, 424, 38)` below the E counter in `right-middle`.
+`(1321, 152, 376, 56)` in `right-top`, while `right-middle` holds the E counter
+at `(1321, 300, 184, 56)`, the coordinates at `(1321, 380, 424, 38)` and the
+pie at `(1321, 442, 319, 338)` with the percentages at `(1664, 487, 88, 248)`.
 
 Each `widgets` entry accepts the same optional position/size fields, all scoped
 to the mode that owns the entry:
@@ -948,9 +950,9 @@ polls it (~16 ms) and starts or stops its capture threads accordingly:
   "panes": [
     { "name": "game", "src": [0, 7652, 384, 1080], "dst": [768, 0], "scale": [1, 1], "cursor": true },
     { "name": "eyeZoom", "src": [177, 7542, 30, 1300], "dst": [77, 135], "size": [616, 810], "overlay": "eyezoom", "overlayBoxHeight": 50 },
-    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1321, 731], "scale": [1, 2] },
-    { "name": "piePercent", "src": [292, 16164, 11, 31], "dst": [1664, 776], "scale": [8, 8] },
-    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1321, 512], "scale": [8, 8] }
+    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1321, 411], "scale": [1, 2] },
+    { "name": "piePercent", "src": [292, 16164, 11, 31], "dst": [1664, 456], "scale": [8, 8] },
+    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1321, 331], "scale": [8, 8] }
   ]
 }
 ```
