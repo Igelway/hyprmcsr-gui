@@ -4698,7 +4698,7 @@ impl Tab {
                         t_muted("FPS cap"),
                         tip(
                             text_input("uncapped", &self.fps).on_input(Message::Fps),
-                            "Leave empty for uncapped (damage-driven).",
+                            "Leave empty for uncapped. Low FPS caps increase projector latency.",
                         ),
                     ]
                     .spacing(4),
