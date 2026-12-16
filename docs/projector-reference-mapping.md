@@ -18,8 +18,9 @@ leave `src` stale; the user must re-open the picker and apply again.
 The per-widget mapping is also a single `SourceAnchor` per widget, which cannot
 express the real policy:
 
-- F3 text / counters (`eCounter`, `cCounter`, `coords`) scale with the GUI
-  scale in **both** position and size.
+- F3 text / counters and reference-region widgets (`eCounter`, `cCounter`,
+  `coords`, `chunkCoords`, `blockCoords`, `facing`) scale with the GUI scale
+  in **both** position and size.
 - The profiler pie / percentages are anchored to the **right/bottom framebuffer
   edge** with a constant size.
 - `eyeZoom` is recomputed from the mode (a centred `30 × min(1300, H)` strip).
@@ -308,9 +309,11 @@ behaviour.
   For a custom reference-driven widget, `WidgetSpec` also carries the reference
   selection size; `flow_base_size` uses that 1080p baseline (× any explicit
   zoom) instead of the mode-window `src` crop, so the token-flow output size
-  stays uniform across modes and scales with output height/1080. Built-ins keep
-  their source-rect × base-zoom baseline; explicit zoom/token-size overrides
-  still win.
+  stays uniform across modes and scales with output height/1080. The
+  reference-region built-ins (`coords`, `chunkCoords`, `blockCoords`, `facing`)
+  use their `default_reference` selection size the same way with base zoom
+  `[k, k]`; the other built-ins keep their source-rect × base-zoom baseline.
+  Explicit zoom/token-size overrides still win.
 
 - `widget_specs_with_skips(...) -> (Vec<WidgetSpec>, Vec<String>)`: the runtime
   and the picker use this to log/report skipped reference widgets with a reason.
@@ -330,6 +333,9 @@ is the GUI-preset view of it.
 | `eCounter` | Axes | `guiScale` / `start` | `guiScale` / `start` | no |
 | `cCounter` | Axes | `guiScale` / `start` | `guiScale` / `start` | no |
 | `coords` | Axes | `guiScale` / `start` | `guiScale` / `start` | no |
+| `chunkCoords` | Axes | `guiScale` / `start` | `guiScale` / `start` | no |
+| `blockCoords` | Axes | `guiScale` / `start` | `guiScale` / `start` | no |
+| `facing` | Axes | `guiScale` / `start` | `guiScale` / `start` | no |
 | `pie` | Axes | `framebufferPixels` / `end` | `framebufferPixels` / `end` | no |
 | `piePercent` | Axes | `framebufferPixels` / `end` | `framebufferPixels` / `end` | no |
 | `game` | Band | — | — | yes |
@@ -370,13 +376,18 @@ it is available for hand-edited policies and future presets.
 ## 8. Canonical reference and sanity numbers
 
 The reference selections of the built-ins are exactly
-`sources(1920, 1080, 3)`; this is what makes the drift test possible.
+`sources(1920, 1080, 3)` and are exposed by `projector::default_reference`
+(the canonical reference regions are also what the region-picker guides use,
+without inverse-rounding drift); this is what makes the drift test possible.
 
 | Widget | Reference selection (1920×1080 @ s3) |
 |---|---|
 | `eCounter` | `[42, 114, 69, 21]` |
 | `cCounter` | `[42, 87, 141, 21]` |
-| `coords` | `[3, 270, 636, 57]` |
+| `coords` | `[72, 273, 566, 26]` |
+| `chunkCoords` | `[106, 327, 256, 28]` |
+| `blockCoords` | `[96, 300, 289, 27]` |
+| `facing` | `[111, 354, 684, 26]` |
 | `pie` | `[1590, 680, 319, 169]` |
 | `piePercent` | `[1828, 860, 11, 31]` |
 | `eyeZoom` | `[945, 0, 30, 1080]` |
@@ -411,6 +422,14 @@ Custom default (`guiScale`/`start`, band=false), selection `[100, 300, 80, 40]`:
 An explicit Fixed pixels selection (`framebufferPixels`/`start`, band=true) is
 still available: the same selection on Boat Eye virtual (`band_y = 7652`) →
 `[100, 7952, 80, 40]`.
+
+Reference-region built-ins (`guiScale`/`start`, band false) use the same
+formula: `coords` `[72, 273, 566, 26]` maps at s1 to `[24, 91, 189, 9]`,
+`chunkCoords` `[106, 327, 256, 28]` to `[35, 109, 85, 9]`, `blockCoords`
+`[96, 300, 289, 27]` to `[32, 100, 96, 9]` and `facing` `[111, 354, 684, 26]`
+to `[37, 118, 228, 9]`; at s3 they keep the reference values. Their 1080p
+token-flow natural sizes are the reference sizes (566×26, 256×28, 289×27,
+684×26), scaled with output height.
 
 F3-lined custom `ChunkCoords` (old fixed+band mapping auto-resolved to
 `guiScale`/`start`, band false): tall selection `[107, 327, 278, 27]` at s1 →
@@ -478,8 +497,8 @@ The GUI draws only; every rect and every visibility decision still comes from
 
 Core (`cargo test -p hyprmcsr-core projector` and config tests):
 
-1. **Drift/source test**: for every built-in, map
-   `sources(1920, 1080, 3)` through its default policy into
+1. **Drift/source test**: for every built-in, assert `default_reference` equals
+   `sources(1920, 1080, 3)`, map that selection through its default policy into
    `(1920×1080 s1, 1920×1080 s2, 384×16384 s1, 350×750 s1, 1920×420 s1)` and
    assert the result equals `sources(mode)`. This is the guard against a second
    formula.

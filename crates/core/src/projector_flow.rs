@@ -21,10 +21,13 @@ pub const NARROW_TOKEN_WIDTH: f64 = 140.0;
 pub const MIN_FLOW_TOKEN_OUTPUT_PX: f64 = 16.0;
 
 /// Logical 1080p widget base sizes.
-pub const WIDGET_BASE: [(&str, (f64, f64)); 6] = [
+pub const WIDGET_BASE: [(&str, (f64, f64)); 9] = [
     ("cCounter", (376.0, 56.0)),
     ("eCounter", (184.0, 56.0)),
-    ("coords", (424.0, 38.0)),
+    ("coords", (566.0, 26.0)),
+    ("chunkCoords", (256.0, 28.0)),
+    ("blockCoords", (289.0, 27.0)),
+    ("facing", (684.0, 26.0)),
     ("pie", (319.0, 338.0)),
     ("piePercent", (88.0, 248.0)),
     ("eyeZoom", (616.0, 810.0)),
@@ -382,7 +385,9 @@ pub fn auto_side_zone(widget: &str) -> Option<&'static str> {
     match widget {
         "eyeZoom" => Some("left-middle"),
         "cCounter" => Some("right-top"),
-        "eCounter" | "coords" | "pie" | "piePercent" => Some("right-middle"),
+        "eCounter" | "coords" | "chunkCoords" | "blockCoords" | "facing" | "pie" | "piePercent" => {
+            Some("right-middle")
+        }
         _ => None,
     }
 }
@@ -497,7 +502,15 @@ fn orientation_metrics(
 fn is_standard_flow_widget(widget: &str) -> bool {
     matches!(
         widget,
-        "eyeZoom" | "cCounter" | "eCounter" | "coords" | "pie" | "piePercent"
+        "eyeZoom"
+            | "cCounter"
+            | "eCounter"
+            | "coords"
+            | "chunkCoords"
+            | "blockCoords"
+            | "facing"
+            | "pie"
+            | "piePercent"
     )
 }
 
@@ -606,19 +619,10 @@ pub fn auto_flow(
             if has("cCounter") {
                 push_row(&mut zones, "right-top", vec![FlowToken::widget("cCounter")]);
             }
-            if has("eCounter") {
-                push_row(
-                    &mut zones,
-                    "right-middle",
-                    vec![FlowToken::widget("eCounter")],
-                );
-            }
-            if has("coords") {
-                push_row(
-                    &mut zones,
-                    "right-middle",
-                    vec![FlowToken::widget("coords")],
-                );
+            for name in ["eCounter", "coords", "chunkCoords", "blockCoords", "facing"] {
+                if has(name) {
+                    push_row(&mut zones, "right-middle", vec![FlowToken::widget(name)]);
+                }
             }
             match (has("pie"), has("piePercent")) {
                 (true, true) => push_row(
@@ -659,8 +663,10 @@ pub fn auto_flow(
                     vec![FlowToken::widget("eCounter")],
                 );
             }
-            if has("coords") {
-                push_row(&mut zones, "top-right", vec![FlowToken::widget("coords")]);
+            for name in ["coords", "chunkCoords", "blockCoords", "facing"] {
+                if has(name) {
+                    push_row(&mut zones, "top-right", vec![FlowToken::widget(name)]);
+                }
             }
             match (has("pie"), has("piePercent")) {
                 (true, true) => push_row(
@@ -3419,7 +3425,7 @@ fn detect_conflicts(
                 }
             };
             let outside = rect.x < bound.x - 0.5
-                || rect.right() > bound.right() + 0.5
+                || rect.right() > bound.right() + 1.0
                 || rect.y < 0.0
                 || rect.bottom() > geo.sh;
             if outside {
@@ -3429,9 +3435,9 @@ fn detect_conflicts(
         if FIELD_ZONE_KEYS.contains(&placement.zone.as_str()) {
             let field = region_for(&placement.zone, geo);
             let outside = rect.x < field.x - 0.5
-                || rect.right() > field.right() + 0.5
+                || rect.right() > field.right() + 1.0
                 || rect.y < field.y - 0.5
-                || rect.bottom() > field.bottom() + 0.5;
+                || rect.bottom() > field.bottom() + 1.0;
             if outside {
                 reasons.push("outside the field".to_string());
             }
@@ -4367,6 +4373,9 @@ mod tests {
             "cCounter",
             "eCounter",
             "coords",
+            "chunkCoords",
+            "blockCoords",
+            "facing",
             "pie",
             "piePercent",
         ];
@@ -4377,7 +4386,10 @@ mod tests {
             .collect();
         assert_eq!(base_for("eCounter", &by_name), (368.0, 112.0));
         assert_eq!(base_for("cCounter", &by_name), (752.0, 112.0));
-        assert_eq!(base_for("coords", &by_name), (848.0, 76.0));
+        assert_eq!(base_for("coords", &by_name), (566.0, 26.0));
+        assert_eq!(base_for("chunkCoords", &by_name), (256.0, 28.0));
+        assert_eq!(base_for("blockCoords", &by_name), (289.0, 27.0));
+        assert_eq!(base_for("facing", &by_name), (684.0, 26.0));
         // Framebuffer-space widgets and the EyeZoom panel do not scale with
         // the GUI scale.
         assert_eq!(base_for("pie", &by_name), (319.0, 338.0));
@@ -4495,6 +4507,103 @@ mod tests {
     }
 
     #[test]
+    fn reference_region_builtin_natural_sizes_follow_the_default_reference() {
+        let monitor = (1920, 1080);
+        let names = ["coords", "chunkCoords", "blockCoords", "facing"];
+        let expected = [
+            ("coords", 566.0, 26.0),
+            ("chunkCoords", 256.0, 28.0),
+            ("blockCoords", 289.0, 27.0),
+            ("facing", 684.0, 26.0),
+        ];
+        for gui_scale in [1, 2, 3] {
+            let specs = specs_at_scale(&names, (1920, 1080), monitor, gui_scale);
+            let specs_by_name: BTreeMap<String, &WidgetSpec> = specs
+                .iter()
+                .map(|spec| (spec.name().to_string(), spec))
+                .collect();
+            for (name, width, height) in expected {
+                assert_eq!(
+                    specs_by_name[name].flow_base_size(),
+                    (width, height),
+                    "{name} s{gui_scale}"
+                );
+            }
+            let flow = ProjectorFlow {
+                zones: BTreeMap::from([(
+                    "right-middle".to_string(),
+                    names
+                        .iter()
+                        .map(|name| vec![FlowToken::widget(name)])
+                        .collect(),
+                )]),
+                ..ProjectorFlow::default()
+            };
+            let layout = compute_flow_layout(
+                "reference-region",
+                monitor,
+                None,
+                &specs,
+                &flow,
+                ProjectorLayout::LeftRight,
+            );
+            for (name, width, height) in expected {
+                let natural = layout.natural_sizes[name];
+                assert_eq!(
+                    (natural.w, natural.h),
+                    (width, height),
+                    "{name} s{gui_scale}"
+                );
+                assert!(layout.rects.contains_key(name));
+            }
+        }
+    }
+
+    #[test]
+    fn auto_flow_places_reference_region_builtins_as_standard_widgets() {
+        let monitor = (1920, 1080);
+        let tall = boat_game(monitor);
+        let names = [
+            "eyeZoom",
+            "eCounter",
+            "coords",
+            "chunkCoords",
+            "blockCoords",
+            "facing",
+            "pie",
+            "piePercent",
+        ]
+        .map(str::to_string);
+        let flow = auto_flow(&names, monitor, Some(tall), ProjectorLayout::Auto);
+        assert_eq!(
+            flow.zones["right-middle"]
+                .iter()
+                .map(|row| row[0].widget.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "eCounter",
+                "coords",
+                "chunkCoords",
+                "blockCoords",
+                "facing",
+                "pie",
+            ]
+        );
+
+        let wide = centered_game(monitor, (1920.0, 420.0));
+        let flow = auto_flow(&names, monitor, Some(wide), ProjectorLayout::Auto);
+        assert_eq!(
+            flow.zones["top-right"]
+                .iter()
+                .map(|row| row[0].widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["coords", "chunkCoords", "blockCoords", "facing"]
+        );
+        assert_eq!(flow.zones["top-center"][0][0].widget, "eCounter");
+        assert_eq!(flow.zones["bottom-center"][0][0].widget, "pie");
+    }
+
+    #[test]
     fn reference_driven_custom_natural_size_comes_from_the_reference_selection() {
         let monitor = (1920, 1080);
         let cases = [
@@ -4591,10 +4700,10 @@ mod tests {
         let expected = BTreeMap::from([
             ("eyeZoom".to_string(), [77, 135, 616, 810]),
             ("cCounter".to_string(), [1321, 152, 376, 56]),
-            ("eCounter".to_string(), [1321, 300, 184, 56]),
-            ("coords".to_string(), [1321, 380, 424, 38]),
-            ("pie".to_string(), [1321, 442, 319, 338]),
-            ("piePercent".to_string(), [1664, 487, 88, 248]),
+            ("eCounter".to_string(), [1321, 306, 184, 56]),
+            ("coords".to_string(), [1321, 386, 566, 26]),
+            ("pie".to_string(), [1321, 436, 319, 338]),
+            ("piePercent".to_string(), [1664, 481, 88, 248]),
         ]);
         let flow = default_boat_flow();
         let guides = resolve_guides(&flow, 1920, 1080);
@@ -4656,10 +4765,10 @@ mod tests {
                 BTreeMap::from([
                     ("eyeZoom".to_string(), [103, 180, 821, 1080]),
                     ("cCounter".to_string(), [1761, 202, 501, 75]),
-                    ("eCounter".to_string(), [1761, 399, 245, 75]),
-                    ("coords".to_string(), [1761, 506, 565, 51]),
-                    ("pie".to_string(), [1761, 589, 425, 451]),
-                    ("piePercent".to_string(), [2218, 649, 117, 331]),
+                    ("eCounter".to_string(), [1761, 407, 245, 75]),
+                    ("coords".to_string(), [1761, 514, 755, 35]),
+                    ("pie".to_string(), [1761, 581, 425, 451]),
+                    ("piePercent".to_string(), [2218, 641, 117, 331]),
                 ]),
             ),
             (
@@ -4668,7 +4777,7 @@ mod tests {
                 BTreeMap::from([
                     ("eyeZoom".to_string(), [51, 90, 411, 540]),
                     ("cCounter".to_string(), [881, 101, 251, 37]),
-                    ("pie".to_string(), [881, 294, 213, 225]),
+                    ("pie".to_string(), [881, 290, 213, 225]),
                 ]),
             ),
         ];
@@ -4732,7 +4841,7 @@ mod tests {
         let expected = [
             ("cCounter", [163, 141, 314, 47]),
             ("eCounter", [883, 141, 154, 47]),
-            ("coords", [1423, 149, 354, 32]),
+            ("coords", [1364, 154, 472, 22]),
             ("pie", [778, 774, 266, 282]),
             ("piePercent", [1068, 811, 73, 207]),
         ];
@@ -4763,7 +4872,7 @@ mod tests {
         assert!((overflow.factor - 0.75).abs() < 1e-9, "{}", overflow.factor);
         assert_eq!(overflow.rects["cCounter"].to_array(), [179, 24, 282, 42]);
         assert_eq!(overflow.rects["eCounter"].to_array(), [891, 24, 138, 42]);
-        assert_eq!(overflow.rects["coords"].to_array(), [1441, 30, 318, 29]);
+        assert_eq!(overflow.rects["coords"].to_array(), [1387, 35, 425, 20]);
         assert!(!overflow.rects.contains_key("pie"));
         assert!(!overflow.rects.contains_key("piePercent"));
         let dropped: Vec<&str> = overflow.dropped.iter().map(|d| d.widget.as_str()).collect();
@@ -4830,7 +4939,7 @@ mod tests {
         }
         assert_eq!(
             default_rects(&flow, monitor, game, (384, 16384))["piePercent"],
-            [1664, 487, 88, 248]
+            [1664, 481, 88, 248]
         );
     }
 
@@ -4857,7 +4966,7 @@ mod tests {
             ProjectorLayout::Auto,
         );
         assert_eq!(layout.rects["cCounter"].to_array(), [2367, 202, 501, 75]);
-        assert_eq!(layout.rects["piePercent"].to_array()[0..2], [2824, 649]);
+        assert_eq!(layout.rects["piePercent"].to_array()[0..2], [2824, 641]);
         let back = compute_flow_layout(
             "test",
             (1920, 1080),
@@ -5069,8 +5178,8 @@ mod tests {
         assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
         assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
         assert_eq!(layout.rects["piePercent"].to_array(), [1721, 56, 88, 248]);
-        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 481, 184, 56]);
-        assert_eq!(layout.rects["coords"].to_array(), [1321, 561, 424, 38]);
+        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 487, 184, 56]);
+        assert_eq!(layout.rects["coords"].to_array(), [1321, 567, 566, 26]);
         assert_eq!(layout.rects["pie"].to_array(), [1321, 731, 319, 338]);
 
         // Move piePercent beside eCounter: the following coords row shifts
@@ -5102,9 +5211,9 @@ mod tests {
         );
         assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
         assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
-        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 481, 184, 56]);
-        assert_eq!(layout.rects["piePercent"].to_array(), [1529, 385, 88, 248]);
-        assert_eq!(layout.rects["coords"].to_array(), [1321, 657, 424, 38]);
+        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 487, 184, 56]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1529, 391, 88, 248]);
+        assert_eq!(layout.rects["coords"].to_array(), [1321, 663, 566, 26]);
         assert_eq!(layout.rects["pie"].to_array(), [1321, 731, 319, 338]);
     }
 
@@ -5130,8 +5239,8 @@ mod tests {
             &flow,
             ProjectorLayout::Auto,
         );
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
-        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 487, 88, 248]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 436, 319, 338]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 481, 88, 248]);
     }
 
     #[test]
@@ -5360,7 +5469,7 @@ mod tests {
         assert_eq!(tall_layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(
             tall_layout.rects["piePercent"].to_array(),
-            [1664, 487, 88, 248]
+            [1664, 481, 88, 248]
         );
 
         let wide = centered_game(monitor, (1920.0, 420.0));
@@ -6039,8 +6148,8 @@ mod tests {
         let e_counter = placement_rect(&layout, "eCounter");
         let coords = placement_rect(&layout, "coords");
         let pie = placement_rect(&layout, "pie");
-        assert_eq!((e_counter.y + e_counter.h, coords.y), (537, 561));
-        assert_eq!((coords.y + coords.h, pie.y), (599, 731));
+        assert_eq!((e_counter.y + e_counter.h, coords.y), (543, 567));
+        assert_eq!((coords.y + coords.h, pie.y), (593, 731));
         let target = flow_drop_target(&flow, &layout, "coords", (1400.0, 470.0));
         assert_eq!(
             target,
@@ -7778,10 +7887,10 @@ mod tests {
         }
         assert_eq!(layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
-        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 300, 184, 56]);
-        assert_eq!(layout.rects["coords"].to_array(), [1321, 380, 424, 38]);
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
-        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 487, 88, 248]);
+        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 306, 184, 56]);
+        assert_eq!(layout.rects["coords"].to_array(), [1321, 386, 566, 26]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 436, 319, 338]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 481, 88, 248]);
     }
 
     #[test]
@@ -7837,7 +7946,7 @@ mod tests {
         }
         assert_eq!(layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 436, 319, 338]);
     }
 
     #[test]

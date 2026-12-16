@@ -20,7 +20,7 @@ pub const WORLD_CLEANUP_DEFAULT_REGEX: &str = "^Random Speedrun ";
 pub const WORLD_CLEANUP_DEFAULT_KEEP: u32 = 50;
 
 /// The built-in projector widgets.
-pub const PROJECTOR_WIDGETS: [&str; 7] = [
+pub const PROJECTOR_WIDGETS: [&str; 10] = [
     "game",
     "eyeZoom",
     "pie",
@@ -28,6 +28,9 @@ pub const PROJECTOR_WIDGETS: [&str; 7] = [
     "eCounter",
     "cCounter",
     "coords",
+    "chunkCoords",
+    "blockCoords",
+    "facing",
 ];
 
 /// The default widget set used by the built-in presets.
@@ -2917,6 +2920,62 @@ mod tests {
         });
         let err = validate_profile(&profile).unwrap_err().to_string();
         assert!(err.contains("twice"), "{err}");
+    }
+
+    #[test]
+    fn reference_region_builtins_parse_and_validate() {
+        let raw = r#"{"modeSwitch": {"modes": {
+            "normal": {
+                "size": "1920x1080",
+                "projector": {
+                    "widgets": [
+                        {"name": "coords", "reference": [72, 273, 566, 26],
+                         "referenceMapping": {"kind": "axes",
+                           "x": {"scale": "guiScale", "anchor": "start"},
+                           "y": {"scale": "guiScale", "anchor": "start"},
+                           "band": false}},
+                        {"name": "chunkCoords", "reference": [106, 327, 256, 28],
+                         "referenceMapping": {"kind": "axes",
+                           "x": {"scale": "guiScale", "anchor": "start"},
+                           "y": {"scale": "guiScale", "anchor": "start"},
+                           "band": false}},
+                        {"name": "blockCoords", "reference": [96, 300, 289, 27],
+                         "referenceMapping": {"kind": "axes",
+                           "x": {"scale": "guiScale", "anchor": "start"},
+                           "y": {"scale": "guiScale", "anchor": "start"},
+                           "band": false}},
+                        {"name": "facing", "reference": [111, 354, 684, 26],
+                         "referenceMapping": {"kind": "axes",
+                           "x": {"scale": "guiScale", "anchor": "start"},
+                           "y": {"scale": "guiScale", "anchor": "start"},
+                           "band": false}}
+                    ]
+                }
+            }
+        }}}"#;
+        let profile: Profile = serde_json::from_str(raw).unwrap();
+        validate_profile(&profile).unwrap();
+        let setup = profile.projector_setup("normal").unwrap();
+        assert_eq!(
+            setup.widget_names(),
+            ["coords", "chunkCoords", "blockCoords", "facing"]
+        );
+        for widget in &setup.widgets {
+            assert_eq!(
+                widget.reference_mapping,
+                Some(RegionMapping::Axes {
+                    x: AxisMapping {
+                        scale: AxisScale::GuiScale,
+                        anchor: AxisAnchor::Start,
+                    },
+                    y: AxisMapping {
+                        scale: AxisScale::GuiScale,
+                        anchor: AxisAnchor::Start,
+                    },
+                    band: false,
+                })
+            );
+        }
     }
 
     #[test]

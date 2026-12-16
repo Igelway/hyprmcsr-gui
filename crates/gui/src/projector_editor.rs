@@ -3874,8 +3874,8 @@ mod tests {
         let left_middle_bottom = insertion_bar(&bars, "left-middle", FlowInsertionEdge::Bottom);
         assert_eq!(right_top_top.rect, [1321.0, 128.0, 376.0, 24.0]);
         assert_eq!(right_top_bottom.rect, [1321.0, 208.0, 376.0, 24.0]);
-        assert_eq!(right_middle_top.rect, [1321.0, 457.0, 424.0, 24.0]);
-        assert_eq!(right_middle_bottom.rect, [1321.0, 599.0, 424.0, 24.0]);
+        assert_eq!(right_middle_top.rect, [1321.0, 463.0, 566.0, 24.0]);
+        assert_eq!(right_middle_bottom.rect, [1321.0, 593.0, 566.0, 24.0]);
         assert_eq!(right_bottom_top.rect, [1321.0, 720.0, 431.0, 24.0]);
         assert_eq!(right_bottom_bottom.rect, [1321.0, 1056.0, 431.0, 24.0]);
         assert_eq!(left_middle_top.rect, [77.0, 360.0, 616.0, 24.0]);
