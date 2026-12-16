@@ -2,6 +2,89 @@
 
 All notable changes are documented here. Versions come from git tags.
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- **daemon:** Restart itself when its binary was replaced (#91)
+- One projector window with computed Toolscreen-style widgets (#93)
+- **core:** Replace primary/secondary monitor roles with a game monitor (#95) (#102)
+- Per-mode projector layout and widgets cut at the real window position (#100)
+- **session:** The daemon starts the projector at session start (#103) (#104)
+- **monitors:** Show vendor and model on hover (#96) (#108)
+- **gui:** Add a dedicated Projector tab (#97) (#112)
+- **gui:** Add interactive projector widget editor (#106) (#114)
+- **viewer:** Add a background image for the projector (#107) (#115)
+- **gui:** Add projector editor popup with resize and preview scale (#120)
+- **projector:** Land the editor window and fix EyeZoom and background (#128)
+- **gui:** Add a region picker window for projector crops (#129)
+- **gui:** Use one built-in 1080p reference in the region picker (#144)
+- **projector:** Add a profile-independent geometry calculator (#146)
+- **projector:** Add standalone geometry calculator CLI (#148)
+- **projector:** Add symbolic other monitor target (#149)
+- **gui:** Add in-app help links to settings tabs (#150)
+- **gui:** Optional per-profile colour and a compact, mode-first projector tab (#152)
+- **gui:** Redesign the projector tab layout and scope (#153) (#154)
+- **gui:** Show the current profile colour in the settings header (#155)
+- **gui:** Refine the projector editor and tab (#156) (#161)
+- **projector:** Canonical reference region with per-axis mapping (#151) (#163)
+- **gui:** Ask to save, discard or cancel when closing settings (#167) (#181)
+- **projector:** Token-flow layout, locks and mouse editor (#153) (#186)
+- **projector:** Streamline editor, region picker and settings close flow (#190)
+- **projector:** Split tall/LeftRight sides into three areas (#192) (#194)
+- **projector:** Add reference-region builtins and expose defaults in region picker (#195)
+- **gui:** Compact running window and slimmer quick launch (#166) (#202)
+
+### Changed
+
+- **gui:** Make the projector setup per mode (#116) (#117)
+- **projector:** Remove legacy projector config support (#118)
+- **projector:** Source offset/anchor placement from the core (#136)
+- **config:** Share the virtual_output inheritance rule (#137)
+- **projector:** Centralize the game-reserve policy (#138)
+- **gui:** Derive projector editor sizes from core placement (#145)
+
+### Documentation
+
+- Make the README newcomer-friendly (#110) (#113)
+- Add project logo to README
+- Lean AI router, ARCHITECTURE guide and canonical-helper guard (#140)
+- **architecture:** Pin projector_calc boundary and Geometry assemblies (#147)
+- **architecture:** Note the projector switch gates virtual output (#164) (#178)
+
+### Fixed
+
+- **gui:** Stop all GUI-started daemons on exit (#88)
+- **session:** Always stop a session, even with an invalid profile (#94)
+- **gui:** Make quick launch list scrollable (#92) (#101)
+- **gui:** Make the monitor layout editor usable with vertical stacks (#98) (#109)
+- **gui:** Streamline projector editor preview and file dialog (#124)
+- **projector:** Review follow-ups for region picker and helpers (#139)
+- **core:** Keep pause cursor centring on the virtual output (#141)
+- **projector:** Map 1080p reference selections into the tall-mode band (#142) (#143)
+- **viewer:** Throttle the FPS cap without dropping frames (#158) (#169)
+- **gui:** Edit hidden custom widgets and protect built-in widgets in the picker (#168)
+- **core:** Disable a mode's virtual output while the projector is off (#164) (#170)
+- **viewer:** Pace captures per region without dropping frames (#177)
+- **core:** Cut redundant Hyprland IPC in the mode switch (#180)
+- **viewer:** Reuse capture threads across region-only changes (#179)
+- **gui:** Keep opposite corner fixed when resizing projector widgets (#173) (#182)
+- **gui:** Start new custom projector widgets unchecked in auto layout (#174) (#183)
+- **projector:** Refresh control after save and invalidate background cache (#157) (#184)
+- **projector:** Keep locked rows clear and drop mode sharing (#187)
+- **projector:** Make fullscreen startup reliable on busy outputs (#188)
+- **projector:** Align flow layout and resolve custom reference crops (#189)
+- **projector:** Pack flow rows above locked widgets (#198) (#203)
+
+### Miscellaneous
+
+- **gui:** Shrink the embedded 1080p reference losslessly
+- **gui:** Remove Learn more link from settings header (#193)
+
+### Testing
+
+- **core:** Prove the Kanata config is never overwritten on read (#99) (#105)
+
 ## [0.3.3] - 2026-12-05
 
 ### Added
