@@ -678,7 +678,7 @@ Default policies (`RegionMapping::for_widget`):
 
 | Widget | Class | x / y | band |
 |---|---|---|---|
-| `eCounter`, `cCounter`, `coords` | axes | `guiScale` / `start` | no |
+| `eCounter`, `cCounter`, `coords`, `chunkCoords`, `blockCoords`, `facing` | axes | `guiScale` / `start` | no |
 | `pie`, `piePercent` | axes | `framebufferPixels` / `end` | no |
 | `game` | band | — | — |
 | `eyeZoom` | centred | — | — |
@@ -801,7 +801,10 @@ The built-in widgets:
 | `cCounter` | GUI·s | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
 | `pie` | framebuffer | `(W - 330, H - 400, 319, 169)` | below the counters, `[k, 2k]` |
 | `piePercent` | framebuffer | `(W - 92, H - 220, 11, 31)`: the whole-number part of the first percentage column in the first four legend lines | right of the pie, `[8k, 8k]` |
-| `coords` | GUI·s | `(1s, 90s, 212s, 19s)`: the XYZ and Block lines, one pixel of padding on every side | in the margin under the EyeZoom panel, otherwise at the bottom of the stack, `[2k, 2k]` (opt-in) |
+| `coords` | GUI·s | reference `[72, 273, 566, 26]` at 1920×1080 / s3, mapped per axis as `round(value * s / 3)` (lengths ≥ 1): `[24, 91, 189, 9]` at s1, `[72, 273, 566, 26]` at s3 | in the margin under the EyeZoom panel, otherwise at the bottom of the stack, `[k, k]` (opt-in) |
+| `chunkCoords` | GUI·s | reference `[106, 327, 256, 28]`, same `round(value * s / 3)` mapping: `[35, 109, 85, 9]` at s1 | stacked text row, `[k, k]` (opt-in) |
+| `blockCoords` | GUI·s | reference `[96, 300, 289, 27]`, same mapping: `[32, 100, 96, 9]` at s1 | stacked text row, `[k, k]` (opt-in) |
+| `facing` | GUI·s | reference `[111, 354, 684, 26]`, same mapping: `[37, 118, 228, 9]` at s1 | stacked text row, `[k, k]` (opt-in) |
 
 `s` is the effective GUI scale: read `guiScale` from
 `<minecraft_root>/options.txt` (`0` = auto = the window maximum
@@ -812,15 +815,18 @@ next even value when `forceUnicodeFont:true` is set, like
 `1` unless the Unicode font is forced. The F3 text and the counters are drawn in
 GUI·s space, so their rects scale with `s`; the profiler `pie`/`piePercent` and
 `eyeZoom` are drawn in framebuffer/physical pixels and ignore `s`. In the token
-flow the natural token size comes from `WidgetSpec::flow_base_size`: built-ins
-use the computed source rect × the widget's base zoom, so a GUI-scale change
-scales the text widgets' output size together with their crop; `eyeZoom` keeps
-its 616×810 panel baseline and `pie`/`piePercent` keep their framebuffer sizes.
-A custom reference-driven widget instead uses its 1080p reference selection size
-(× any explicit zoom) as the baseline, scaled uniformly by the existing
-output-height/1080 flow factor: `ChunkCoords` stays 278×27 (tall) or 277×27
-(normal) at 1080p output even though its mode-window crop is 93×9 / 92×9.
-Explicit zoom, token-size and output-size overrides still win. The vanilla
+flow the natural token size comes from `WidgetSpec::flow_base_size`: the
+counter built-ins use the computed source rect × the widget's base zoom, so a
+GUI-scale change scales their output size together with their crop; `eyeZoom`
+keeps its 616×810 panel baseline and `pie`/`piePercent` keep their framebuffer
+sizes. The reference-region built-ins `coords`, `chunkCoords`, `blockCoords`
+and `facing` behave like reference-driven custom widgets: their baseline is the
+1080p reference selection size (566×26, 256×28, 289×27, 684×26; × any explicit
+zoom, base zoom `[k, k]`) scaled by the output-height/1080 flow factor. A
+custom reference-driven widget also uses its 1080p reference selection size as
+the baseline: a custom `ChunkCoords` stays 278×27 (tall) or 277×27 (normal) at
+1080p output even though its mode-window crop is 93×9 / 92×9. Explicit zoom,
+token-size and output-size overrides still win. The vanilla
 pie ellipse bbox is `320×160`; the repo captures `319×169` (it clips ~1–2 px on
 the right of the ellipse and includes ~9 px below it), which is a capture-margin
 choice, not the vanilla bbox. The F3 lines are 9 GUI px apart from `y = 2`, so
@@ -828,9 +834,10 @@ C is line 3 (`29`), E line 4 (`38`) and XYZ line 10 (`92`; singleplayer, where
 line 7 is `ServerChunkCache`). The profiler pie and its legend keep their size
 and their distance to the bottom-right corner at every GUI scale. All rects were
 checked on 1.16.1 screenshots at GUI scales 1-3 (Boat Eye, tall, 1920x420,
-fullscreen). `coords` is 212 px wide so it stays
-clear of the right F3 column ("Targeted Block" is on the XYZ line) in the
-384 px Boat Eye window; very long coordinates are cut. `piePercent` is
+fullscreen). The reference-region rects (`coords`, `chunkCoords`,
+`blockCoords`, `facing`) come from the canonical 1920×1080 / s3 selections and
+follow the GUI scale through the same `guiScale` / `start` mapping as the
+counters, so at s1 they are 1/3 of the reference pixels. `piePercent` is
 Toolscreen's `pieLeft` percentage (`11` px wide at `W - 92`, rows 8 px apart):
 Toolscreen shows only the row whose colour matches (orange `blockentities`,
 green `unspecified`); the projector shows all four rows as they are and you
@@ -854,11 +861,12 @@ The automatic placement:
    Eye that is `(76, 135, 616, 810)`: the 30 px strip is stretched 20.5x
    horizontally and squashed 0.62x vertically, nearest-neighbour.
 3. `coords` takes the margin strip under the EyeZoom panel (`regionH / 8`
-   high), with the largest `[2k, 2k]` that fits 80 % of it.
-4. `eCounter`, `cCounter`, `pie` with `piePercent` to its right (and `coords`
-   without `eyeZoom`) share the next region (or without `eyeZoom` the largest
-   one; on a tie right before left, top before bottom). They are stacked in
-   rows in that order, like Toolscreen, with a `round(24 * H / 1080)` gap; the
+   high), with the largest `[k, k]` that fits 80 % of it.
+4. `eCounter`, `cCounter`, `pie` with `piePercent` to its right and the other
+   reference-region text widgets (`coords` without `eyeZoom`, `chunkCoords`,
+   `blockCoords`, `facing`) share the next region (or without `eyeZoom` the
+   largest one; on a tie right before left, top before bottom). They are stacked
+   in rows in that order, like Toolscreen, with a `round(24 * H / 1080)` gap; the
    rows are left-aligned and the stack is centred in the region. The largest
    integer `k` at which the whole stack (zooms in the widget table) fits 80 %
    of the region is used, capped at `k = 2`: `k = 1` already draws the F3 text
@@ -884,7 +892,7 @@ On a 1920x1080 projector the default Boat Eye result is the game band at
 ruler, the E counter at `(1320, 331, 184, 56)`, the pie at
 `(1320, 411, 319, 338)` and the percentages at `(1663, 456, 88, 248)`. With
 `cCounter` and `coords` enabled, the C counter joins the stack and the
-coordinates sit at `(174, 996, 420, 32)` under the EyeZoom panel.
+coordinates sit at `(195, 1003, 378, 18)` under the EyeZoom panel.
 
 Each `widgets` entry accepts the same optional position/size fields, all scoped
 to the mode that owns the entry:

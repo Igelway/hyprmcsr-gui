@@ -1692,14 +1692,22 @@ impl Tab {
                     // longer drifts after a geometry change.
                     Some((reference_rect, _)) => reference_rect,
                     None => {
-                        let mapping = RegionMapping::for_widget(name);
-                        projector::mode_to_reference_region(
-                            spec.source_rect(),
-                            mapping,
-                            reference,
-                            &geometry,
-                            gui_scale,
-                        )
+                        let default = widget
+                            .filter(|widget| widget.src.is_none() && widget.reference.is_none())
+                            .and_then(|_| projector::default_reference(name));
+                        match default {
+                            Some(reference_rect) if custom.is_none() => reference_rect,
+                            _ => {
+                                let mapping = RegionMapping::for_widget(name);
+                                projector::mode_to_reference_region(
+                                    spec.source_rect(),
+                                    mapping,
+                                    reference,
+                                    &geometry,
+                                    gui_scale,
+                                )
+                            }
+                        }
                     }
                 };
                 Guide {
@@ -2245,9 +2253,10 @@ impl Tab {
         })
     }
 
-    /// The widgets the region picker can edit and delete: every widget the mode
-    /// shows (except the fixed `game`) plus every custom definition, even one
-    /// that is currently not in the mode's widget list.
+    /// The widgets the region picker can inspect and edit: every widget the mode
+    /// shows (except the fixed `game`), every built-in default region, plus every
+    /// custom definition, even one that is currently not in the mode's widget
+    /// list.
     fn region_widget_choices(&self) -> Vec<String> {
         let Some(draft) = self.active_draft() else {
             return Vec::new();
@@ -2256,6 +2265,11 @@ impl Tab {
         for widget in &draft.widgets {
             if widget.name != "game" && !names.contains(&widget.name) {
                 names.push(widget.name.clone());
+            }
+        }
+        for name in hyprmcsr_core::projector::BUILTIN_WIDGETS {
+            if name != "game" && !names.iter().any(|known| known == name) {
+                names.push(name.to_string());
             }
         }
         for custom in &draft.custom {
@@ -2274,7 +2288,8 @@ impl Tab {
         };
         let widget = draft.widgets.iter().find(|widget| widget.name == name);
         let custom = draft.custom.iter().find(|custom| custom.name == name);
-        if widget.is_none() && custom.is_none() {
+        let is_builtin = hyprmcsr_core::projector::BUILTIN_WIDGETS.contains(&name);
+        if widget.is_none() && custom.is_none() && !is_builtin {
             self.region_form = RegionForm::default();
             return;
         }
@@ -2297,25 +2312,37 @@ impl Tab {
         let reference_rect = match resolved {
             Some((reference_rect, _)) => reference_rect,
             None => {
-                let mode_src = if widget.is_some() {
-                    self.region_source_rect(data, monitors, name)
-                } else {
-                    custom.map(|custom| custom.src)
+                let uses_builtin_default = is_builtin
+                    && custom.is_none()
+                    && widget
+                        .is_none_or(|widget| widget.src.is_none() && widget.reference.is_none());
+                let default = uses_builtin_default
+                    .then(|| projector::default_reference(name))
+                    .flatten();
+                match default {
+                    Some(reference_rect) => reference_rect,
+                    _ => {
+                        let mode_src = if widget.is_some() {
+                            self.region_source_rect(data, monitors, name)
+                        } else {
+                            custom.map(|custom| custom.src)
+                        }
+                        .unwrap_or([0, 0, 100, 100]);
+                        let (geometry, gui_scale) = self.preview_geometry(data, monitors);
+                        projector::mode_to_reference_region(
+                            [
+                                mode_src[0] as i64,
+                                mode_src[1] as i64,
+                                mode_src[2] as i64,
+                                mode_src[3] as i64,
+                            ],
+                            mapping,
+                            reference,
+                            &geometry,
+                            gui_scale,
+                        )
+                    }
                 }
-                .unwrap_or([0, 0, 100, 100]);
-                let (geometry, gui_scale) = self.preview_geometry(data, monitors);
-                projector::mode_to_reference_region(
-                    [
-                        mode_src[0] as i64,
-                        mode_src[1] as i64,
-                        mode_src[2] as i64,
-                        mode_src[3] as i64,
-                    ],
-                    mapping,
-                    reference,
-                    &geometry,
-                    gui_scale,
-                )
             }
         };
         let reference_rect =
@@ -2387,6 +2414,12 @@ impl Tab {
                             .map(|widget| widget.name.clone())
                             .or_else(|| draft.custom.first().map(|custom| custom.name.clone()))
                     })
+                })
+                .or_else(|| {
+                    hyprmcsr_core::projector::BUILTIN_WIDGETS
+                        .iter()
+                        .find(|name| **name != "game")
+                        .map(|name| (*name).to_string())
                 })
                 .unwrap_or_default()
         };
@@ -9499,6 +9532,157 @@ mod tests {
     }
 
     #[test]
+    fn reference_region_builtin_guides_show_exact_defaults_and_stay_read_only() {
+        let expected = [
+            ("coords", [72.0, 273.0, 566.0, 26.0]),
+            ("chunkCoords", [106.0, 327.0, 256.0, 28.0]),
+            ("blockCoords", [96.0, 300.0, 289.0, 27.0]),
+            ("facing", [111.0, 354.0, 684.0, 26.0]),
+        ];
+        let mode = ModeConfig {
+            size: Some("1920x1080".into()),
+            projector: Some(ModeProjector {
+                widgets: expected
+                    .iter()
+                    .map(|(name, _)| super::widget(name))
+                    .collect(),
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let mut data = data_with(profile_with_modes(&[("m", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+
+        let guides = tab.reference_guides(&data, &[], "coords");
+        for (name, rect) in expected {
+            let guide = guides
+                .iter()
+                .find(|guide| guide.name == name)
+                .unwrap_or_else(|| panic!("missing guide {name}"));
+            assert_eq!(guide.rect, rect, "{name}");
+        }
+
+        let mut shared = Shared::default();
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+        for (name, rect) in expected {
+            let _ = update(
+                &mut tab,
+                Message::RegionWidgetSelected(name.into()),
+                &mut data,
+                &mut shared,
+            );
+            assert!(tab.region_widget_is_builtin(), "{name}");
+            assert_eq!(
+                tab.region_form.src,
+                format!(
+                    "{}, {}, {}, {}",
+                    rect[0] as i32, rect[1] as i32, rect[2] as i32, rect[3] as i32
+                ),
+                "{name}"
+            );
+            let _ = update(
+                &mut tab,
+                Message::RegionSrc("1, 2, 3, 4".into()),
+                &mut data,
+                &mut shared,
+            );
+            assert_eq!(
+                tab.region_form.src,
+                format!(
+                    "{}, {}, {}, {}",
+                    rect[0] as i32, rect[1] as i32, rect[2] as i32, rect[3] as i32
+                ),
+                "{name}"
+            );
+        }
+        let before = tab.mode_drafts["m"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "facing")
+            .unwrap()
+            .clone();
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        let after = tab.mode_drafts["m"]
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "facing")
+            .unwrap();
+        assert_eq!(after.src, before.src);
+        assert_eq!(after.reference, before.reference);
+        assert_eq!(after.reference_mapping, before.reference_mapping);
+        assert!(!tab.mode_drafts["m"].dirty);
+    }
+
+    #[test]
+    fn region_picker_lists_and_previews_unused_default_widgets() {
+        let mode = sized_mode("1920x1080", "pie");
+        let mut data = data_with(profile_with_modes(&[("flat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+        let choices = tab.region_widget_choices();
+        for name in [
+            "coords",
+            "chunkCoords",
+            "blockCoords",
+            "facing",
+            "eCounter",
+            "pie",
+        ] {
+            assert!(
+                choices.contains(&name.to_string()),
+                "{name} missing: {choices:?}"
+            );
+        }
+        for (name, rect) in [
+            ("coords", "72, 273, 566, 26"),
+            ("chunkCoords", "106, 327, 256, 28"),
+            ("blockCoords", "96, 300, 289, 27"),
+            ("facing", "111, 354, 684, 26"),
+        ] {
+            let _ = update(
+                &mut tab,
+                Message::RegionWidgetSelected(name.into()),
+                &mut data,
+                &mut shared,
+            );
+            assert_eq!(tab.region_widget, name);
+            assert_eq!(tab.region_form.src, rect, "{name}");
+            assert!(tab.region_widget_is_builtin(), "{name}");
+            assert!(!tab.region_geometry_editable(), "{name}");
+        }
+        let _ = update(&mut tab, Message::RegionApply, &mut data, &mut shared);
+        assert!(!tab.is_region_picker_open());
+        assert_eq!(tab.mode_drafts["flat"].widget_names(), ["pie"]);
+        assert!(!tab.mode_drafts["flat"].dirty);
+    }
+
+    #[test]
+    fn region_picker_opens_a_mode_without_widgets_on_a_default_region() {
+        let mode = ModeConfig {
+            size: Some("1920x1080".into()),
+            ..ModeConfig::default()
+        };
+        let mut data = data_with(profile_with_modes(&[("flat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::RegionOpen, &mut data, &mut shared);
+        assert!(tab.is_region_picker_open());
+        assert_eq!(tab.region_widget, "eyeZoom");
+        assert!(tab.region_widget_is_builtin());
+        assert_eq!(tab.region_form.src, "945, 0, 30, 1080");
+    }
+
+    #[test]
     fn old_custom_f3_picker_displays_and_applies_gui_scale_mapping() {
         let selection = [107, 327, 278, 27];
         let old_mapping = SourceAnchor::Fixed.mapping();
@@ -9950,7 +10134,7 @@ mod tests {
         assert_eq!(tall_layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(
             tall_layout.rects["piePercent"].to_array(),
-            [1664, 527, 88, 248]
+            [1664, 521, 88, 248]
         );
 
         // A wide/short window automatically switches to the 2x3 fields.
@@ -10448,11 +10632,11 @@ mod tests {
         let monitors = flow_monitors();
         let expected = [
             ("eyeZoom", "left", 0, 0, [77.0, 135.0, 616.0, 810.0]),
-            ("cCounter", "right", 0, 0, [1321.0, 260.0, 376.0, 56.0]),
-            ("eCounter", "right", 1, 0, [1321.0, 340.0, 184.0, 56.0]),
-            ("coords", "right", 2, 0, [1321.0, 420.0, 424.0, 38.0]),
-            ("pie", "right", 3, 0, [1321.0, 482.0, 319.0, 338.0]),
-            ("piePercent", "right", 3, 1, [1664.0, 527.0, 88.0, 248.0]),
+            ("cCounter", "right", 0, 0, [1321.0, 266.0, 376.0, 56.0]),
+            ("eCounter", "right", 1, 0, [1321.0, 346.0, 184.0, 56.0]),
+            ("coords", "right", 2, 0, [1321.0, 426.0, 566.0, 26.0]),
+            ("pie", "right", 3, 0, [1321.0, 476.0, 319.0, 338.0]),
+            ("piePercent", "right", 3, 1, [1664.0, 521.0, 88.0, 248.0]),
         ];
         let editor = tab.preview_editor(&data, &monitors);
         for (name, zone, row, col, rect) in expected {
@@ -10502,7 +10686,7 @@ mod tests {
             .iter()
             .find(|widget| widget.name == "pie")
             .unwrap();
-        assert_eq!(pie.dst, [1321.0, 482.0]);
+        assert_eq!(pie.dst, [1321.0, 476.0]);
         assert_eq!(pie.size, [319.0, 338.0]);
     }
 
@@ -10598,7 +10782,7 @@ mod tests {
             .unwrap();
         let coords = placement_rect(&layout, "coords");
         let pie = placement_rect(&layout, "pie");
-        assert_eq!((coords.y + coords.h, pie.y), (458, 482));
+        assert_eq!((coords.y + coords.h, pie.y), (452, 476));
         let pointer = [1400.0, 470.0];
         let _ = update(
             &mut tab,
@@ -12151,7 +12335,7 @@ mod tests {
             .unwrap();
         let before_counter = placement_rect(&before_layout, "cCounter");
         let before_e = placement_rect(&before_layout, "eCounter");
-        assert_eq!(before_counter.to_array(), [1321, 260, 376, 56]);
+        assert_eq!(before_counter.to_array(), [1321, 266, 376, 56]);
 
         let _ = update(
             &mut tab,

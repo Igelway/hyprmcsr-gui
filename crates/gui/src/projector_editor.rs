@@ -3867,8 +3867,8 @@ mod tests {
         let right_bottom = insertion_bar(&bars, "right", FlowInsertionEdge::Bottom);
         let left_top = insertion_bar(&bars, "left", FlowInsertionEdge::Top);
         let left_bottom = insertion_bar(&bars, "left", FlowInsertionEdge::Bottom);
-        assert_eq!(right_top.rect, [1321.0, 236.0, 431.0, 24.0]);
-        assert_eq!(right_bottom.rect, [1321.0, 820.0, 431.0, 24.0]);
+        assert_eq!(right_top.rect, [1321.0, 242.0, 566.0, 24.0]);
+        assert_eq!(right_bottom.rect, [1321.0, 814.0, 566.0, 24.0]);
         assert_eq!(left_top.rect, [77.0, 111.0, 616.0, 24.0]);
         assert_eq!(left_bottom.rect, [77.0, 945.0, 616.0, 24.0]);
         assert!(right_top.active);

@@ -313,6 +313,39 @@ pub struct Sources {
     pub e_counter: Rect,
     pub c_counter: Rect,
     pub coords: Rect,
+    pub chunk_coords: Rect,
+    pub block_coords: Rect,
+    pub facing: Rect,
+}
+
+/// The canonical 1920×1080 / GUI-scale-3 reference selection of a built-in
+/// widget, or `None` for names without one.
+pub fn default_reference(name: &str) -> Option<[i64; 4]> {
+    Some(match name {
+        "game" => [0, 0, 1920, 1080],
+        "eyeZoom" => [945, 0, 30, 1080],
+        "pie" => [1590, 680, 319, 169],
+        "piePercent" => [1828, 860, 11, 31],
+        "eCounter" => [42, 114, 69, 21],
+        "cCounter" => [42, 87, 141, 21],
+        "coords" => [72, 273, 566, 26],
+        "chunkCoords" => [106, 327, 256, 28],
+        "blockCoords" => [96, 300, 289, 27],
+        "facing" => [111, 354, 684, 26],
+        _ => return None,
+    })
+}
+
+/// Maps a canonical reference selection with the GUI-scale start/start policy
+/// into game-window pixels at effective GUI scale `s`.
+fn gui_scaled_source(selection: [i64; 4], s: u32) -> Rect {
+    let factor = s.max(1) as f64 / ReferenceFrame::GUI_SCALE as f64;
+    Rect::new(
+        (selection[0] as f64 * factor).round() as i64,
+        (selection[1] as f64 * factor).round() as i64,
+        (selection[2] as f64 * factor).round().max(1.0) as i64,
+        (selection[3] as f64 * factor).round().max(1.0) as i64,
+    )
 }
 
 /// The EyeZoom strip: a 30 px wide, centred column, at most 1300 px tall, in
@@ -335,7 +368,13 @@ pub(crate) fn eye_zoom_rect(window_w: u32, window_h: u32) -> [i64; 4] {
 /// the profiler pie is drawn in framebuffer pixels and always sits 330 px from
 /// the right and 400 px from the bottom edge, whatever the GUI scale.
 pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
-    let s = gui_scale.max(1) as i64;
+    let s = gui_scale.max(1);
+    let source = |name: &str| {
+        gui_scaled_source(
+            default_reference(name).unwrap_or_else(|| panic!("missing reference for {name}")),
+            s,
+        )
+    };
     let [eye_x, eye_y, eye_w, eye_h] = eye_zoom_rect(window_w, window_h);
     Sources {
         eye_zoom: Rect::new(eye_x, eye_y, eye_w, eye_h),
@@ -347,15 +386,14 @@ pub fn sources(window_w: u32, window_h: u32, gui_scale: u32) -> Sources {
         // F3 lines are 9 GUI px apart from y = 2: C is line 3, E line 4, XYZ
         // line 10 (singleplayer: `ServerChunkCache` is line 7). x = 14 skips
         // the "C: "/"E: " prefix.
-        e_counter: Rect::new(14 * s, 38 * s, 23 * s, 7 * s),
-        c_counter: Rect::new(14 * s, 29 * s, 47 * s, 7 * s),
-        // XYZ and Block lines, one pixel of padding on every side: the F3
-        // lines are 9 px apart and a glyph is 8 px high, so a tight rect cuts
-        // the top or bottom row, which shows at 2x. The padding is background
-        // and disappears on the black projector. 212 px keeps clear of the
-        // right F3 column ("Targeted Block", same line) in the 384 px Boat Eye
-        // window.
-        coords: Rect::new(s, 90 * s, 212 * s, 19 * s),
+        e_counter: Rect::new(14 * s as i64, 38 * s as i64, 23 * s as i64, 7 * s as i64),
+        c_counter: Rect::new(14 * s as i64, 29 * s as i64, 47 * s as i64, 7 * s as i64),
+        // The reference-region widgets are canonical selections on the
+        // 1920×1080 / GUI-scale-3 frame, mapped per axis with guiScale start.
+        coords: source("coords"),
+        chunk_coords: source("chunkCoords"),
+        block_coords: source("blockCoords"),
+        facing: source("facing"),
     }
 }
 
@@ -419,11 +457,13 @@ impl RegionMapping {
     pub fn for_widget(name: &str) -> Self {
         let axis = |scale, anchor| AxisMapping { scale, anchor };
         match name {
-            "eCounter" | "cCounter" | "coords" => RegionMapping::Axes {
-                x: axis(AxisScale::GuiScale, AxisAnchor::Start),
-                y: axis(AxisScale::GuiScale, AxisAnchor::Start),
-                band: false,
-            },
+            "eCounter" | "cCounter" | "coords" | "chunkCoords" | "blockCoords" | "facing" => {
+                RegionMapping::Axes {
+                    x: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                    y: axis(AxisScale::GuiScale, AxisAnchor::Start),
+                    band: false,
+                }
+            }
             "pie" | "piePercent" => RegionMapping::Axes {
                 x: axis(AxisScale::FramebufferPixels, AxisAnchor::End),
                 y: axis(AxisScale::FramebufferPixels, AxisAnchor::End),
@@ -883,11 +923,14 @@ enum Builtin {
     ECounter,
     CCounter,
     Coords,
+    ChunkCoords,
+    BlockCoords,
+    Facing,
 }
 
 /// The built-in widget names in their default order. The GUI offers this list
 /// for the per-mode projector selection; keep it in sync with `Builtin`.
-pub const BUILTIN_WIDGETS: [&str; 7] = [
+pub const BUILTIN_WIDGETS: [&str; 10] = [
     "game",
     "eyeZoom",
     "pie",
@@ -895,6 +938,9 @@ pub const BUILTIN_WIDGETS: [&str; 7] = [
     "eCounter",
     "cCounter",
     "coords",
+    "chunkCoords",
+    "blockCoords",
+    "facing",
 ];
 
 impl Builtin {
@@ -907,8 +953,18 @@ impl Builtin {
             "eCounter" => Some(Self::ECounter),
             "cCounter" => Some(Self::CCounter),
             "coords" => Some(Self::Coords),
+            "chunkCoords" => Some(Self::ChunkCoords),
+            "blockCoords" => Some(Self::BlockCoords),
+            "facing" => Some(Self::Facing),
             _ => None,
         }
+    }
+
+    fn uses_default_reference(self) -> bool {
+        matches!(
+            self,
+            Self::Coords | Self::ChunkCoords | Self::BlockCoords | Self::Facing
+        )
     }
 }
 
@@ -1109,6 +1165,29 @@ pub fn widget_specs_with_skips(
             (Some(Builtin::Coords), _) => {
                 (computed.coords, false, None, None, None, [0, 0], None, None)
             }
+            (Some(Builtin::ChunkCoords), _) => (
+                computed.chunk_coords,
+                false,
+                None,
+                None,
+                None,
+                [0, 0],
+                None,
+                None,
+            ),
+            (Some(Builtin::BlockCoords), _) => (
+                computed.block_coords,
+                false,
+                None,
+                None,
+                None,
+                [0, 0],
+                None,
+                None,
+            ),
+            (Some(Builtin::Facing), _) => {
+                (computed.facing, false, None, None, None, [0, 0], None, None)
+            }
             (None, Some(custom)) => (
                 Rect::from_array(custom.src),
                 custom.cursor.unwrap_or(false),
@@ -1142,11 +1221,15 @@ pub fn widget_specs_with_skips(
                 mapped.rect[2],
                 mapped.rect[3],
             );
-            if builtin.is_none() {
+            if builtin.is_none() || builtin.is_some_and(Builtin::uses_default_reference) {
                 reference_size = Some([selection[2], selection[3]]);
             }
         } else if let Some(value) = widget.src {
             src = Rect::from_array(value);
+        } else if builtin.is_some_and(Builtin::uses_default_reference) {
+            if let Some(reference) = default_reference(name) {
+                reference_size = Some([reference[2], reference[3]]);
+            }
         }
 
         if let Some(value) = widget.cursor {
@@ -1322,7 +1405,6 @@ fn base_zoom(widget: Option<Builtin>, k: u32) -> [u32; 2] {
     match widget {
         Some(Builtin::Pie) => [k, 2 * k],
         Some(Builtin::ECounter | Builtin::CCounter | Builtin::PiePercent) => [8 * k, 8 * k],
-        Some(Builtin::Coords) => [2 * k, 2 * k],
         _ => [k, k],
     }
 }
@@ -1343,6 +1425,10 @@ fn stack_row(widget: Option<Builtin>) -> u8 {
         Some(Builtin::ECounter) => 0,
         Some(Builtin::CCounter) => 1,
         Some(Builtin::Pie | Builtin::PiePercent) => 2,
+        Some(Builtin::Coords) => 3,
+        Some(Builtin::ChunkCoords) => 4,
+        Some(Builtin::BlockCoords) => 5,
+        Some(Builtin::Facing) => 6,
         _ => 3,
     }
 }
@@ -1650,6 +1736,9 @@ pub fn place(
         Builtin::PiePercent,
         Builtin::ECounter,
         Builtin::CCounter,
+        Builtin::ChunkCoords,
+        Builtin::BlockCoords,
+        Builtin::Facing,
     ]
     .into_iter()
     .filter_map(auto)
@@ -2103,10 +2192,56 @@ mod tests {
         assert_eq!(full.e_counter, Rect::new(28, 76, 46, 14));
         assert_eq!(full.pie, Rect::new(1590, 680, 319, 169));
         assert_eq!(full.c_counter, Rect::new(28, 58, 94, 14));
-        assert_eq!(full.coords, Rect::new(2, 180, 424, 38));
+        assert_eq!(full.coords, Rect::new(48, 182, 377, 17));
+        assert_eq!(full.chunk_coords, Rect::new(71, 218, 171, 19));
+        assert_eq!(full.block_coords, Rect::new(64, 200, 193, 18));
+        assert_eq!(full.facing, Rect::new(74, 236, 456, 17));
         assert_eq!(full.pie_percent, Rect::new(1828, 860, 11, 31));
         let wide = sources(1920, 420, scale(1920, 420, 3));
         assert_eq!(wide.pie, Rect::new(1590, 20, 319, 169));
+    }
+
+    #[test]
+    fn reference_region_builtins_map_to_expected_sources_at_gui_scales() {
+        let cases = [
+            ("coords", [72, 273, 566, 26], [24, 91, 189, 9]),
+            ("chunkCoords", [106, 327, 256, 28], [35, 109, 85, 9]),
+            ("blockCoords", [96, 300, 289, 27], [32, 100, 96, 9]),
+            ("facing", [111, 354, 684, 26], [37, 118, 228, 9]),
+        ];
+        for (name, reference, scale_one) in cases {
+            assert_eq!(default_reference(name), Some(reference));
+            let mapping = RegionMapping::for_widget(name);
+            assert_eq!(mapping, f3_gui_scale_mapping(), "{name}");
+            for (scale, expected) in [
+                (1, scale_one),
+                (
+                    2,
+                    [
+                        (reference[0] as f64 * 2.0 / 3.0).round() as i64,
+                        (reference[1] as f64 * 2.0 / 3.0).round() as i64,
+                        (reference[2] as f64 * 2.0 / 3.0).round() as i64,
+                        (reference[3] as f64 * 2.0 / 3.0).round() as i64,
+                    ],
+                ),
+                (3, reference),
+            ] {
+                let sources = sources(1920, 1080, scale);
+                let actual = match name {
+                    "coords" => sources.coords,
+                    "chunkCoords" => sources.chunk_coords,
+                    "blockCoords" => sources.block_coords,
+                    "facing" => sources.facing,
+                    _ => unreachable!(),
+                };
+                assert_eq!(actual.to_array(), expected, "{name} s{scale}");
+                assert_eq!(
+                    map_builtin(name, reference, (1920, 1080), scale),
+                    expected,
+                    "{name} s{scale} reference mapping"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2551,9 +2686,9 @@ mod tests {
 
         // The strip under the 616x810 panel is (0, 945, 768, 135).
         let coords = by_name(&panes, "coords");
-        assert_eq!(coords.src, Rect::new(1, 90, 212, 19));
+        assert_eq!(coords.src, Rect::new(24, 91, 189, 9));
         assert_eq!(coords.scale, Some([2, 2]));
-        assert_eq!(coords.rect(), Rect::new(172, 993, 424, 38));
+        assert_eq!(coords.rect(), Rect::new(195, 1003, 378, 18));
 
         // Rows E, C, pie + percentages: 498 px high, 431 px wide.
         assert_eq!(
@@ -2571,6 +2706,61 @@ mod tests {
         let c = by_name(&panes, "cCounter");
         assert_eq!(c.src, Rect::new(14, 29, 47, 7));
         assert_eq!(c.rect(), Rect::new(1320, 371, 376, 56));
+    }
+
+    #[test]
+    fn new_reference_builtins_are_placed_in_the_legacy_layout() {
+        let settings = ModeProjector::default();
+        let geometry = boat_eye_geometry((1920, 1080));
+        let game = game_rect(&geometry, true, false);
+        let names = [
+            "game",
+            "eyeZoom",
+            "coords",
+            "chunkCoords",
+            "blockCoords",
+            "facing",
+        ];
+        let specs = build_specs(&settings, &names, &geometry, 1);
+        let (panes, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(panes.len(), names.len());
+        assert_eq!(
+            by_name(&panes, "coords").rect(),
+            Rect::new(195, 1003, 378, 18)
+        );
+        assert_eq!(
+            by_name(&panes, "chunkCoords").src,
+            Rect::new(35, 109, 85, 9)
+        );
+        assert_eq!(
+            by_name(&panes, "blockCoords").src,
+            Rect::new(32, 100, 96, 9)
+        );
+        assert_eq!(by_name(&panes, "facing").src, Rect::new(37, 118, 228, 9));
+        let chunk = by_name(&panes, "chunkCoords").dst();
+        let block = by_name(&panes, "blockCoords").dst();
+        let facing = by_name(&panes, "facing").dst();
+        assert!(chunk[1] < block[1] && block[1] < facing[1]);
+
+        let (stacked, warnings) = place(
+            "boat-eye",
+            geometry.projector,
+            game,
+            &build_specs(&settings, &names[1..], &geometry, 1),
+            ProjectorLayout::Auto,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(stacked.len(), names.len() - 1);
+        for name in &names[2..] {
+            by_name(&stacked, name);
+        }
     }
 
     #[test]
@@ -2792,7 +2982,7 @@ mod tests {
         // all a gap above the window's top edge.
         assert_eq!(
             by_name(&panes, "coords").rect(),
-            Rect::new(24, 249, 636, 57)
+            Rect::new(24, 279, 567, 27)
         );
         assert_eq!(
             by_name(&panes, "eCounter").rect(),
@@ -3182,17 +3372,28 @@ mod tests {
     #[test]
     fn the_reference_mapping_drifts_against_sources_for_every_builtin() {
         let reference_sources = sources(1920, 1080, 3);
-        let reference = |name: &str| -> Option<[i64; 4]> {
-            Some(match name {
-                "eCounter" => reference_sources.e_counter.to_array(),
-                "cCounter" => reference_sources.c_counter.to_array(),
-                "coords" => reference_sources.coords.to_array(),
-                "pie" => reference_sources.pie.to_array(),
-                "piePercent" => reference_sources.pie_percent.to_array(),
-                "eyeZoom" => reference_sources.eye_zoom.to_array(),
-                _ => return None,
-            })
-        };
+        for name in BUILTIN_WIDGETS {
+            let expected = match name {
+                "eCounter" => Some(reference_sources.e_counter.to_array()),
+                "cCounter" => Some(reference_sources.c_counter.to_array()),
+                "coords" => Some(reference_sources.coords.to_array()),
+                "chunkCoords" => Some(reference_sources.chunk_coords.to_array()),
+                "blockCoords" => Some(reference_sources.block_coords.to_array()),
+                "facing" => Some(reference_sources.facing.to_array()),
+                "pie" => Some(reference_sources.pie.to_array()),
+                "piePercent" => Some(reference_sources.pie_percent.to_array()),
+                "eyeZoom" => Some(reference_sources.eye_zoom.to_array()),
+                "game" => None,
+                _ => panic!("unhandled builtin {name}"),
+            };
+            if let Some(expected) = expected {
+                assert_eq!(
+                    default_reference(name),
+                    Some(expected),
+                    "{name} default reference"
+                );
+            }
+        }
         for (mode, scale) in [
             ((1920, 1080), 1),
             ((1920, 1080), 2),
@@ -3205,11 +3406,14 @@ mod tests {
                 ("eCounter", expected.e_counter.to_array()),
                 ("cCounter", expected.c_counter.to_array()),
                 ("coords", expected.coords.to_array()),
+                ("chunkCoords", expected.chunk_coords.to_array()),
+                ("blockCoords", expected.block_coords.to_array()),
+                ("facing", expected.facing.to_array()),
                 ("pie", expected.pie.to_array()),
                 ("piePercent", expected.pie_percent.to_array()),
                 ("eyeZoom", expected.eye_zoom.to_array()),
             ] {
-                let selection = reference(name).unwrap();
+                let selection = default_reference(name).unwrap();
                 assert_eq!(
                     map_builtin(name, selection, mode, scale),
                     want,
