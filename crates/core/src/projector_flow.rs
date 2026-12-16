@@ -3213,12 +3213,78 @@ fn layout_zone(
         effective_obstacles.extend(reserved.iter().copied());
     }
     let obstacles = &effective_obstacles[..];
+    // Free rows immediately above a fixed row pack against it with the normal
+    // row gap. Without this, rows before a locked obstacle stay centred for
+    // the whole zone height (or drift away when another row is pushed below),
+    // leaving an oversized gap above the fixed row.
+    let mut planned_y: Vec<Option<f64>> = vec![None; rows.len()];
+    for (fixed_index, fixed_row) in fixed_rows.iter().enumerate() {
+        let Some((fixed_out, _)) = fixed_row else {
+            continue;
+        };
+        let mut block_start = fixed_index;
+        while block_start > 0 && fixed_rows[block_start - 1].is_none() {
+            block_start -= 1;
+        }
+        if block_start == fixed_index {
+            continue;
+        }
+        let mut ys = vec![0.0; fixed_index - block_start];
+        let mut bottom = fixed_out.y - geo.gap;
+        let mut fits = true;
+        for index in (block_start..fixed_index).rev() {
+            let row = &rows[index];
+            let y = bottom - row.height;
+            if y < route_top - 1e-6 || y + row.height > route_bottom + 1e-6 {
+                fits = false;
+                break;
+            }
+            let rect = FRect {
+                x: start_x,
+                y,
+                w: row.width,
+                h: row.height,
+            };
+            if obstacles
+                .iter()
+                .any(|obs| obs.w > 0.0 && obs.h > 0.0 && intersects(rect, *obs))
+            {
+                fits = false;
+                break;
+            }
+            ys[index - block_start] = y;
+            bottom = y - geo.gap;
+        }
+        if fits {
+            for (offset, y) in ys.into_iter().enumerate() {
+                planned_y[block_start + offset] = Some(y);
+            }
+        }
+    }
     for (row_index, row) in rows.iter().enumerate() {
         let row_x = start_x;
         if let Some((fixed_out, _)) = &fixed_rows[row_index] {
             out_rows.push(fixed_out.clone());
             last_fixed_out_index = Some(out_rows.len() - 1);
             cursor_y = cursor_y.max(fixed_out.y + fixed_out.h + geo.gap);
+            continue;
+        }
+        if let Some(py) = planned_y[row_index] {
+            let mut entries = Vec::new();
+            let mut px = row_x;
+            for entry in &row.entries {
+                let dst_y = py + ((row.height - entry.size.1) / 2.0).trunc();
+                entries.push(make_entry(entry, px, dst_y));
+                px += entry.size.0 + geo.gap;
+            }
+            out_rows.push(OutRow {
+                x: row_x,
+                y: py,
+                w: row.width,
+                h: row.height,
+                entries,
+            });
+            cursor_y = cursor_y.max(py + row.height + geo.gap);
             continue;
         }
         let initial_y = cursor_y;
@@ -8102,5 +8168,98 @@ mod tests {
         );
         assert!(!flow.zones.contains_key("right-top"));
         validate_flow(&flow).unwrap();
+    }
+    #[test]
+    fn rows_before_a_locked_widget_pack_above_it_with_the_normal_gap() {
+        let monitor = (1920, 1080);
+        let specs = all_specs((384, 16384), monitor);
+        let game = boat_game(monitor);
+        let mut flow = default_boat_flow();
+        lock_token(
+            &mut flow,
+            "pie",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        flow.zones
+            .get_mut("right-middle")
+            .unwrap()
+            .insert(2, vec![FlowToken::widget("smallWidget")]);
+        ensure_flow_uids(&mut flow);
+        let layout = compute_flow_layout(
+            "test",
+            monitor,
+            Some(game),
+            &specs,
+            &flow,
+            ProjectorLayout::Auto,
+        );
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        let e_counter = layout.rects["eCounter"].to_array();
+        let coords = layout.rects["coords"].to_array();
+        let small = layout.rects["smallWidget"].to_array();
+        let pie = layout.rects["pie"].to_array();
+        assert_eq!(pie, [1321, 436, 319, 338]);
+        assert_eq!(small[1] + small[3] + 24, pie[1], "{small:?} vs {pie:?}");
+        assert_eq!(
+            coords[1] + coords[3] + 24,
+            small[1],
+            "{coords:?} vs {small:?}"
+        );
+        assert_eq!(
+            e_counter[1] + e_counter[3] + 24,
+            coords[1],
+            "{e_counter:?} vs {coords:?}"
+        );
+    }
+
+    #[test]
+    fn two_small_rows_fill_the_space_above_a_locked_eyezoom() {
+        let monitor = (1920, 1080);
+        let specs = all_specs((384, 16384), monitor);
+        let game = boat_game(monitor);
+        let mut flow = default_tall_flow();
+        lock_token(
+            &mut flow,
+            "eyeZoom",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let small = |name: &str| FlowToken {
+            size: Some(FlowSize { w: 120.0, h: 26.0 }),
+            ..FlowToken::widget(name)
+        };
+        let rows = flow.zones.get_mut("left-middle").unwrap();
+        rows.insert(0, vec![small("smallA")]);
+        rows.insert(1, vec![small("smallB")]);
+        ensure_flow_uids(&mut flow);
+        let layout = compute_flow_layout(
+            "test",
+            monitor,
+            Some(game),
+            &specs,
+            &flow,
+            ProjectorLayout::Auto,
+        );
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        let eye_zoom = layout.rects["eyeZoom"].to_array();
+        let first = layout.rects["smallA"].to_array();
+        let second = layout.rects["smallB"].to_array();
+        assert_eq!(eye_zoom, [77, 135, 616, 810]);
+        assert_eq!(
+            second[1] + second[3] + 24,
+            eye_zoom[1],
+            "{second:?} vs {eye_zoom:?}"
+        );
+        assert_eq!(
+            first[1] + first[3] + 24,
+            second[1],
+            "{first:?} vs {second:?}"
+        );
+        assert!(first[1] >= 0, "{first:?}");
     }
 }
