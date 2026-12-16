@@ -509,12 +509,11 @@ fn sort_widgets(order: &[String], names: &mut [ProjectorWidget]) {
 
 fn flow_zone_order(flow: &ProjectorFlow) -> Vec<String> {
     let mut keys = Vec::new();
-    for key in ["left", "right"] {
-        if flow.zones.contains_key(key) {
-            keys.push(key.to_string());
-        }
-    }
-    for key in projector_flow::FIELD_ZONE_KEYS {
+    for key in projector_flow::SIDE_ZONE_KEYS
+        .into_iter()
+        .chain(projector_flow::LEGACY_SIDE_ZONE_KEYS)
+        .chain(projector_flow::FIELD_ZONE_KEYS)
+    {
         if flow.zones.contains_key(key) && !keys.iter().any(|known| known == key) {
             keys.push(key.to_string());
         }
@@ -755,16 +754,14 @@ fn sync_widgets_from_flow(draft: &mut ModeDraft) {
 }
 
 fn flow_home_zone(draft: &ModeDraft, name: &str) -> String {
-    if name == "eyeZoom" {
-        return "left".to_string();
-    }
     let fields = draft.layout == ProjectorLayout::AboveBelow
         || draft.flow.as_ref().is_some_and(flow_has_fields);
     if fields {
-        "top-left".to_string()
-    } else {
-        "right".to_string()
+        return "top-left".to_string();
     }
+    projector_flow::auto_side_zone(name)
+        .unwrap_or("right-bottom")
+        .to_string()
 }
 
 /// A duplicate gets its own unique name. Built-in names and existing custom
@@ -5037,9 +5034,14 @@ impl Tab {
         }
 
         let zone_defs: Vec<(&str, &str)> = match layout.metrics.orientation {
-            projector_flow::FlowOrientation::LeftRight => {
-                vec![("left", "Left"), ("right", "Right")]
-            }
+            projector_flow::FlowOrientation::LeftRight => vec![
+                ("left-top", "Left top"),
+                ("left-middle", "Left middle"),
+                ("left-bottom", "Left bottom"),
+                ("right-top", "Right top"),
+                ("right-middle", "Right middle"),
+                ("right-bottom", "Right bottom"),
+            ],
             projector_flow::FlowOrientation::AboveBelow => vec![
                 ("top-left", "Top left"),
                 ("top-center", "Top center"),
@@ -6361,14 +6363,15 @@ mod tests {
             draft.layout,
         );
         assert_eq!(tab.effective_flow(&data, &[], draft), expected);
-        assert_eq!(expected.zones["left"][0][0].widget, "eyeZoom");
+        assert_eq!(expected.zones["left-middle"][0][0].widget, "eyeZoom");
+        assert_eq!(expected.zones["right-middle"][0][0].widget, "eCounter");
         assert_eq!(
-            expected.zones["right"]
+            expected.zones["right-bottom"]
                 .iter()
                 .flatten()
                 .map(|token| token.widget.as_str())
                 .collect::<Vec<_>>(),
-            ["eCounter", "pie", "piePercent"]
+            ["pie", "piePercent"]
         );
         let _ = update(
             &mut tab,
@@ -9897,7 +9900,7 @@ mod tests {
         let _ = update(
             &mut tab,
             Message::FlowLockSize {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
@@ -9915,7 +9918,11 @@ mod tests {
             .flow
             .clone();
         assert_eq!(persisted, tab.mode_drafts["boat"].flow);
-        assert!(persisted.as_ref().unwrap().zones["right"][0][0].locks.size);
+        assert!(
+            persisted.as_ref().unwrap().zones["right-top"][0][0]
+                .locks
+                .size
+        );
 
         let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
         let _ = update(&mut tab, Message::FlowResetAuto, &mut data, &mut shared);
@@ -9950,7 +9957,7 @@ mod tests {
         assert_eq!(tall_layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(
             tall_layout.rects["piePercent"].to_array(),
-            [1664, 527, 88, 248]
+            [1664, 776, 88, 248]
         );
 
         // A wide/short window automatically switches to the 2x3 fields.
@@ -9990,7 +9997,7 @@ mod tests {
         assert!(
             !without_eye
                 .zones
-                .get("left")
+                .get("left-middle")
                 .is_some_and(|rows| !rows.is_empty())
         );
         let _ = update(
@@ -10102,14 +10109,14 @@ mod tests {
         let _ = update(
             &mut tab,
             Message::FlowLockPosition {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
             &mut data,
             &mut shared,
         );
-        let token = tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right"][0][0].clone();
+        let token = tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right-top"][0][0].clone();
         assert!(token.locks.position);
         assert!(token.lock_rect.is_some());
         assert!(token.lock_output.is_some());
@@ -10124,14 +10131,14 @@ mod tests {
         let _ = update(
             &mut tab,
             Message::FlowLockPosition {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
             &mut data,
             &mut shared,
         );
-        let token = tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right"][0][0].clone();
+        let token = tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right-top"][0][0].clone();
         assert!(!token.locks.position);
         assert!(token.lock_rect.is_none());
         assert!(token.lock_output.is_none());
@@ -10139,7 +10146,7 @@ mod tests {
         let _ = update(
             &mut tab,
             Message::FlowLockSize {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
@@ -10147,14 +10154,14 @@ mod tests {
             &mut shared,
         );
         assert!(
-            tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right"][0][0]
+            tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right-top"][0][0]
                 .locks
                 .size
         );
         let _ = update(
             &mut tab,
             Message::FlowLockSize {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
@@ -10162,7 +10169,7 @@ mod tests {
             &mut shared,
         );
         assert!(
-            !tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right"][0][0]
+            !tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right-top"][0][0]
                 .locks
                 .size
         );
@@ -10227,8 +10234,9 @@ mod tests {
                 .flatten()
                 .all(|token| token.widget != "cCounter" && token.kind != FlowTokenKind::Gap)
         );
+        assert!(!flow.zones.contains_key("right-top"));
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-middle"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -10236,10 +10244,21 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>(),
-            vec![vec!["eCounter"], vec!["coords"], vec!["pie", "piePercent"]]
+            vec![vec!["eCounter"], vec!["coords"]]
         );
         assert_eq!(
-            flow.zones["left"]
+            flow.zones["right-bottom"]
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|token| token.widget.as_str())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>(),
+            vec![vec!["pie", "piePercent"]]
+        );
+        assert_eq!(
+            flow.zones["left-middle"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -10254,7 +10273,7 @@ mod tests {
             flow.zones[&zone][row][col].size,
             Some(projector_flow::FlowSize { w: 200.0, h: 60.0 })
         );
-        let pie = &flow.zones["right"][2][0];
+        let pie = &flow.zones["right-bottom"][0][0];
         assert!(pie.locks.size);
         assert_eq!(pie.uid.as_deref(), Some("pie"));
         assert!(
@@ -10275,7 +10294,7 @@ mod tests {
         );
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-top"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -10283,21 +10302,16 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>(),
-            vec![
-                vec!["eCounter"],
-                vec!["coords"],
-                vec!["pie", "piePercent"],
-                vec!["cCounter"]
-            ]
+            vec![vec!["cCounter"]]
         );
         let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter").unwrap();
         let token = &flow.zones[&zone][row][col];
-        assert_eq!((zone.as_str(), row, col), ("right", 3, 0));
+        assert_eq!((zone.as_str(), row, col), ("right-top", 0, 0));
         assert_eq!(token.kind, FlowTokenKind::Widget);
         assert_eq!(token.uid.as_deref(), Some("cCounter"));
         assert!(!token.locks.size);
         assert_eq!(token.size, None);
-        assert!(flow.zones["right"][2][0].locks.size);
+        assert!(flow.zones["right-bottom"][0][0].locks.size);
         assert!(
             tab.mode_drafts["boat"]
                 .widgets
@@ -10316,7 +10330,7 @@ mod tests {
         );
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-bottom"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -10324,14 +10338,9 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>(),
-            vec![
-                vec!["eCounter"],
-                vec!["coords"],
-                vec!["pie"],
-                vec!["cCounter"]
-            ]
+            vec![vec!["pie"]]
         );
-        assert!(flow.zones["right"][2][0].locks.size);
+        assert!(flow.zones["right-bottom"][0][0].locks.size);
         assert!(
             flow.zones
                 .values()
@@ -10350,8 +10359,9 @@ mod tests {
             &mut shared,
         );
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        assert!(!flow.zones.contains_key("right-bottom"));
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-top"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -10359,7 +10369,18 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>(),
-            vec![vec!["eCounter"], vec!["coords"], vec!["cCounter"]]
+            vec![vec!["cCounter"]]
+        );
+        assert_eq!(
+            flow.zones["right-middle"]
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|token| token.widget.as_str())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>(),
+            vec![vec!["eCounter"], vec!["coords"]]
         );
         assert!(
             flow.zones
@@ -10432,7 +10453,7 @@ mod tests {
         );
         let effective = tab.effective_flow(&data, &monitors, &tab.mode_drafts["boat"]);
         assert_eq!(
-            effective.zones["right"][0]
+            effective.zones["right-top"][0]
                 .iter()
                 .map(|token| token.widget.as_str())
                 .collect::<Vec<_>>(),
@@ -10447,12 +10468,24 @@ mod tests {
         tab.sync(&data.config);
         let monitors = flow_monitors();
         let expected = [
-            ("eyeZoom", "left", 0, 0, [77.0, 135.0, 616.0, 810.0]),
-            ("cCounter", "right", 0, 0, [1321.0, 260.0, 376.0, 56.0]),
-            ("eCounter", "right", 1, 0, [1321.0, 340.0, 184.0, 56.0]),
-            ("coords", "right", 2, 0, [1321.0, 420.0, 424.0, 38.0]),
-            ("pie", "right", 3, 0, [1321.0, 482.0, 319.0, 338.0]),
-            ("piePercent", "right", 3, 1, [1664.0, 527.0, 88.0, 248.0]),
+            ("eyeZoom", "left-middle", 0, 0, [77.0, 135.0, 616.0, 810.0]),
+            ("cCounter", "right-top", 0, 0, [1321.0, 152.0, 376.0, 56.0]),
+            (
+                "eCounter",
+                "right-middle",
+                0,
+                0,
+                [1321.0, 481.0, 184.0, 56.0],
+            ),
+            ("coords", "right-middle", 1, 0, [1321.0, 561.0, 424.0, 38.0]),
+            ("pie", "right-bottom", 0, 0, [1321.0, 731.0, 319.0, 338.0]),
+            (
+                "piePercent",
+                "right-bottom",
+                0,
+                1,
+                [1664.0, 776.0, 88.0, 248.0],
+            ),
         ];
         let editor = tab.preview_editor(&data, &monitors);
         for (name, zone, row, col, rect) in expected {
@@ -10502,7 +10535,7 @@ mod tests {
             .iter()
             .find(|widget| widget.name == "pie")
             .unwrap();
-        assert_eq!(pie.dst, [1321.0, 482.0]);
+        assert_eq!(pie.dst, [1321.0, 731.0]);
         assert_eq!(pie.size, [319.0, 338.0]);
     }
 
@@ -10510,7 +10543,7 @@ mod tests {
     fn flow_preview_draws_gaps_ensures_uids_and_builds_canvas_info() {
         let mut flow = projector_flow::default_boat_flow();
         {
-            let token = &mut flow.zones.get_mut("right").unwrap()[2][0];
+            let token = &mut flow.zones.get_mut("right-middle").unwrap()[1][0];
             token.kind = FlowTokenKind::Gap;
             token.uid = None;
         }
@@ -10529,7 +10562,10 @@ mod tests {
         let meta = gap.flow.as_ref().unwrap();
         assert_eq!(meta.kind, FlowTokenKind::Gap);
         assert_eq!(meta.uid, "coords");
-        assert_eq!((meta.zone.as_str(), meta.row, meta.col), ("right", 2, 0));
+        assert_eq!(
+            (meta.zone.as_str(), meta.row, meta.col),
+            ("right-middle", 1, 0)
+        );
         assert_eq!(projector_editor::token_label(gap), "coords (gap)");
         assert!(gap.is_flow_gap());
         assert!(gap.is_flow_draggable());
@@ -10538,12 +10574,12 @@ mod tests {
             "preview uid assignment must not mutate the draft"
         );
         assert_eq!(
-            tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right"][2][0].uid,
+            tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right-middle"][1][0].uid,
             None
         );
         let info = editor.flow.as_ref().expect("flow canvas info");
-        assert!(info.zones.iter().any(|zone| zone.label == "Left"));
-        assert!(info.zones.iter().any(|zone| zone.label == "Right"));
+        assert!(info.zones.iter().any(|zone| zone.label == "Left middle"));
+        assert!(info.zones.iter().any(|zone| zone.label == "Right top"));
         assert!(info.game.is_some());
         assert!(info.guides.is_some());
     }
@@ -10557,12 +10593,12 @@ mod tests {
         let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
         for message in [
             Message::FlowLockSize {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
             Message::FlowLockPosition {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
@@ -10598,24 +10634,24 @@ mod tests {
             .unwrap();
         let coords = placement_rect(&layout, "coords");
         let pie = placement_rect(&layout, "pie");
-        assert_eq!((coords.y + coords.h, pie.y), (458, 482));
-        let pointer = [1400.0, 470.0];
+        assert_eq!((coords.y + coords.h, pie.y), (599, 731));
+        let pointer = [1400.0, 550.0];
         let _ = update(
             &mut tab,
             Message::FlowDragHover {
-                uid: "eCounter".into(),
+                uid: "piePercent".into(),
                 pointer,
             },
             &mut data,
             &mut shared,
         );
         let preview = tab.flow_drag_preview.as_ref().expect("drag preview");
-        assert_eq!(preview.uid, "eCounter");
+        assert_eq!(preview.uid, "piePercent");
         assert_eq!(
             preview.target,
             projector_flow::FlowDropTarget::NewRow {
-                zone: "right".into(),
-                row_index: 3,
+                zone: "right-middle".into(),
+                row_index: 1,
             }
         );
         assert!(!matches!(
@@ -10625,7 +10661,7 @@ mod tests {
         let _ = update(
             &mut tab,
             Message::FlowTokenDrop {
-                uid: "eCounter".into(),
+                uid: "piePercent".into(),
                 pointer,
             },
             &mut data,
@@ -10638,11 +10674,11 @@ mod tests {
             .as_ref()
             .expect("drop materializes the flow");
         assert_eq!(
-            projector_flow::flow_token_location(flow, "eCounter"),
-            Some(("right".into(), 2, 0))
+            projector_flow::flow_token_location(flow, "piePercent"),
+            Some(("right-middle".into(), 1, 0))
         );
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-middle"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -10650,12 +10686,18 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>(),
-            vec![
-                vec!["cCounter"],
-                vec!["coords"],
-                vec!["eCounter"],
-                vec!["pie", "piePercent"]
-            ]
+            vec![vec!["eCounter"], vec!["piePercent"], vec!["coords"]]
+        );
+        assert_eq!(
+            flow.zones["right-bottom"]
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|token| token.widget.as_str())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>(),
+            vec![vec!["pie"]]
         );
         assert!(
             flow.zones
@@ -10688,7 +10730,7 @@ mod tests {
         assert_eq!(
             preview.target,
             projector_flow::FlowDropTarget::NewRow {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row_index: 0,
             }
         );
@@ -10711,7 +10753,7 @@ mod tests {
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap().clone();
         assert_eq!(
             projector_flow::flow_token_location(&flow, "coords"),
-            Some(("right".into(), 0, 0))
+            Some(("right-top".into(), 0, 0))
         );
         assert!(
             tab.mode_drafts["boat"]
@@ -10741,7 +10783,7 @@ mod tests {
         assert_eq!(
             tab.flow_drag_preview.as_ref().unwrap().target,
             projector_flow::FlowDropTarget::Dock {
-                zone: "right".into(),
+                zone: "right-bottom".into(),
                 target_uid: "pie".into(),
                 side: projector_flow::FlowDropSide::Before,
             }
@@ -10758,8 +10800,8 @@ mod tests {
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap().clone();
         let coords = projector_flow::flow_token_location(&flow, "coords").unwrap();
         let pie_pos = projector_flow::flow_token_location(&flow, "pie").unwrap();
-        assert_eq!((coords.1, coords.2), (2, 0));
-        assert_eq!((pie_pos.1, pie_pos.2), (2, 1));
+        assert_eq!((coords.1, coords.2), (0, 0));
+        assert_eq!((pie_pos.1, pie_pos.2), (0, 1));
 
         let _ = update(&mut tab, Message::FlowResetAuto, &mut data, &mut shared);
         let layout = tab
@@ -10782,7 +10824,7 @@ mod tests {
         assert_eq!(
             tab.flow_drag_preview.as_ref().unwrap().target,
             projector_flow::FlowDropTarget::Dock {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 target_uid: "cCounter".into(),
                 side: projector_flow::FlowDropSide::After,
             }
@@ -10799,7 +10841,7 @@ mod tests {
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
         assert_eq!(
             projector_flow::flow_token_location(flow, "coords"),
-            Some(("right".into(), 0, 1))
+            Some(("right-top".into(), 0, 1))
         );
     }
 
@@ -10837,7 +10879,7 @@ mod tests {
         assert_eq!(
             preview.target,
             projector_flow::FlowDropTarget::Dock {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 target_uid: "cCounter".into(),
                 side: projector_flow::FlowDropSide::After,
             }
@@ -10864,11 +10906,11 @@ mod tests {
             .clone();
         assert_eq!(
             projector_flow::flow_token_location(&flow, "coords"),
-            Some(("right".into(), 0, 1))
+            Some(("right-top".into(), 0, 1))
         );
         assert_eq!(
             projector_flow::flow_token_location(&flow, "cCounter"),
-            Some(("right".into(), 0, 0))
+            Some(("right-top".into(), 0, 0))
         );
         projector_flow::validate_flow(&flow).unwrap();
         let expected_order = [
@@ -11013,7 +11055,7 @@ mod tests {
         let _ = update(
             &mut tab,
             Message::FlowLockPosition {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
@@ -11021,7 +11063,11 @@ mod tests {
             &mut shared,
         );
         let before = tab.mode_drafts["boat"].flow.clone();
-        assert!(before.as_ref().unwrap().zones["right"][0][0].locks.position);
+        assert!(
+            before.as_ref().unwrap().zones["right-top"][0][0]
+                .locks
+                .position
+        );
         let _ = update(
             &mut tab,
             Message::FlowDragHover {
@@ -11162,7 +11208,7 @@ mod tests {
             "coords",
         )
         .unwrap();
-        assert_eq!((zone.as_str(), row, col), ("right", 0, 0));
+        assert_eq!((zone.as_str(), row, col), ("right-top", 0, 0));
         assert_eq!(tab.preview_selected.as_deref(), Some("coords"));
         let _ = update(
             &mut tab,
@@ -11453,8 +11499,8 @@ mod tests {
         assert_eq!(
             tab.flow_drag_preview.as_ref().unwrap().target,
             projector_flow::FlowDropTarget::NewRow {
-                zone: "right".into(),
-                row_index: 3,
+                zone: "right-bottom".into(),
+                row_index: 0,
             }
         );
     }
@@ -11598,7 +11644,7 @@ mod tests {
         let coords_before = projector_flow::flow_token_location(&flow, "coords").unwrap();
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".into());
-        flow.zones.get_mut("right").unwrap()[3][1] = gap;
+        flow.zones.get_mut("right-bottom").unwrap()[0][1] = gap;
         let mut mode = flow_boat_mode();
         mode.projector.as_mut().unwrap().flow = Some(flow);
         let mut data = data_with(profile_with_modes(&[("boat", mode)]));
@@ -11612,7 +11658,7 @@ mod tests {
             uid: "gap-slot".into(),
             pointer: [1600.0, 960.0],
             target: projector_flow::FlowDropTarget::Gap {
-                zone: "right".into(),
+                zone: "right-bottom".into(),
                 target_uid: "gap-slot".into(),
             },
             proposal: BTreeMap::new(),
@@ -11654,7 +11700,7 @@ mod tests {
         assert_eq!(
             preview.target,
             projector_flow::FlowDropTarget::Gap {
-                zone: "right".into(),
+                zone: "right-bottom".into(),
                 target_uid: "gap-slot".into(),
             }
         );
@@ -11673,7 +11719,7 @@ mod tests {
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
         assert_eq!(
             projector_flow::flow_token_location(flow, "coords"),
-            Some(("right".into(), 3, 1))
+            Some(("right-bottom".into(), 0, 1))
         );
         assert!(projector_flow::flow_token_location(flow, "gap-slot").is_none());
         let source_gap = &flow.zones[&coords_before.0][coords_before.1][coords_before.2];
@@ -11686,8 +11732,8 @@ mod tests {
     fn flow_locked_target_blocks_before_valid_side_and_accepts_after() {
         let mut flow = projector_flow::default_boat_flow();
         {
-            let right = flow.zones.get_mut("right").unwrap();
-            right[3] = vec![FlowToken::widget("pie")];
+            let right = flow.zones.get_mut("right-bottom").unwrap();
+            right[0] = vec![FlowToken::widget("pie")];
             right.push(vec![FlowToken::widget("piePercent")]);
         }
         let mut mode = flow_boat_mode();
@@ -11701,15 +11747,15 @@ mod tests {
         let _ = update(
             &mut tab,
             Message::FlowLockPosition {
-                zone: "right".into(),
-                row: 3,
+                zone: "right-bottom".into(),
+                row: 0,
                 col: 0,
             },
             &mut data,
             &mut shared,
         );
         assert!(
-            tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right"][3][0]
+            tab.mode_drafts["boat"].flow.as_ref().unwrap().zones["right-bottom"][0][0]
                 .locks
                 .position
         );
@@ -11754,7 +11800,7 @@ mod tests {
         assert_eq!(
             tab.flow_drag_preview.as_ref().unwrap().target,
             projector_flow::FlowDropTarget::Dock {
-                zone: "right".into(),
+                zone: "right-bottom".into(),
                 target_uid: "pie".into(),
                 side: projector_flow::FlowDropSide::After,
             }
@@ -11804,7 +11850,7 @@ mod tests {
         assert_eq!(
             preview.target,
             projector_flow::FlowDropTarget::NewRow {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row_index: 0,
             }
         );
@@ -11871,7 +11917,7 @@ mod tests {
         assert_eq!(
             tab.flow_drag_preview.as_ref().unwrap().target,
             projector_flow::FlowDropTarget::Dock {
-                zone: "right".into(),
+                zone: "right-bottom".into(),
                 target_uid: "pie".into(),
                 side: projector_flow::FlowDropSide::Before,
             }
@@ -11888,7 +11934,7 @@ mod tests {
         assert_eq!(
             tab.flow_drag_preview.as_ref().unwrap().target,
             projector_flow::FlowDropTarget::Dock {
-                zone: "right".into(),
+                zone: "right-bottom".into(),
                 target_uid: "pie".into(),
                 side: projector_flow::FlowDropSide::Before,
             },
@@ -12094,7 +12140,7 @@ mod tests {
         flow.zones.get_mut(&zone).unwrap()[row][col].size =
             Some(projector_flow::FlowSize { w: 470.0, h: 70.0 });
         {
-            let token = &mut flow.zones.get_mut("right").unwrap()[2][0];
+            let token = &mut flow.zones.get_mut("right-middle").unwrap()[1][0];
             *token = FlowToken::gap("coords");
             token.uid = Some("coords".to_string());
             token.size = Some(projector_flow::FlowSize { w: 424.0, h: 38.0 });
@@ -12151,7 +12197,7 @@ mod tests {
             .unwrap();
         let before_counter = placement_rect(&before_layout, "cCounter");
         let before_e = placement_rect(&before_layout, "eCounter");
-        assert_eq!(before_counter.to_array(), [1321, 260, 376, 56]);
+        assert_eq!(before_counter.to_array(), [1321, 152, 376, 56]);
 
         let _ = update(
             &mut tab,
@@ -12192,10 +12238,10 @@ mod tests {
         let after_e = placement_rect(&after_layout, "eCounter");
         assert_eq!((after_counter.w, after_counter.h), (470, 70));
         assert_eq!(after_counter.x, before_counter.x);
-        assert_ne!(
+        assert_eq!(
             after_e.to_array(),
             before_e.to_array(),
-            "rows below the resized token must reflow"
+            "fixed side zones keep other areas stable"
         );
     }
 
@@ -12274,7 +12320,7 @@ mod tests {
         let _ = update(
             &mut tab,
             Message::FlowLockSize {
-                zone: "right".into(),
+                zone: "right-top".into(),
                 row: 0,
                 col: 0,
             },
@@ -12316,7 +12362,7 @@ mod tests {
         // A gap token is not a widget and cannot be resized.
         let mut flow = projector_flow::default_boat_flow();
         {
-            let token = &mut flow.zones.get_mut("right").unwrap()[2][0];
+            let token = &mut flow.zones.get_mut("right-middle").unwrap()[1][0];
             *token = FlowToken::gap("coords");
             token.uid = Some("gap-slot".into());
         }
@@ -12525,7 +12571,7 @@ mod tests {
         assert_eq!(uids.len(), token_count);
         let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter-2").unwrap();
         let added = &flow.zones[&zone][row][col];
-        assert_eq!(zone, "right");
+        assert_eq!(zone, "right-top");
         assert_eq!(added.kind, FlowTokenKind::Widget);
         assert_eq!(added.widget, "cCounter");
         assert_eq!(added.uid.as_deref(), Some("cCounter-2"));
@@ -12605,7 +12651,7 @@ mod tests {
         let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
         projector_flow::validate_flow(flow).unwrap();
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-top"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -12616,7 +12662,7 @@ mod tests {
             vec![vec!["cCounter"]]
         );
         let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter").unwrap();
-        assert_eq!((zone.as_str(), row, col), ("right", 0, 0));
+        assert_eq!((zone.as_str(), row, col), ("right-top", 0, 0));
         let token = &flow.zones[&zone][row][col];
         assert_eq!(token.kind, FlowTokenKind::Widget);
         assert_eq!(token.uid.as_deref(), Some("cCounter"));

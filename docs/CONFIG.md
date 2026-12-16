@@ -501,13 +501,26 @@ normal window, not always-on-top. A custom widget created in the region picker
 starts unchecked; enable it in the checklist and it joins the automatic layout
 until a drag in the projector editor pins it. Opening it again focuses the existing window
 instead of opening a second one. In tile mode the preview is an ordered token
-flow: each side column or above/below field stores rows of widget tokens in its
-zone order, and that order drives the fixed-slot flow layout. Drag a tile onto
-another tile to insert it before or after the target (the pointer half picks
-the side) or onto free space to insert a new row; the other tiles reflow in the
-live preview without overlaps. Drag onto a gap token to fill it, which leaves a
-gap of the dragged widget's footprint at the source. Shift-drag onto another
-tile swaps the two token positions (rows and companions stay intact). Dragging
+flow: each side column is split into three vertical zones (`left-top`,
+`left-middle`, `left-bottom`, `right-top`, `right-middle`, `right-bottom`) and
+each above/below band into three horizontal fields (`top-left`, `top-center`,
+`top-right`, `bottom-left`, `bottom-center`, `bottom-right`); each zone stores
+rows of widget tokens in its zone order, and that order drives the fixed-slot
+flow layout. Legacy stored `left`/`right` flows migrate to the six side zones on
+layout so no stored widget is lost. The automatic LeftRight layout places the
+standard widgets in fixed slots: `eyeZoom` in `left-middle`, `cCounter` in
+`right-top`, `eCounter` and `coords` in `right-middle`, and `pie` with
+`piePercent` in `right-bottom`; AboveBelow keeps its existing field mapping.
+A widget may protrude out of its own zone into a neighbouring area (for example
+the tall `eyeZoom` panel in `left-middle`), but widgets belonging to different
+zones must never overlap: the layout engine sweeps later zones around earlier
+placements, and an unavoidable cross-zone overlap is reported as a conflict.
+Drag a tile onto another tile to insert it before or after the target (the
+pointer half picks the side) or onto free space to insert a new row; the other
+tiles reflow in the live preview without overlaps. Drag onto a gap token to
+fill it, which leaves a gap of the dragged widget's footprint at the source.
+Shift-drag onto another tile swaps the two token positions (rows and companions
+stay intact). Dragging
 onto free space or another tile never mutates a position-locked token: locked
 tiles cannot be dragged or swapped, locked targets still accept a valid side
 dock, `game` stays fixed, and invalid or locked targets show a blocked preview
@@ -879,12 +892,14 @@ The automatic placement:
 8. Custom widgets and widgets with an `anchor` override are placed exactly as
    configured and may overlap the automatic panes.
 
-On a 1920x1080 projector the default Boat Eye result is the game band at
-`(768, 0, 384, 1080)`, the EyeZoom panel at `(76, 135, 616, 810)` with the
-ruler, the E counter at `(1320, 331, 184, 56)`, the pie at
-`(1320, 411, 319, 338)` and the percentages at `(1663, 456, 88, 248)`. With
-`cCounter` and `coords` enabled, the C counter joins the stack and the
-coordinates sit at `(174, 996, 420, 32)` under the EyeZoom panel.
+On a 1920x1080 projector the default Boat Eye result in the fixed side-zone
+flow is the game band at `(768, 0, 384, 1080)`, the EyeZoom panel at
+`(77, 135, 616, 810)` in `left-middle` with the ruler, the E counter at
+`(1321, 512, 184, 56)` in `right-middle`, the pie at `(1321, 731, 319, 338)`
+in `right-bottom` and the percentages at `(1664, 776, 88, 248)` beside it.
+With `cCounter` and `coords` enabled, the C counter sits at
+`(1321, 152, 376, 56)` in `right-top` and the coordinates at
+`(1321, 561, 424, 38)` below the E counter in `right-middle`.
 
 Each `widgets` entry accepts the same optional position/size fields, all scoped
 to the mode that owns the entry:
@@ -932,10 +947,10 @@ polls it (~16 ms) and starts or stops its capture threads accordingly:
   "captureSize": [384, 16384],
   "panes": [
     { "name": "game", "src": [0, 7652, 384, 1080], "dst": [768, 0], "scale": [1, 1], "cursor": true },
-    { "name": "eyeZoom", "src": [177, 7542, 30, 1300], "dst": [76, 135], "size": [616, 810], "overlay": "eyezoom", "overlayBoxHeight": 50 },
-    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1320, 411], "scale": [1, 2] },
-    { "name": "piePercent", "src": [292, 16164, 11, 31], "dst": [1663, 456], "scale": [8, 8] },
-    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1320, 331], "scale": [8, 8] }
+    { "name": "eyeZoom", "src": [177, 7542, 30, 1300], "dst": [77, 135], "size": [616, 810], "overlay": "eyezoom", "overlayBoxHeight": 50 },
+    { "name": "pie", "src": [54, 15984, 319, 169], "dst": [1321, 731], "scale": [1, 2] },
+    { "name": "piePercent", "src": [292, 16164, 11, 31], "dst": [1664, 776], "scale": [8, 8] },
+    { "name": "eCounter", "src": [14, 38, 23, 7], "dst": [1321, 512], "scale": [8, 8] }
   ]
 }
 ```

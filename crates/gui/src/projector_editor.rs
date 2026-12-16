@@ -20,7 +20,7 @@ use crate::style;
 use hyprmcsr_core::config::{FlowSize, ProjectorAnchor};
 use hyprmcsr_core::projector_flow::{
     FlowDropSide, FlowDropTarget, FlowLockOutput, FlowLockRect, FlowLocks, FlowRect, FlowTokenKind,
-    MIN_FLOW_TOKEN_OUTPUT_PX,
+    MIN_FLOW_TOKEN_OUTPUT_PX, is_side_zone,
 };
 
 /// Resize-handle hit radius in screen pixels; converted to monitor pixels with
@@ -1855,40 +1855,39 @@ pub fn flow_insertion_bars(
         let max_y = zone_rect[1] + zone_rect[3] - height;
         let top_y = (first_row_top - height).clamp(zone_rect[1], max_y);
         let bottom_y = last_row_bottom.clamp(zone_rect[1], max_y);
-        let (bar_x, bar_width) =
-            if info.guides.is_some() && matches!(zone.key.as_str(), "left" | "right") {
-                let content_left = widgets
-                    .iter()
-                    .filter(|widget| {
-                        widget
-                            .flow
-                            .as_ref()
-                            .is_some_and(|flow| flow.zone == zone.key)
-                    })
-                    .map(|widget| widget.dst[0])
-                    .fold(f64::INFINITY, f64::min);
-                let content_right = widgets
-                    .iter()
-                    .filter(|widget| {
-                        widget
-                            .flow
-                            .as_ref()
-                            .is_some_and(|flow| flow.zone == zone.key)
-                    })
-                    .map(|widget| widget.dst[0] + widget.size[0])
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let zone_left = zone_rect[0];
-                let zone_right = zone_rect[0] + zone_rect[2];
-                let x0 = content_left.clamp(zone_left, zone_right);
-                let x1 = content_right.clamp(x0, zone_right);
-                if x1 > x0 {
-                    (x0, x1 - x0)
-                } else {
-                    (zone_rect[0], zone_rect[2])
-                }
+        let (bar_x, bar_width) = if info.guides.is_some() && is_side_zone(&zone.key) {
+            let content_left = widgets
+                .iter()
+                .filter(|widget| {
+                    widget
+                        .flow
+                        .as_ref()
+                        .is_some_and(|flow| flow.zone == zone.key)
+                })
+                .map(|widget| widget.dst[0])
+                .fold(f64::INFINITY, f64::min);
+            let content_right = widgets
+                .iter()
+                .filter(|widget| {
+                    widget
+                        .flow
+                        .as_ref()
+                        .is_some_and(|flow| flow.zone == zone.key)
+                })
+                .map(|widget| widget.dst[0] + widget.size[0])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let zone_left = zone_rect[0];
+            let zone_right = zone_rect[0] + zone_rect[2];
+            let x0 = content_left.clamp(zone_left, zone_right);
+            let x1 = content_right.clamp(x0, zone_right);
+            if x1 > x0 {
+                (x0, x1 - x0)
             } else {
                 (zone_rect[0], zone_rect[2])
-            };
+            }
+        } else {
+            (zone_rect[0], zone_rect[2])
+        };
         let active_top = target == Some((zone.key.as_str(), 0));
         let active_bottom = target.is_some_and(|(target_zone, row_index)| {
             target_zone == zone.key && row_index >= row_count
@@ -3812,7 +3811,7 @@ mod tests {
             &flow,
             ProjectorLayout::LeftRight,
         );
-        let zones = ["left", "right"]
+        let zones = projector_flow::SIDE_ZONE_KEYS
             .into_iter()
             .filter_map(|key| {
                 layout.metrics.zones.get(key).map(|rect| FlowZoneOverlay {
@@ -3856,23 +3855,32 @@ mod tests {
                 uid: "coords".into(),
                 pointer: [0.0, 0.0],
                 target: FlowDropTarget::NewRow {
-                    zone: "right".into(),
+                    zone: "right-middle".into(),
                     row_index: 0,
                 },
                 proposal: BTreeMap::new(),
             }),
         };
         let bars = flow_insertion_bars(&info, &widgets, 1.0);
-        let right_top = insertion_bar(&bars, "right", FlowInsertionEdge::Top);
-        let right_bottom = insertion_bar(&bars, "right", FlowInsertionEdge::Bottom);
-        let left_top = insertion_bar(&bars, "left", FlowInsertionEdge::Top);
-        let left_bottom = insertion_bar(&bars, "left", FlowInsertionEdge::Bottom);
-        assert_eq!(right_top.rect, [1321.0, 236.0, 431.0, 24.0]);
-        assert_eq!(right_bottom.rect, [1321.0, 820.0, 431.0, 24.0]);
-        assert_eq!(left_top.rect, [77.0, 111.0, 616.0, 24.0]);
-        assert_eq!(left_bottom.rect, [77.0, 945.0, 616.0, 24.0]);
-        assert!(right_top.active);
-        assert!(!right_bottom.active);
+        let right_top_top = insertion_bar(&bars, "right-top", FlowInsertionEdge::Top);
+        let right_top_bottom = insertion_bar(&bars, "right-top", FlowInsertionEdge::Bottom);
+        let right_middle_top = insertion_bar(&bars, "right-middle", FlowInsertionEdge::Top);
+        let right_middle_bottom = insertion_bar(&bars, "right-middle", FlowInsertionEdge::Bottom);
+        let right_bottom_top = insertion_bar(&bars, "right-bottom", FlowInsertionEdge::Top);
+        let right_bottom_bottom = insertion_bar(&bars, "right-bottom", FlowInsertionEdge::Bottom);
+        let left_middle_top = insertion_bar(&bars, "left-middle", FlowInsertionEdge::Top);
+        let left_middle_bottom = insertion_bar(&bars, "left-middle", FlowInsertionEdge::Bottom);
+        assert_eq!(right_top_top.rect, [1321.0, 128.0, 376.0, 24.0]);
+        assert_eq!(right_top_bottom.rect, [1321.0, 208.0, 376.0, 24.0]);
+        assert_eq!(right_middle_top.rect, [1321.0, 457.0, 424.0, 24.0]);
+        assert_eq!(right_middle_bottom.rect, [1321.0, 599.0, 424.0, 24.0]);
+        assert_eq!(right_bottom_top.rect, [1321.0, 720.0, 431.0, 24.0]);
+        assert_eq!(right_bottom_bottom.rect, [1321.0, 1056.0, 431.0, 24.0]);
+        assert_eq!(left_middle_top.rect, [77.0, 360.0, 616.0, 24.0]);
+        assert_eq!(left_middle_bottom.rect, [77.0, 696.0, 616.0, 24.0]);
+        assert!(right_middle_top.active);
+        assert!(!right_middle_bottom.active);
+        assert!(!right_top_top.active && !right_bottom_top.active);
 
         let bar_point = |bar: &FlowInsertionBar| {
             let fraction = match bar.edge {
@@ -3884,34 +3892,31 @@ mod tests {
                 bar.rect[1] + bar.rect[3] * fraction,
             )
         };
-        assert_eq!(
-            projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(right_top)),
-            FlowDropTarget::NewRow {
-                zone: "right".into(),
-                row_index: 0,
-            }
-        );
-        assert_eq!(
-            projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(right_bottom)),
-            FlowDropTarget::NewRow {
-                zone: "right".into(),
-                row_index: right_bottom.row_count,
-            }
-        );
-        assert_eq!(
-            projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(left_top)),
-            FlowDropTarget::NewRow {
-                zone: "left".into(),
-                row_index: 0,
-            }
-        );
-        assert_eq!(
-            projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(left_bottom)),
-            FlowDropTarget::NewRow {
-                zone: "left".into(),
-                row_index: left_bottom.row_count,
-            }
-        );
+        for (bar, zone, row_index) in [
+            (&right_top_top, "right-top", 0),
+            (&right_top_bottom, "right-top", right_top_bottom.row_count),
+            (&right_middle_top, "right-middle", 0),
+            (
+                &right_middle_bottom,
+                "right-middle",
+                right_middle_bottom.row_count,
+            ),
+            (&right_bottom_top, "right-bottom", 0),
+            (
+                &right_bottom_bottom,
+                "right-bottom",
+                right_bottom_bottom.row_count,
+            ),
+        ] {
+            assert_eq!(
+                projector_flow::flow_drop_target(&flow, &layout, "coords", bar_point(bar)),
+                FlowDropTarget::NewRow {
+                    zone: zone.into(),
+                    row_index,
+                },
+                "{zone} {row_index}"
+            );
+        }
     }
 
     #[test]
