@@ -1144,6 +1144,11 @@ pub fn flow_drop_target_with_modifiers(
         };
     };
     let dragged_token = &flow.zones[&dragged_loc.0][dragged_loc.1][dragged_loc.2];
+    if dragged_token.widget == "game" {
+        return FlowDropTarget::Blocked {
+            reason: "The game band is fixed and cannot be moved.".to_string(),
+        };
+    }
     if dragged_token.locks.position {
         return FlowDropTarget::Blocked {
             reason: "Position is locked – unlock it first.".to_string(),
@@ -1212,6 +1217,15 @@ pub fn flow_drop_target_with_modifiers(
             };
         }
     }
+    if layout.placements.iter().any(|placement| {
+        !placement.unplaced
+            && placement.widget == "game"
+            && flow_rect_contains_padded(placement.rect, pointer, 4.0)
+    }) {
+        return FlowDropTarget::Blocked {
+            reason: "The game band is fixed and cannot be moved.".to_string(),
+        };
+    }
     if shift {
         let swap_hit = layout
             .placements
@@ -1220,6 +1234,7 @@ pub fn flow_drop_target_with_modifiers(
             .filter(|(_, placement)| {
                 !placement.unplaced
                     && placement.kind == FlowTokenKind::Widget
+                    && placement.widget != "game"
                     && !is_dragged(placement)
                     && flow_rect_contains_padded(placement.rect, pointer, 4.0)
             })
@@ -1243,6 +1258,16 @@ pub fn flow_drop_target_with_modifiers(
                     reason: "Target token not found.".to_string(),
                 };
             };
+            let Some((_, _, _, target_token)) = flow_placement_location(flow, placement) else {
+                return FlowDropTarget::Blocked {
+                    reason: "Target token not found.".to_string(),
+                };
+            };
+            if placement.position_locked || placement.fixed || target_token.locks.position {
+                return FlowDropTarget::Blocked {
+                    reason: "Position is locked – token cannot be swapped.".to_string(),
+                };
+            }
             return FlowDropTarget::Swap { target_uid };
         }
     }
@@ -1252,6 +1277,7 @@ pub fn flow_drop_target_with_modifiers(
         .enumerate()
         .filter(|(_, placement)| {
             !placement.unplaced
+                && placement.widget != "game"
                 && !is_dragged(placement)
                 && flow_rect_contains(placement.rect, pointer)
         })
@@ -1605,10 +1631,11 @@ pub fn apply_flow_drop(
     let Some(dragged_loc) = flow_token_location(flow, dragged_uid) else {
         return Err(format!("Token not found: {dragged_uid}"));
     };
-    if flow.zones[&dragged_loc.0][dragged_loc.1][dragged_loc.2]
-        .locks
-        .position
-    {
+    let dragged_token = &flow.zones[&dragged_loc.0][dragged_loc.1][dragged_loc.2];
+    if dragged_token.widget == "game" {
+        return Err("The game band is fixed and cannot be moved.".to_string());
+    }
+    if dragged_token.locks.position {
         return Err("Position is locked – unlock it first.".to_string());
     }
     if let FlowDropTarget::Swap { target_uid } = target {
@@ -1674,6 +1701,9 @@ pub fn apply_flow_drop(
             if target_gap.kind != FlowTokenKind::Gap {
                 return Err(format!("Target is not a gap: {target_uid}"));
             }
+            if target_gap.widget == "game" {
+                return Err("The game band is fixed and cannot be reordered.".to_string());
+            }
             let mut incoming = dragged_token;
             if target_gap.locks.size {
                 incoming.locks.size = true;
@@ -1704,6 +1734,9 @@ pub fn apply_flow_drop(
                 .and_then(|row| row.get(target_col))
                 .cloned()
                 .ok_or_else(|| format!("Target not found: {target_uid}"))?;
+            if target_token.widget == "game" {
+                return Err("The game band is fixed and cannot be swapped.".to_string());
+            }
             if target_token.locks.position {
                 return Err("Position is locked – token cannot be swapped.".to_string());
             }
@@ -1756,6 +1789,15 @@ pub fn apply_flow_drop(
             else {
                 return Err(format!("Target not found: {target_uid}"));
             };
+            if next
+                .zones
+                .get(&target_zone)
+                .and_then(|rows| rows.get(target_row))
+                .and_then(|row| row.get(target_col))
+                .is_some_and(|token| token.widget == "game")
+            {
+                return Err("The game band is fixed and cannot be reordered.".to_string());
+            }
             let Some(rows) = next.zones.get_mut(&target_zone) else {
                 return Err(format!("Zone not found: {target_zone}"));
             };
@@ -6282,6 +6324,151 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("locked"));
         assert_eq!(flow2, before2);
+    }
+
+    #[test]
+    fn drag_reorder_reflows_cleanly_and_guards_locks_and_game() {
+        let monitor = (1920, 1080);
+        let game = boat_game(monitor);
+        let specs = all_specs((384, 16384), monitor);
+        let mut flow = default_boat_flow();
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+        let pie = placement_rect(&layout, "pie");
+        let pointer = (pie.x as f64 + 8.0, pie.y as f64 + pie.h as f64 / 2.0);
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "coords", pointer),
+            FlowDropTarget::Dock {
+                zone: "right".to_string(),
+                target_uid: "pie".to_string(),
+                side: FlowDropSide::Before,
+            }
+        );
+        assert!(
+            apply_flow_drop(
+                &mut flow,
+                "coords",
+                &FlowDropTarget::Dock {
+                    zone: "right".to_string(),
+                    target_uid: "pie".to_string(),
+                    side: FlowDropSide::Before,
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            flow.zones["right"][2]
+                .iter()
+                .map(|token| token.widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["coords", "pie", "piePercent"]
+        );
+        validate_flow(&flow).unwrap();
+        let reflowed = layout_for(&flow, monitor, game, (384, 16384));
+        assert!(reflowed.conflicts.is_empty(), "{:?}", reflowed.conflicts);
+        let placed: Vec<FlowRect> = reflowed
+            .placements
+            .iter()
+            .filter(|placement| !placement.unplaced)
+            .map(|placement| placement.rect)
+            .collect();
+        for (index, a) in placed.iter().enumerate() {
+            for b in placed.iter().skip(index + 1) {
+                let overlap_w = ((a.x + a.w).min(b.x + b.w) - a.x.max(b.x)).max(0);
+                let overlap_h = ((a.y + a.h).min(b.y + b.h) - a.y.max(b.y)).max(0);
+                assert_eq!(
+                    overlap_w * overlap_h,
+                    0,
+                    "reordered tokens must not overlap: {a:?} vs {b:?}"
+                );
+            }
+        }
+
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+        let pie = placement_rect(&layout, "pie");
+        let pointer = (pie.x as f64 + 4.0, pie.y as f64 + pie.h as f64 / 2.0);
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "piePercent", pointer),
+            FlowDropTarget::Dock {
+                zone: "right".to_string(),
+                target_uid: "pie".to_string(),
+                side: FlowDropSide::Before,
+            }
+        );
+        assert!(
+            apply_flow_drop(
+                &mut flow,
+                "piePercent",
+                &FlowDropTarget::Dock {
+                    zone: "right".to_string(),
+                    target_uid: "pie".to_string(),
+                    side: FlowDropSide::Before,
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            flow.zones["right"][2]
+                .iter()
+                .map(|token| token.widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["coords", "piePercent", "pie"]
+        );
+
+        lock_token(
+            &mut flow,
+            "pie",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+        let pie = placement_rect(&layout, "pie");
+        let center = (
+            pie.x as f64 + pie.w as f64 / 2.0,
+            pie.y as f64 + pie.h as f64 / 2.0,
+        );
+        assert!(matches!(
+            flow_drop_target_with_modifiers(&flow, &layout, "coords", center, true),
+            FlowDropTarget::Blocked { reason }
+                if reason.contains("cannot be swapped")
+        ));
+
+        let mut with_game = default_boat_flow();
+        with_game
+            .zones
+            .get_mut("right")
+            .unwrap()
+            .push(vec![FlowToken::widget("game")]);
+        ensure_flow_uids(&mut with_game);
+        let layout = layout_for(&with_game, monitor, game, (384, 16384));
+        assert!(matches!(
+            flow_drop_target(&with_game, &layout, "game", (10.0, 10.0)),
+            FlowDropTarget::Blocked { reason } if reason.contains("game band")
+        ));
+        let err = apply_flow_drop(
+            &mut with_game,
+            "game",
+            &FlowDropTarget::NewRow {
+                zone: "right".to_string(),
+                row_index: 0,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("game band"));
+        let before = with_game.clone();
+        let err = apply_flow_drop(
+            &mut with_game,
+            "coords",
+            &FlowDropTarget::Dock {
+                zone: "right".to_string(),
+                target_uid: "game".to_string(),
+                side: FlowDropSide::Before,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("game band"));
+        assert_eq!(with_game, before);
     }
 
     #[test]

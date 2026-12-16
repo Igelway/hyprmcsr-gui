@@ -1755,6 +1755,20 @@ fn draw_flow_prelude(
             size,
             dashed_stroke(with_alpha(style::accent(), 0.55), 1.0),
         );
+        if size.width > 40.0 && size.height > 16.0 {
+            frame.fill_text(Text {
+                content: "game".to_string(),
+                position: Point::new(
+                    top_left.x + size.width / 2.0,
+                    top_left.y + size.height / 2.0,
+                ),
+                color: with_alpha(style::accent(), 0.85),
+                size: Pixels(11.0),
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
     }
 }
 
