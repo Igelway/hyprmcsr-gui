@@ -2,6 +2,7 @@ use iced::widget::{button, column, container, row, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
+use crate::quick_launch::QuickLaunchBar;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
 use crate::ui::{card, t_muted, t_ok, tip};
@@ -26,6 +27,8 @@ pub struct Tab {
 pub enum Message {
     SetFloatWindow(bool),
     SetStopDaemonOnExit(bool),
+    SetCompactMainWindow(bool),
+    SetQuickLaunchBar(QuickLaunchBar),
     AudioTarget(String),
     AudioEnable,
     AudioDisable,
@@ -136,6 +139,10 @@ impl Tab {
             Message::SetStopDaemonOnExit(value) => {
                 Task::done(app::Message::SetStopDaemonOnExit(value))
             }
+            Message::SetCompactMainWindow(value) => {
+                Task::done(app::Message::SetCompactMainWindow(value))
+            }
+            Message::SetQuickLaunchBar(state) => Task::done(app::Message::SetQuickLaunchBar(state)),
             Message::AudioTarget(value) => {
                 self.audio_target = value;
                 Task::none()
@@ -262,6 +269,40 @@ impl Tab {
     }
 
     pub fn view(&self, data: &Data, shared: &Shared) -> Element<'_, Message> {
+        let mut bar_choices = row![].spacing(6).align_y(Alignment::Center);
+        for state in QuickLaunchBar::ALL {
+            let style_fn = if shared.gui.quick_launch_bar == state {
+                style::tab_active
+            } else {
+                style::tab_button
+            };
+            bar_choices = bar_choices.push(
+                button(text(state.label()))
+                    .on_press(Message::SetQuickLaunchBar(state))
+                    .style(style_fn),
+            );
+        }
+        let main_window_card = card(
+            column![
+                text("Main window").size(17),
+                t_muted("Stored in gui.json for the next start and applied immediately.").size(12),
+                toggler(shared.gui.compact_main_window)
+                    .label("Compact floating window during a session")
+                    .on_toggle(Message::SetCompactMainWindow),
+                row![t_muted("Compact quick-launch bar"), bar_choices]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                t_muted(
+                    "Only the compact running window uses this state and its fitted width. \
+                     Hidden shows only the Minecraft tile; change this setting here to \
+                     restore the tiles (or stop the session first). The full window always \
+                     shows all quick-launch tiles.",
+                )
+                .size(11),
+            ]
+            .spacing(10),
+        );
+
         let float_card = card(
             column![
                 text("Hyprland window behavior").size(17),
@@ -420,9 +461,16 @@ impl Tab {
             .spacing(8),
         );
 
-        column![float_card, daemon_card, audio_card, cleanup_card, log_card]
-            .spacing(14)
-            .into()
+        column![
+            main_window_card,
+            float_card,
+            daemon_card,
+            audio_card,
+            cleanup_card,
+            log_card
+        ]
+        .spacing(14)
+        .into()
     }
 }
 

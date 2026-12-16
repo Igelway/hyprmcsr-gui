@@ -301,6 +301,16 @@ impl Hyprland {
         self.run_mode_call(|ipc| Ok(float_rule_call(ipc, name, class, enabled)))
     }
 
+    pub fn set_no_frame_rule(
+        &self,
+        name: &str,
+        class: &str,
+        title: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        self.run_mode_call(|ipc| Ok(no_frame_rule_call(ipc, name, class, title, enabled)))
+    }
+
     /// Leaves fullscreen/maximized state (both internal and client).
     pub fn unset_fullscreen(&self, address: &str) -> Result<()> {
         self.run_mode_call(|ipc| Ok(unset_fullscreen_call(ipc, address)))
@@ -759,6 +769,39 @@ pub fn no_focus_rule_call(mode: IpcMode, name: &str, class: &str) -> Vec<String>
     }
 }
 
+/// Enables or disables a named rule that removes Hyprland decorations
+/// (border, shadow and rounding) for one window. The compact running window
+/// draws its own rounded frame, so the compositor border would otherwise add a
+/// second, square outline on setups with `decoration:rounding = 0`. Runtime
+/// only: a reload drops it.
+pub fn no_frame_rule_call(
+    mode: IpcMode,
+    name: &str,
+    class: &str,
+    title: &str,
+    enabled: bool,
+) -> Vec<String> {
+    match mode {
+        IpcMode::Legacy => Vec::new(),
+        IpcMode::Lua => {
+            let body = if enabled {
+                format!(
+                    "hl.window_rule({{ name = {}, match = {{ class = {}, title = {} }}, decorate = false, enabled = true }})",
+                    lua_string(name),
+                    lua_string(&format!("^{class}$")),
+                    lua_string(&format!("^{title}$"))
+                )
+            } else {
+                format!(
+                    "hl.window_rule({{ name = {}, enabled = false }})",
+                    lua_string(name)
+                )
+            };
+            vec!["-q".into(), "eval".into(), body]
+        }
+    }
+}
+
 /// Enables or disables a named `float` rule for a window class. On the Lua IPC
 /// the named rule can be toggled again without touching the user's config. The
 /// legacy IPC has no reliable runtime removal, so it returns no call and leaves
@@ -1135,6 +1178,48 @@ mod tests {
         );
         assert!(
             float_rule_call(IpcMode::Legacy, "hyprmcsr-gui-float", "hyprmcsr", true).is_empty()
+        );
+    }
+
+    #[test]
+    fn no_frame_rule_goldens() {
+        assert_eq!(
+            no_frame_rule_call(
+                IpcMode::Lua,
+                "hyprmcsr-main-no-frame",
+                "hyprmcsr",
+                "hyprmcsr",
+                true
+            ),
+            vec![
+                "-q",
+                "eval",
+                "hl.window_rule({ name = [==[hyprmcsr-main-no-frame]==], match = { class = [==[^hyprmcsr$]==], title = [==[^hyprmcsr$]==] }, decorate = false, enabled = true })"
+            ]
+        );
+        assert_eq!(
+            no_frame_rule_call(
+                IpcMode::Lua,
+                "hyprmcsr-main-no-frame",
+                "hyprmcsr",
+                "hyprmcsr",
+                false
+            ),
+            vec![
+                "-q",
+                "eval",
+                "hl.window_rule({ name = [==[hyprmcsr-main-no-frame]==], enabled = false })"
+            ]
+        );
+        assert!(
+            no_frame_rule_call(
+                IpcMode::Legacy,
+                "hyprmcsr-main-no-frame",
+                "hyprmcsr",
+                "hyprmcsr",
+                true
+            )
+            .is_empty()
         );
     }
 

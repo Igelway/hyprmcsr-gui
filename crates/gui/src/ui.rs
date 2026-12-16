@@ -2,6 +2,7 @@ use iced::widget::text::Text;
 use iced::widget::{button, container, text, tooltip};
 use iced::{Background, Border, Element, Fill, Length, Theme};
 
+use crate::icons::{self, Icon};
 use crate::style;
 
 /// A compact glyph button with a supplemental tooltip. The glyph stays visible
@@ -51,13 +52,68 @@ pub fn delete_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Elem
     icon_button(DELETE_GLYPH, hint, on_press, style::danger_button)
 }
 
+/// Sized variant used by the compact window's 36×42 icon-only buttons.
+pub fn icon_action_sized<'a, M: Clone + 'a>(
+    icon: Icon,
+    hint: impl Into<String>,
+    on_press: Option<M>,
+    style_fn: fn(&Theme, button::Status) -> button::Style,
+    width: f32,
+    height: f32,
+    icon_size: f32,
+) -> Element<'a, M> {
+    let enabled = on_press.is_some();
+    let content = container(icons::image::<M>(
+        icon,
+        icon_size,
+        if enabled { 1.0 } else { 0.38 },
+    ))
+    .width(Fill)
+    .height(Fill)
+    .center_x(Fill)
+    .center_y(Fill);
+    let button = button(content)
+        .padding(0)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(style_fn);
+    let button = match on_press {
+        Some(message) => button.on_press(message),
+        None => button,
+    };
+    tooltip(
+        button,
+        text(hint.into()).size(11),
+        tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .style(style::tooltip)
+    .into()
+}
+
 /// Wraps a control in a short supplemental hover tooltip. Use it for action
 /// buttons whose label does not fully explain what happens; critical rules
 /// stay visible inline.
-pub fn tip<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, hint: &'a str) -> Element<'a, M> {
-    tooltip(content, text(hint).size(11), tooltip::Position::Bottom)
-        .gap(4)
-        .style(style::tooltip)
+pub fn tip<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    hint: impl Into<String>,
+) -> Element<'a, M> {
+    tooltip(
+        content,
+        text(hint.into()).size(11),
+        tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .style(style::tooltip)
+    .into()
+}
+
+/// Thin vertical separator for compact rows.
+pub fn v_divider<'a, M: 'a>(height: f32) -> Element<'a, M> {
+    container(text(""))
+        .width(Length::Fixed(1.0))
+        .height(Length::Fixed(height))
+        .style(style::divider)
         .into()
 }
 

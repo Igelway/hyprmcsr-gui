@@ -95,6 +95,23 @@ pub fn profile_swatch(color: ProfileColor) -> Color {
     profile_shades(color).0
 }
 
+/// Profile stripe colour: the mockup's `--profile` shade.
+pub fn profile_stripe_color(color: ProfileColor) -> Color {
+    profile_shades(color).1
+}
+
+/// Brighter profile identity colour for the active chip's small dot.
+pub fn profile_dot_color(color: ProfileColor) -> Color {
+    match color {
+        ProfileColor::Red => Color::from_rgb8(0xd4, 0x6b, 0x6b),
+        ProfileColor::Amber => Color::from_rgb8(0xd9, 0xa0, 0x4a),
+        ProfileColor::Green => Color::from_rgb8(0x6b, 0xc9, 0x8a),
+        ProfileColor::Blue => Color::from_rgb8(0x6b, 0x9b, 0xe0),
+        ProfileColor::Purple => Color::from_rgb8(0x8a, 0x6b, 0xd4),
+        ProfileColor::Teal => Color::from_rgb8(0x5f, 0xc4, 0xc4),
+    }
+}
+
 pub fn window(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(bg())),
@@ -148,6 +165,70 @@ pub fn profile_row(active: bool) -> impl Fn(&Theme, button::Status) -> button::S
                 color: border_color,
                 width: 1.0,
                 radius: 8.0.into(),
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+/// Header profile chip matching the #166 mockup. Active chips get `panel-alt`
+/// and the purple `#4a3d63` outline; locked chips are dimmed and non-interactive.
+pub fn profile_chip(
+    active: bool,
+    locked: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        if locked || matches!(status, button::Status::Disabled) {
+            let alpha = if active { 0.55 } else { 0.42 };
+            let background = if active {
+                Color {
+                    a: alpha,
+                    ..panel_alt()
+                }
+            } else {
+                Color::TRANSPARENT
+            };
+            let border_color = if active {
+                Color {
+                    a: alpha,
+                    ..Color::from_rgb8(0x4a, 0x3d, 0x63)
+                }
+            } else {
+                Color::TRANSPARENT
+            };
+            return button::Style {
+                background: Some(Background::Color(background)),
+                text_color: Color {
+                    a: alpha,
+                    ..text_color()
+                },
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 7.0.into(),
+                },
+                ..button::Style::default()
+            };
+        }
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, border_color, text_color) = if active {
+            (
+                panel_alt(),
+                Color::from_rgb8(0x4a, 0x3d, 0x63),
+                text_color(),
+            )
+        } else if hovered {
+            (panel_alt(), border(), Color::WHITE)
+        } else {
+            (Color::TRANSPARENT, Color::TRANSPARENT, text_color())
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 7.0.into(),
             },
             ..button::Style::default()
         }
@@ -210,18 +291,33 @@ pub fn hero(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(panel())),
         border: Border {
-            color: border_strong(),
+            color: border(),
             width: 1.0,
-            radius: 14.0.into(),
+            radius: 12.0.into(),
+        },
+        text_color: Some(text_color()),
+        ..container::Style::default()
+    }
+}
+
+/// The compact running window is a single mockup-style panel: `--bg` fill,
+/// `--border` outline and 12 px radius.
+pub fn compact_window(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg())),
+        border: Border {
+            color: border(),
+            width: 1.0,
+            radius: 12.0.into(),
         },
         text_color: Some(text_color()),
         shadow: Shadow {
             color: Color {
-                a: 0.35,
+                a: 0.55,
                 ..Color::BLACK
             },
-            offset: iced::Vector::new(0.0, 12.0),
-            blur_radius: 32.0,
+            offset: iced::Vector::new(0.0, 20.0),
+            blur_radius: 55.0,
         },
         ..container::Style::default()
     }
@@ -279,7 +375,7 @@ pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
         border: Border {
             color: accent(),
             width: 1.0,
-            radius: 9.0.into(),
+            radius: 8.0.into(),
         },
         ..button::Style::default()
     }
@@ -296,7 +392,7 @@ pub fn session_start(color: ProfileColor) -> impl Fn(&Theme, button::Status) -> 
                 border: Border {
                     color: border(),
                     width: 1.0,
-                    radius: 9.0.into(),
+                    radius: 8.0.into(),
                 },
                 ..button::Style::default()
             };
@@ -313,7 +409,7 @@ pub fn session_start(color: ProfileColor) -> impl Fn(&Theme, button::Status) -> 
             border: Border {
                 color: normal,
                 width: 1.0,
-                radius: 9.0.into(),
+                radius: 8.0.into(),
             },
             ..button::Style::default()
         }
@@ -352,6 +448,192 @@ pub fn swatch(color: Color, selected: bool) -> impl Fn(&Theme, button::Status) -
             },
             ..button::Style::default()
         }
+    }
+}
+
+/// Header icon button (44×40 in the mockup) and compact action button share
+/// this neutral panel treatment with hover borders.
+pub fn icon_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, border_color, text_color) = match status {
+        button::Status::Hovered => (
+            Color::from_rgb8(0x23, 0x2a, 0x35),
+            Color::from_rgb8(0x4d, 0x5a, 0x6d),
+            text_color(),
+        ),
+        button::Status::Pressed => (
+            Color::from_rgb8(0x1a, 0x1f, 0x27),
+            border_strong(),
+            text_color(),
+        ),
+        button::Status::Disabled => (panel_alt(), border(), muted()),
+        _ => (panel_alt(), border(), text_color()),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// Compact `.cbtn` button (collapse, counter, expand).
+pub fn compact_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, border_color, text_color) = match status {
+        button::Status::Hovered => (
+            Color::from_rgb8(0x22, 0x2a, 0x36),
+            border_strong(),
+            text_color(),
+        ),
+        button::Status::Pressed => (
+            Color::from_rgb8(0x1a, 0x1f, 0x27),
+            border_strong(),
+            text_color(),
+        ),
+        button::Status::Disabled => (panel_alt(), border(), muted()),
+        _ => (panel_alt(), border(), text_color()),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// Compact Stop button: risk-coloured label with a subtle danger border.
+pub fn compact_stop(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, border_color, text_color) = match status {
+        button::Status::Hovered | button::Status::Pressed => (
+            Color::from_rgba8(255, 107, 107, 0.07),
+            Color::from_rgb8(0x7a, 0x3a, 0x3f),
+            danger(),
+        ),
+        button::Status::Disabled => (panel_alt(), border(), muted()),
+        _ => (panel_alt(), Color::from_rgb8(0x3b, 0x31, 0x36), danger()),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// Large Stop-session button in the stopped/expanded hero.
+pub fn stop_button_large(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, border_color) = match status {
+        button::Status::Hovered | button::Status::Pressed => (
+            Color::from_rgba8(255, 107, 107, 0.07),
+            Color::from_rgb8(0x7a, 0x3a, 0x3f),
+        ),
+        button::Status::Disabled => (panel_alt(), border()),
+        _ => (panel_alt(), Color::from_rgb8(0x3f, 0x30, 0x36)),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color: if matches!(status, button::Status::Disabled) {
+            muted()
+        } else {
+            danger()
+        },
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// `11×11` danger stop square used by both Stop buttons.
+pub fn stop_square(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(danger())),
+        border: Border {
+            radius: 2.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Large quick-launch tile from the full card (86×84 in the mockup).
+pub fn tile(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color, border_color) = match status {
+        button::Status::Hovered => (
+            Color::from_rgb8(0x23, 0x2a, 0x35),
+            text_color(),
+            border_strong(),
+        ),
+        button::Status::Pressed => (
+            Color::from_rgb8(0x1a, 0x1f, 0x27),
+            text_color(),
+            border_strong(),
+        ),
+        button::Status::Disabled => (panel_alt(), muted(), border()),
+        _ => (panel_alt(), text_color(), border()),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// Compact quick-launch tile (42×42, radius 8, accent hover).
+pub fn compact_tile(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color, border_color) = match status {
+        button::Status::Hovered => (Color::from_rgb8(0x22, 0x2a, 0x36), text_color(), accent()),
+        button::Status::Pressed => (Color::from_rgb8(0x1a, 0x1f, 0x27), text_color(), accent()),
+        button::Status::Disabled => (panel_alt(), muted(), border()),
+        _ => (panel_alt(), text_color(), border()),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// Vertical profile-colour stripe for the compact running window.
+pub fn stripe(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(color)),
+        border: Border {
+            radius: 2.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Thin vertical separator used between compact-window groups.
+pub fn divider(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(border())),
+        ..container::Style::default()
     }
 }
 
