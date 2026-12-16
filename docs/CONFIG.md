@@ -337,7 +337,8 @@ without re-editing the modes.
 
 A projector is one fullscreen `hyprmcsr-viewer` window on the bottom of the
 window stack that draws **widgets** of the game window. The user chooses which
-widgets they want; hyprmcsr computes where each one comes from in the game
+widgets they want (the `game` band is automatic: shown on a virtual output,
+ignored without one); hyprmcsr computes where each one comes from in the game
 window and where it goes on the projector for every mode, monitor and window
 size. The daemon starts it once at the end of session start, without waiting
 for the game window; entering or leaving a mode only rewrites a control file,
@@ -410,16 +411,20 @@ A mode owns its complete projector state with
 
 `widgets` is the draw order and the widget selection. Each entry names a
 built-in or a custom widget and carries its own position and size fields
-(see the field table below). `background` is a per-mode image drawn behind that
-mode's widgets, aspect-fit with black letterbox bars; it is never stretched.
+(see the field table below). `game` is not a free per-mode widget: it follows
+the effective virtual output. A virtual-output mode always projects the centred
+game band (a default `game` entry is derived when the stored widget list lacks
+it), while a non-virtual mode strips/ignores `game` and only reserves its middle
+area for placement. `background` is a per-mode image drawn behind that mode's
+widgets, aspect-fit with black letterbox bars; it is never stretched.
 PNG, JPG/JPEG, WebP and BMP are read, and a missing or broken file is ignored
 by the viewer.
 `custom` holds the mode's extra widget definitions. A new custom widget is
 added to `custom` unchecked: it stays out of `widgets` (and is not shown) until
 it is enabled in the widget checklist, and once enabled it joins the automatic
-layout like a preset widget. Placement is controlled by the matching `widgets`
-entry: an explicit `anchor`/`offset` pins it, while without one it stays in the
-automatic layout.
+layout like a preset widget. Output placement is controlled by the matching
+`widgets` entry in the projector editor: an explicit `anchor`/`offset` pins it,
+while without one it stays in the automatic layout.
 
 There is **no global widget list and no second override layer**. A mode does not
 inherit widgets, positions, a background or custom widgets from another mode or
@@ -437,16 +442,29 @@ widget preset, widget selection and virtual output. The tab's **Placement
 editors** card holds the only two entry points, **Open editor** and **Open
 region picker**. They open two real, separate top-level windows (not a modal
 overlay over Settings): the projector editor for placement/output size and the
-region picker for the source crop, placement and custom widgets. The region
+region picker for the source crop, source mapping and custom widgets. The region
 picker is not reachable from inside the projector editor, so there is no second
 entry point. The region picker is the **only** place to create, rename,
-duplicate or delete a custom widget and to edit its `src`, placement and
-`overlayWidth`, and it can remove a custom widget from the mode. Built-in
-preset widgets cannot be deleted there; toggle them in the projector editor's
-widget selection instead. Its **Edit widget** dropdown lists every shown widget
-plus every custom definition, including one that is currently unchecked and
-therefore not in the mode's widget list; `game` stays fixed. The projector
-editor keeps widget selection, the template, background and placement controls.
+duplicate or delete a custom widget and to edit its `src`, source mapping and
+name, and it can remove a custom widget from the mode. It never edits output
+placement or output size. Built-in preset widgets are read-only in the region
+picker: their fields are replaced by the normal-readable notice **Cannot be
+changed.** and Apply cannot overwrite them. The sole built-in edit is the
+**EyeZoom columns** field (`overlayWidth`), which is shown only for the built-in
+`eyeZoom` (not for other built-ins or custom widgets) and applies to every mode
+that shows `eyeZoom`; custom widgets keep any existing `overlayWidth` value
+untouched because that field is hidden for them. Built-in preset widgets cannot
+be deleted there; toggle them in the projector editor's widget selection
+instead. `game` is not in the widget checklist at all: it is derived from the
+virtual output. The **Edit widget** dropdown lists every shown widget except
+the fixed `game`, plus every custom definition, including one that is currently
+unchecked and therefore not in the mode's widget list. Selecting an entry loads
+it into the right-side fields. The **Custom widgets** list at the bottom is a
+plain name overview; when an existing custom widget is selected, compact
+Duplicate and Remove icon buttons (`duplicate_button` / `delete_button`) sit in
+the top action row next to the dropdown and **New custom**, targeting the
+selected custom widget. The projector editor keeps widget selection, the
+template, background and placement controls.
 Manual mode places widgets freely with an explicit top-left `anchor`, `offset`
 and `size`; the selected-widget panel edits position and size and can lock the
 aspect ratio. While locked, the exact width:height ratio is stored per widget
@@ -463,22 +481,25 @@ keep the tab short. `projectorLayout` still exists in the schema and is still
 edited in the projector editor. The **Save projector settings** action is a
 sticky footer so it stays visible while the page scrolls.
 
-The editor offers the read-only **Boat Eye** and **Compact** templates; the
-older **Default** and **Tall** shapes are still recognized for existing
-profiles, but are no longer offered as buttons.
+The editor offers the read-only **Boat Eye** and **Tall** templates. Older
+legacy **Default** and **Tall** shapes are not recognized as templates anymore.
+The templates do not list `game` manually; it is derived from each template's
+virtual output (`Boat Eye` is virtual, `Tall` is non-virtual and has no
+`eyeZoom`).
 Selecting a template is a deterministic starting point: it rebuilds the mode's
-`widgets` from the template defaults and discards any prior per-widget `src`,
-`anchor`, `offset`, `zoom` or `size` override, so the same template produces the
-same fields no matter what the mode held before. The editor preview and size
-fields refresh immediately. The mode's `custom` definitions are kept (they can
-be re-enabled from the checklist) while their widget entries leave the template
-selection.
+`widgets` from the template defaults, resets `layout`, `flow`, `virtual_output`,
+`manual` and any stale manual placement state (`manualMode` in the mode extra
+map), and discards any prior per-widget `src`, `anchor`, `offset`, `zoom` or
+`size` override, so the same template produces the same full draft no matter
+what the mode held before. The editor preview and size fields refresh
+immediately. The mode's `custom` definitions are kept (they can be re-enabled
+from the checklist) while their widget entries leave the template selection.
 
 The **projector editor** opens on the **Open editor** button. It
 has its own title bar so it can be moved and resized on its own, and it is a
 normal window, not always-on-top. A custom widget created in the region picker
 starts unchecked; enable it in the checklist and it joins the automatic layout
-until a drag (or an explicit anchor in the picker) pins it. Opening it again focuses the existing window
+until a drag in the projector editor pins it. Opening it again focuses the existing window
 instead of opening a second one. Drag widgets to move them, drag a corner
 handle or type a width/height to change the output size. Outside manual mode
 resizing keeps the widget's current width:height ratio; in manual mode it does
@@ -493,9 +514,11 @@ honours over the computed panel (the panel is not squared off by the resize).
 Without such an override an explicit `anchor`/`offset` only moves the computed
 panel, so it never falls back to the raw 30×1300 strip. The pie keeps its
 current 1:2 ratio. Creating, renaming, duplicating and deleting custom widgets,
-and editing their `overlayWidth`, live in the region picker; the editor
-keeps custom widgets in its widget checklist but offers no separate
-custom-widget form. Every widget the core places is drawn at
+and editing their name, crop and source mapping, live in the region picker;
+built-in geometry is read-only there and only `eyeZoom` exposes its
+`overlayWidth` field. Output placement (`anchor`, `offset`, `zoom`, `size`) is
+edited only in the projector editor. The editor keeps custom widgets in its widget checklist but offers no
+separate custom-widget form. Every widget the core places is drawn at
 the exact `widget_specs` + flow/`place` result
 (same `dst`, target size and source size); the editor has no separate preview
 cascade and no built-in size table of its own. Non-manual modes without a
@@ -503,11 +526,23 @@ stored flow use the automatic token flow (`projector_flow::effective_flow`),
 while `manualMode` keeps the anchored legacy placement path; the runtime,
 calculator and preview all call that selector. A widget the core drops (it does
 not fit) is listed as **not placed by the core** and is not drawn with a
-fabricated rect or made movable/resizable. The editor preview scales the whole
-projector monitor at one uniform scale on both axes and centres the letterbox,
-so resizing the window or moving the preview-size slider never stretches or
-drifts the picture. The only intentional exceptions are `eyeZoom`'s Y
-compression (`30x1300` -> `616x810` at 1080p) and the pie's fractional size.
+fabricated rect or made movable/resizable. The editor preview fits the whole
+projector monitor once into the available viewport and keeps the canvas at that
+fixed size, with the right-hand panel fixed to the same height. Zoom and pan are
+applied as a view transform inside the canvas mapping (the same centred mapping
+formula as the region picker), so zooming never changes the canvas size, the
+right panel, or the monitor's aspect ratio, and all drawing plus drag, resize
+and flow interactions use the zoomed/panned mapping. Wheel over the preview
+canvas zooms toward the hovered point (the point under the cursor stays fixed),
+clamped to 0.5–2.0 and captured so the surrounding page does not scroll. The
+zoom slider zooms around the viewport centre: it always starts centred and
+scales any pan by the zoom ratio so the centre stays fixed. There are no
+preview scrollbars; middle-mouse drag pans the preview without interfering with
+left-drag moves, resizes, flow drags or lock buttons. The preview and its
+surrounding controls use normal readable labels with no tiny helper paragraphs;
+only genuinely useful hover tooltips remain. The only intentional exceptions are
+`eyeZoom`'s Y compression (`30x1300` -> `616x810` at 1080p) and the pie's
+fractional size.
 
 The editor keeps two resolutions apart. **Session** is the game window/source
 geometry; **Output** is the projector monitor from the Output section, where the
@@ -518,8 +553,9 @@ mode, and only then the output. The session size therefore never silently
 becomes the projector output. The output resolution likewise prefers that
 output's Session layout mode over its current/restore desktop mode, so a 1080p
 session on a 1440p-capable monitor previews 1080p instead of the 1440p desktop
-mode. The region picker shows the derived session sizes (`Session W×H · GUI
-scale s`); the GUI has no session width×height controls. A UI-local session
+mode. The region picker derives the session size and GUI scale internally for the
+reference mapping; the GUI shows no session readout and has no session
+width×height controls. A UI-local session
 override exists only internally for tests and is never written into the mode or
 profile, and `Save` does not persist it. The runtime still reads `guiScale` from
 `options.txt`, the editor exposes no GUI-scale control, and no editor setting is
@@ -539,13 +575,19 @@ reference frame has a width, height and GUI scale; the scale is validated
 against `1..max_gui_scale(W,H)` and a mismatch is shown inline. Its image and
 dimensions are UI-local and are not written to the profile.
 
-The canvas draws the reference image (or a grid when there is none), the
-session/reference readout (`Session W2×H2 · GUI scale s2`, `Reference W1×H1 ·
-s1`), and the synthetic guides for every built-in widget, mapped back into
-reference pixels and labelled; the edited widget is highlighted. Scroll zooms
-and the middle mouse button pans, so extreme aspect ratios (boat-eye 384×16384)
-stay legible. Drag to draw a source rectangle, drag inside to move it, drag a
-corner to resize, or nudge it with the arrow keys (Shift = 10 px).
+The fixed fitted canvas draws the reference image (or a grid when there is
+none) and the synthetic guides for every built-in widget, mapped back into
+reference pixels and labelled; the edited widget is highlighted. The tiny
+reference/session readouts, instruction paragraphs, selection readout and name
+hints are gone, leaving normal readable field labels. Wheel over the canvas
+zooms toward the hovered point (anchor fixed), with the same clamp (0.5–2.0) as
+the editor preview and captured so the surrounding page does not scroll; the
+middle mouse button pans, so extreme aspect ratios (boat-eye 384×16384) stay
+legible. Drag to draw a source rectangle, drag inside to move it, drag a corner
+to resize, or nudge it with the arrow keys (Shift = 10 px). Built-in preset
+widgets are read-only here and show **Cannot be changed.**, so those drag and
+keyboard edits apply only to new/custom widgets; only `eyeZoom` keeps its
+EyeZoom columns field.
 
 A selection is made in reference pixels and then **converted to the current
 mode's `src`** using its source mapping:
@@ -557,27 +599,38 @@ mode's `src`** using its source mapping:
 | right/bottom margin (pie, percentages) | margins to the right/bottom are kept, the size never changes |
 | centred (EyeZoom) | recomputed from the mode: `((W2-30)/2, (H2-min(1300,H2))/2, 30, min(1300,H2))` |
 
-The picker also has fields for the placement (`anchor`, `offset`, `zoom` and
-`size`), a live W×H readout and a small "raw output" preview of the chosen
-crop. It edits any widget of the mode, including custom widgets (name, source
-rect and placement); the mode's custom widgets can also be created, duplicated
-and deleted there. Apply converts the reference selection into the mode draft's
-`src` (creating a named custom widget when needed); a right/bottom selection
-that would fall outside a narrow mode (e.g. a pie in a < 330 px window) is
-warned and clipped.
+The picker has no output placement fields. New and existing custom widgets edit
+their name, source rect and source mapping, plus a "raw output" preview of the
+chosen crop that spans the right panel's width; built-in preset widgets show
+**Cannot be changed.** instead of a long read-only summary and cannot be changed
+or overwritten there. The mode's custom widgets can also be created, duplicated
+and deleted there. When applying a source change to an existing widget or custom
+definition, its existing output placement (`anchor`, `offset`, `zoom`, `size`)
+and `cursor`/`overlay_width` fields are preserved rather than overwritten with
+blank form values. New custom widgets get the default anchor `center` with no
+offset, zoom or size; output placement is then edited in the projector editor.
+Apply converts the reference selection into the mode draft's `src` for new and
+custom widgets (creating a named custom widget when needed); a right/bottom
+selection that would fall outside a narrow mode (e.g. a pie in a < 330 px
+window) is warned and clipped. Built-in Apply is a harmless no-op except for
+`eyeZoom`, where it applies only the EyeZoom columns (`overlayWidth`) to every
+mode showing `eyeZoom`.
 
-With **Apply to all modes** ticked, the same reference selection is converted
-into every mode that shows the widget. Each mode computes its own `src`
-individually (including that mode's visible-band offset), so one selection
-covers all modes without repeating it. A mode that does not show the widget, or
-whose window cannot contain the selected region (the content is not in that
-mode's picture), is skipped instead of being zoomed into a clamped 1×1 crop; the
-skipped modes are reported. If no mode can take the selection, the picker stays
-open with an error. Cancel restores the state from when the window opened,
-Enter applies and Esc cancels. The real geometry stays in
-`crates/core/src/projector.rs` (`map_reference_region` /
-`mode_to_reference_region`); the window is pure configuration and only saves
-through the normal profile save.
+Apply always writes to every mode in the current profile that shows the widget.
+Each mode computes its own `src` individually (including that mode's
+visible-band offset), so one selection covers all modes without repeating it. A
+mode that does not show the widget, or whose window cannot contain the selected
+region (the content is not in that mode's picture), is skipped instead of being
+zoomed into a clamped 1×1 crop; the skipped modes are reported. New custom
+widgets are created in every mode where their name is free and the region is
+visible. Renaming a custom widget fans out to every mode where that custom
+widget exists, updating the custom definition, widget entry and any flow token
+widget/uid references, and rejects name collisions in any affected mode. If no
+mode can take the selection, the picker stays open with an error. Cancel
+restores the state from when the window opened, Enter applies and Esc cancels.
+The real geometry stays in `crates/core/src/projector.rs`
+(`map_reference_region` / `mode_to_reference_region`); the window is pure
+configuration and only saves through the normal profile save.
 
 #### Reference selection and mapping policy
 
@@ -701,9 +754,12 @@ projector editor, "Projector layout"):
 | `leftRight` | only left and right of the middle |
 | `aboveBelow` | only above and below the middle, the full monitor width |
 
-The middle is the game window when it is on the projector monitor. In a
-virtual-output mode such as Boat Eye it is the `game` band, if that widget is
-shown; without either, the whole monitor is free and the widgets are centred.
+The middle is the game window when it is on the projector monitor. Every
+virtual-output mode automatically shows and reserves the centred `game` band
+(even if the stored widget list lacks `game`); without a virtual output `game`
+is not projected, and the middle is only the game window when the projector is
+on the game's monitor — otherwise the whole monitor is free and the widgets are
+centred.
 
 `auto` compares shapes, not pixels: a 350 px tall window and a 384 px Boat Eye
 band are both narrower than a 1920 px monitor (`width/monitorWidth <
@@ -724,7 +780,7 @@ The built-in widgets:
 
 | Widget | Space | Source in game-window pixels | Placement |
 |---|---|---|---|
-| `game` | physical | the band: `min(window, projector, capture)` in both axes, centred | centred 1:1 in the projector; only on a virtual output, where the game is not on any monitor |
+| `game` | physical | the band: `min(window, projector, capture)` in both axes, centred | automatic: centred 1:1 in the projector on a virtual output (where the game is not on any monitor); ignored/stripped without a virtual output |
 | `eyeZoom` | physical | a `30 x min(1300, H)` strip centred in the window | Toolscreen's EyeZoom panel in the largest free region, with the generated ruler |
 | `eCounter` | GUI·s | `(14s, 38s, 23s, 7s)`: the number after "E: " | top of the stack, `[8k, 8k]` |
 | `cCounter` | GUI·s | `(14s, 29s, 47s, 7s)`: the number after "C: " | below the E counter, `[8k, 8k]` (opt-in) |
@@ -772,10 +828,11 @@ plus the profiler pie (Shift+F3 in 1.16.1) are on; if a rect misses, set a
 
 The automatic placement:
 
-1. The `game` band (or, on the game's own monitor, the game window) reserves
-   its rect; `projectorLayout` turns `auto` into left/right or above/below,
-   and the free regions are the ones on that side (regions narrower or lower
-   than 32 px are dropped, larger regions come first).
+1. The automatic `game` band in a virtual mode (or, on the game's own monitor
+   without one, the game window) reserves its rect; `projectorLayout` turns
+   `auto` into left/right or above/below, and the free regions are the ones on
+   that side (regions narrower or lower than 32 px are dropped, larger regions
+   come first).
 2. `eyeZoom` takes the largest region. Inside it, Toolscreen's panel formula is
    `marginX = regionW / 10`, `marginY = regionH / 8`, so the panel is the region
    minus those margins (integer divisions). On a 1920x1080 projector with Boat
@@ -829,14 +886,19 @@ to the mode that owns the entry:
 | `cursor` | include the compositor's pointer in this widget's capture |
 
 A `custom` definition has a `name`, an explicit `src`, an `anchor` (kept in the
-schema), an optional `offset`, `zoom`, `overlayWidth` and `cursor`. Its
-effective placement comes from the matching `widgets` entry's `anchor` and
-`offset`: without them the custom widget joins the automatic layout, and an
-explicit anchor pins it. Unknown widget names, `zoom` or `size` values below 1
-and empty `src` rects are configuration errors, reported like profile errors. `size` wins over `zoom` when both are present; the editor
+schema; new custom widgets default to `center` with no offset/zoom/size), an
+optional `offset`, `zoom`, `overlayWidth` and `cursor`. Its effective placement
+comes from the matching `widgets` entry's `anchor` and `offset`: without them
+the custom widget joins the automatic layout, and an explicit anchor pins it.
+Source changes in the region picker preserve existing `anchor`, `offset`,
+`zoom`, `size`, `cursor` and `overlay_width` values. Unknown widget names,
+`zoom` or `size` values below 1 and empty `src` rects are configuration errors,
+reported like profile errors. `size` wins over `zoom` when both are present; the editor
 writes `size` for a fine resize and clears the entry's `zoom`. In the GUI,
-`overlayWidth` is edited in the region picker (the only custom widget editor).
-The `cursor` field remains supported in the profile schema, and existing
+`overlayWidth` is edited in the region picker for the built-in `eyeZoom` only;
+the field is hidden for custom widgets, whose existing `overlayWidth` values
+are preserved when they are applied. The `cursor` field remains supported in
+the profile schema, and existing
 non-`None` values are preserved, not forcibly reset. The GUI exposes no pointer
 option and creates new custom widgets with `cursor: None`.
 

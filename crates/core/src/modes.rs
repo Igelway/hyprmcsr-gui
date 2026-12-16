@@ -652,15 +652,16 @@ fn update_projector(
         }
         return;
     };
-    // The `game` widget only makes sense when the game is not on any monitor:
-    // otherwise it is a copy of what the projector monitor already shows.
+    // The `game` widget follows the virtual output: a virtual mode always shows
+    // the centred game band, while a non-virtual mode never projects the game
+    // (it would only copy what the projector monitor already shows).
     if !virtual_mode && setup.widgets.iter().any(|widget| widget.name == "game") {
         warn!(
             mode,
             "the game widget is only shown on a virtual output; leaving it out"
         );
-        setup.widgets.retain(|widget| widget.name != "game");
     }
+    setup.sync_game_widget(virtual_mode);
     if setup.widgets.is_empty() && !setup.has_background() {
         if let Err(err) = projector_process::write_control(store, &ControlFile::hidden()) {
             warn!(%err, "could not hide the projector");
