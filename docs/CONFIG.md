@@ -112,7 +112,7 @@ back to its default when missing.
 | `float_window` | `false` | Ask Hyprland to float all hyprmcsr windows |
 | `stop_daemon_on_exit` | `true` | Stop the profile daemon when the main window closes |
 | `compact_main_window` | `true` | Present the main window compact/floating during a run; toggling expand/collapse in the running window saves this |
-| `quick_launch_bar` | `"expanded"` | Compact running bar state; the fitted compact width (height 66) follows the profile name and visible mode suffix: `"expanded"`, `"collapsed"` or `"hidden"` (mockup `teams · boat-eye`: 670 / 438 / 310) |
+| `quick_launch_bar` | `"expanded"` | Compact running bar state; the fitted compact width (height 66) follows the profile name: `"expanded"`, `"collapsed"` or `"hidden"` (mockup profile `teams`: 605 / 373 / 310) |
 
 The **System** tab's Main window card edits `compact_main_window` and
 `quick_launch_bar` live. In the running window, the expand/collapse control

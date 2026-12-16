@@ -306,9 +306,8 @@ separate **Settings** window. The main window has two states of the same window:
   buttons on the right (hover: "Check for updates", "Settings"), one Start
   button, and quick-launch tiles. There is no large title/subtitle.
 - **Running**: the same window becomes a small floating window on its current
-  monitor, with the profile colour stripe, status dot and profile name, an
-  optional current-mode suffix (`· boat-eye` when the daemon reports a mode),
-  Stop, and the quick-launch bar. The expand control shows the full window
+  monitor, with the profile colour stripe, status dot and profile name, Stop,
+  and the quick-launch bar. The expand control shows the full window
   again; there profile selection, Check for updates and Settings are visible but
   locked, with the hint "Stop the session to change settings". Settings,
   update checks and profile switching are rejected in the message handlers too,
@@ -322,12 +321,11 @@ names (for example `Ninjabrain-Bot` → `NB`, `NinjaLink` → `NL`, `modcheck` �
 and hovering shows the full name and repo. The full stopped/expanded window
 (width 900, fitted heights about 400/350) always shows the complete quick-launch
 card with all tiles. The **compact running window** (height 66) has three
-persisted bar states that also select its fitted width: **Expanded** (670, all
-tiles), **Collapsed** (440, Minecraft plus a `+N` counter that reveals the
-tiles) and **Hidden** (320, only the Minecraft tile; the mode suffix is hidden
-too, matching the mockup). Hidden has no inline restore control; choose another
-state in Settings → System (or stop the session first). Only one Start/Stop
-action is offered at a time.
+persisted bar states that also select its fitted width (adjusted to the profile
+name): **Expanded** (all tiles), **Collapsed** (Minecraft plus a `+N` counter
+that reveals the tiles) and **Hidden** (only the Minecraft tile). Hidden has no
+inline restore control; choose another state in Settings → System (or stop the
+session first). Only one Start/Stop action is offered at a time.
 
 The Settings window has Profile, Modes, Input, Programs, Monitors, Tools &
 Repos, Advanced and System tabs. The Advanced tab is always available and holds

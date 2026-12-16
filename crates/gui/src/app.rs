@@ -292,7 +292,6 @@ pub enum MainWindowLayout {
     Compact {
         bar: QuickLaunchBar,
         profile_chars: usize,
-        mode_chars: usize,
     },
     ExpandedRunning,
 }
@@ -305,24 +304,17 @@ pub const FULL_RUNNING_SIZE: Size = Size::new(FULL_MAIN_WIDTH, 350.0);
 pub const FULL_MAIN_MIN_SIZE: Size = Size::new(760.0, 300.0);
 pub const COMPACT_HEIGHT: f32 = 66.0;
 /// Compact widths are fitted to the HTML mockup's `width: fit-content`:
-/// the baseline is the five-letter mockup profile `teams` without a mode
-/// suffix; longer profiles and the visible mode suffix add their text width.
+/// the baseline is the five-letter mockup profile `teams`; longer or shorter
+/// profile names adjust the fitted width.
 pub const COMPACT_EXPANDED_BASE_WIDTH: f32 = 605.0;
 pub const COMPACT_COLLAPSED_BASE_WIDTH: f32 = 373.0;
 pub const COMPACT_HIDDEN_BASE_WIDTH: f32 = 310.0;
 
-pub fn compact_main_size(bar: QuickLaunchBar, profile_chars: usize, mode_chars: usize) -> Size {
+pub fn compact_main_size(bar: QuickLaunchBar, profile_chars: usize) -> Size {
     let profile_extra = profile_chars as f32 - 5.0;
-    let mode_extra = if mode_chars > 0 {
-        5.0 + (mode_chars + 2) as f32 * 6.0
-    } else {
-        0.0
-    };
     let width = match bar {
-        QuickLaunchBar::Expanded => COMPACT_EXPANDED_BASE_WIDTH + profile_extra * 8.0 + mode_extra,
-        QuickLaunchBar::Collapsed => {
-            COMPACT_COLLAPSED_BASE_WIDTH + profile_extra * 8.0 + mode_extra
-        }
+        QuickLaunchBar::Expanded => COMPACT_EXPANDED_BASE_WIDTH + profile_extra * 8.0,
+        QuickLaunchBar::Collapsed => COMPACT_COLLAPSED_BASE_WIDTH + profile_extra * 8.0,
         QuickLaunchBar::Hidden => COMPACT_HIDDEN_BASE_WIDTH + profile_extra * 8.0,
     };
     Size::new(width.ceil(), COMPACT_HEIGHT)
@@ -333,17 +325,12 @@ pub fn main_window_layout(
     compact: bool,
     bar: QuickLaunchBar,
     profile_chars: usize,
-    mode_chars: usize,
 ) -> MainWindowLayout {
     if !running {
         return MainWindowLayout::Stopped;
     }
     if compact {
-        MainWindowLayout::Compact {
-            bar,
-            profile_chars,
-            mode_chars,
-        }
+        MainWindowLayout::Compact { bar, profile_chars }
     } else {
         MainWindowLayout::ExpandedRunning
     }
@@ -361,17 +348,9 @@ fn main_window_geometry(
     float_window: bool,
 ) -> (bool, Option<(u32, u32)>) {
     match layout {
-        MainWindowLayout::Compact {
-            bar,
-            profile_chars,
-            mode_chars,
-        } => (
+        MainWindowLayout::Compact { bar, profile_chars } => (
             true,
-            Some(size_pixels(compact_main_size(
-                bar,
-                profile_chars,
-                mode_chars,
-            ))),
+            Some(size_pixels(compact_main_size(bar, profile_chars))),
         ),
         MainWindowLayout::ExpandedRunning => (true, Some(size_pixels(FULL_RUNNING_SIZE))),
         MainWindowLayout::Stopped => (
@@ -499,26 +478,11 @@ impl App {
     }
 
     fn desired_main_window_layout(&self) -> MainWindowLayout {
-        let bar = self.shared.gui.quick_launch_bar;
-        let mode_chars = if bar != QuickLaunchBar::Hidden && self.shared.locked() {
-            self.shared
-                .status
-                .as_ref()
-                .and_then(|status| status.mode.as_deref())
-                .map(str::trim)
-                .filter(|mode| !mode.is_empty())
-                .map(str::chars)
-                .map(|chars| chars.count())
-                .unwrap_or(0)
-        } else {
-            0
-        };
         main_window_layout(
             self.shared.locked(),
             self.shared.gui.compact_main_window,
-            bar,
+            self.shared.gui.quick_launch_bar,
             self.shared.profile.chars().count(),
-            mode_chars,
         )
     }
 
@@ -537,12 +501,8 @@ impl App {
             return Task::none();
         };
         let (size, min_size, max_size) = match next {
-            MainWindowLayout::Compact {
-                bar,
-                profile_chars,
-                mode_chars,
-            } => {
-                let size = compact_main_size(bar, profile_chars, mode_chars);
+            MainWindowLayout::Compact { bar, profile_chars } => {
+                let size = compact_main_size(bar, profile_chars);
                 (size, size, Some(size))
             }
             MainWindowLayout::ExpandedRunning => (FULL_RUNNING_SIZE, FULL_MAIN_MIN_SIZE, None),
@@ -1273,57 +1233,54 @@ mod tests {
     #[test]
     fn main_window_layout_tracks_session_and_compact_state() {
         assert_eq!(
-            main_window_layout(false, true, QuickLaunchBar::Expanded, 5, 0),
+            main_window_layout(false, true, QuickLaunchBar::Expanded, 5),
             MainWindowLayout::Stopped
         );
         assert_eq!(
-            main_window_layout(true, true, QuickLaunchBar::Expanded, 5, 0),
+            main_window_layout(true, true, QuickLaunchBar::Expanded, 5),
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Expanded,
                 profile_chars: 5,
-                mode_chars: 0,
             }
         );
         assert_eq!(
-            main_window_layout(true, true, QuickLaunchBar::Collapsed, 5, 8),
+            main_window_layout(true, true, QuickLaunchBar::Collapsed, 5),
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Collapsed,
                 profile_chars: 5,
-                mode_chars: 8,
             }
         );
         assert_eq!(
-            main_window_layout(true, false, QuickLaunchBar::Expanded, 5, 0),
+            main_window_layout(true, false, QuickLaunchBar::Expanded, 5),
             MainWindowLayout::ExpandedRunning
         );
     }
 
     #[test]
-    fn compact_window_sizes_follow_the_bar_mode_and_profile() {
-        // The mockup profile `teams` with the mode suffix matches the HTML
-        // fit-content widths (670 / 438 / 310).
-        let with_mode = |bar| compact_main_size(bar, 5, "boat-eye".chars().count());
-        assert_eq!(with_mode(QuickLaunchBar::Expanded), Size::new(670.0, 66.0));
-        assert_eq!(with_mode(QuickLaunchBar::Collapsed), Size::new(438.0, 66.0));
-        assert_eq!(with_mode(QuickLaunchBar::Hidden), Size::new(310.0, 66.0));
-        // Shorter profiles without a mode suffix shrink the fitted window.
-        let no_mode = |bar| compact_main_size(bar, 4, 0);
-        assert_eq!(no_mode(QuickLaunchBar::Expanded), Size::new(597.0, 66.0));
-        assert_eq!(no_mode(QuickLaunchBar::Collapsed), Size::new(365.0, 66.0));
-        assert_eq!(no_mode(QuickLaunchBar::Hidden), Size::new(302.0, 66.0));
+    fn compact_window_sizes_follow_the_bar_state_and_profile() {
+        // The mockup profile `teams` matches the HTML fit-content widths.
+        let teams = |bar| compact_main_size(bar, 5);
+        assert_eq!(teams(QuickLaunchBar::Expanded), Size::new(605.0, 66.0));
+        assert_eq!(teams(QuickLaunchBar::Collapsed), Size::new(373.0, 66.0));
+        assert_eq!(teams(QuickLaunchBar::Hidden), Size::new(310.0, 66.0));
+        // Shorter profiles shrink the fitted window.
+        let coop = |bar| compact_main_size(bar, 4);
+        assert_eq!(coop(QuickLaunchBar::Expanded), Size::new(597.0, 66.0));
+        assert_eq!(coop(QuickLaunchBar::Collapsed), Size::new(365.0, 66.0));
+        assert_eq!(coop(QuickLaunchBar::Hidden), Size::new(302.0, 66.0));
         let widths = [
-            size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5, 8)).0,
-            size_pixels(compact_main_size(QuickLaunchBar::Collapsed, 5, 8)).0,
-            size_pixels(compact_main_size(QuickLaunchBar::Hidden, 5, 0)).0,
+            size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5)).0,
+            size_pixels(compact_main_size(QuickLaunchBar::Collapsed, 5)).0,
+            size_pixels(compact_main_size(QuickLaunchBar::Hidden, 5)).0,
         ];
         assert!(widths[0] > widths[1]);
         assert!(widths[1] > widths[2]);
         let full = size_pixels(FULL_STOPPED_SIZE);
         for bar in QuickLaunchBar::ALL {
-            let layout = main_window_layout(true, true, bar, 5, 8);
+            let layout = main_window_layout(true, true, bar, 5);
             let (floating, size) = main_window_geometry(layout, false);
             assert!(floating);
-            let expected = size_pixels(compact_main_size(bar, 5, 8));
+            let expected = size_pixels(compact_main_size(bar, 5));
             assert_eq!(size, Some(expected), "{bar:?}");
             assert!(expected.0 < full.0);
             assert!(expected.1 < full.1);
@@ -1336,18 +1293,13 @@ mod tests {
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Expanded,
                 profile_chars: 5,
-                mode_chars: 8,
             },
             false,
         );
         assert!(floating);
         assert_eq!(
             size,
-            Some(size_pixels(compact_main_size(
-                QuickLaunchBar::Expanded,
-                5,
-                8
-            )))
+            Some(size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5)))
         );
 
         let (floating, size) = main_window_geometry(MainWindowLayout::Stopped, false);
