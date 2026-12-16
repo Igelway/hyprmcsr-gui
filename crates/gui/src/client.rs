@@ -104,6 +104,8 @@ impl<'de> Deserialize<'de> for Ignored {
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::protocol::Request;
 
+use crate::quick_launch::QuickLaunchBar;
+
 /// Profiles whose daemon this GUI process started. Used to stop them when the
 /// window closes, while leaving daemons that another client started untouched.
 static STARTED_DAEMONS: LazyLock<Mutex<HashSet<String>>> =
@@ -235,6 +237,11 @@ pub struct GuiSettings {
     pub float_window: bool,
     /// Stop the current profile's daemon when the main window is closed.
     pub stop_daemon_on_exit: bool,
+    /// Show the main window compact and floating while a session runs. Toggling
+    /// expand/collapse in the running window persists the choice here.
+    pub compact_main_window: bool,
+    /// How much of the quick-launch bar is shown. Remembered across restarts.
+    pub quick_launch_bar: QuickLaunchBar,
 }
 
 impl Default for GuiSettings {
@@ -243,6 +250,8 @@ impl Default for GuiSettings {
             profile: "default".to_string(),
             float_window: false,
             stop_daemon_on_exit: true,
+            compact_main_window: true,
+            quick_launch_bar: QuickLaunchBar::Expanded,
         }
     }
 }
@@ -283,6 +292,7 @@ fn gui_settings_path() -> Option<PathBuf> {
 }
 
 const GUI_FLOAT_RULE: &str = "hyprmcsr-gui-float";
+const GUI_MAIN_NO_FRAME_RULE: &str = "hyprmcsr-main-no-frame";
 const GUI_WINDOW_CLASS: &str = "hyprmcsr";
 
 /// Installs or disables the named Hyprland float rule for the GUI window class.
@@ -291,6 +301,19 @@ const GUI_WINDOW_CLASS: &str = "hyprmcsr";
 pub fn set_float_rule(enabled: bool) {
     let hypr = hyprmcsr_core::hyprland::Hyprland::process();
     let _ = hypr.set_float_rule(GUI_FLOAT_RULE, GUI_WINDOW_CLASS, enabled);
+}
+
+/// Toggles Hyprland's own border/shadow on the main window. Only the compact
+/// running window enables it, because its self-drawn rounded frame should be
+/// the only outline independent of the user's `decoration:rounding` setting.
+pub fn set_main_no_frame_rule(enabled: bool) {
+    let hypr = hyprmcsr_core::hyprland::Hyprland::process();
+    let _ = hypr.set_no_frame_rule(
+        GUI_MAIN_NO_FRAME_RULE,
+        GUI_WINDOW_CLASS,
+        GUI_WINDOW_CLASS,
+        enabled,
+    );
 }
 
 /// Applies the floating/tiling state to the hyprmcsr windows of this process.
@@ -328,6 +351,70 @@ pub fn float_current(enabled: bool, expected: usize) {
     }
 }
 
+/// Applies floating/tiling and an optional exact size to the running main
+/// window, leaving it on the monitor it already occupies. Call it off the UI
+/// thread: it waits briefly for Hyprland to list the window after a map.
+pub fn configure_main_window(floating: bool, size: Option<(u32, u32)>) {
+    let hypr = hyprmcsr_core::hyprland::Hyprland::process();
+    let pid = std::process::id() as i64;
+    for _ in 0..60 {
+        let Ok(clients) = hypr.clients() else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let Some(client) = clients
+            .into_iter()
+            .find(|client| is_main_gui_client(client, pid))
+        else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let _ = if floating {
+            hypr.set_floating(&client.address)
+        } else {
+            hypr.set_tiled(&client.address)
+        };
+        if floating {
+            if let Some((width, height)) = size {
+                // The compositor may still be processing the fresh min/max
+                // hints from winit when this thread starts. Retry the exact
+                // resize briefly until Hyprland reports the requested size.
+                for _ in 0..10 {
+                    let _ = hypr.resize_window(&client.address, width, height);
+                    std::thread::sleep(Duration::from_millis(40));
+                    let matches = hypr
+                        .clients()
+                        .ok()
+                        .and_then(|clients| {
+                            clients
+                                .into_iter()
+                                .find(|candidate| candidate.address == client.address)
+                        })
+                        .and_then(|candidate| candidate.size)
+                        .is_some_and(|(w, h)| {
+                            (w - f64::from(width)).abs() <= 1.0
+                                && (h - f64::from(height)).abs() <= 1.0
+                        });
+                    if matches {
+                        break;
+                    }
+                }
+            }
+        }
+        return;
+    }
+}
+
+fn is_main_gui_client(client: &hyprmcsr_core::hyprland::Client, pid: i64) -> bool {
+    if client.pid != Some(pid) {
+        return false;
+    }
+    match client.title.as_deref() {
+        Some(title) => title == GUI_WINDOW_CLASS,
+        None => true,
+    }
+}
+
 pub fn open_url(url: &str) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("only http(s) URLs can be opened".to_string());
@@ -345,9 +432,41 @@ pub fn open_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::GuiSettings;
+    use crate::quick_launch::QuickLaunchBar;
 
     #[test]
     fn daemon_stops_with_the_gui_by_default() {
         assert!(GuiSettings::default().stop_daemon_on_exit);
+    }
+
+    #[test]
+    fn main_window_defaults_to_compact_with_an_expanded_bar() {
+        let settings = GuiSettings::default();
+        assert!(settings.compact_main_window);
+        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Expanded);
+    }
+
+    #[test]
+    fn new_main_window_fields_round_trip() {
+        let settings = GuiSettings {
+            compact_main_window: false,
+            quick_launch_bar: QuickLaunchBar::Hidden,
+            ..GuiSettings::default()
+        };
+        let text = serde_json::to_string(&settings).unwrap();
+        let back: GuiSettings = serde_json::from_str(&text).unwrap();
+        assert!(!back.compact_main_window);
+        assert_eq!(back.quick_launch_bar, QuickLaunchBar::Hidden);
+    }
+
+    #[test]
+    fn older_gui_settings_without_main_window_fields_keep_working() {
+        let legacy = r#"{"profile":"teams","float_window":true,"stop_daemon_on_exit":false}"#;
+        let settings: GuiSettings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(settings.profile, "teams");
+        assert!(settings.float_window);
+        assert!(!settings.stop_daemon_on_exit);
+        assert!(settings.compact_main_window);
+        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Expanded);
     }
 }

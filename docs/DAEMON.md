@@ -173,9 +173,21 @@ through the typed socket client in `crates/core/src/client.rs`. It is split into
 module per tab under `settings/`, and `monitor_editor.rs` for the canvas; screens
 hold only view state and never parse shell output. It is split into two windows:
 
-- **Main window** — compact, deliberately not scrollable: profile selector,
-  live session state (wall/loading/in-world, mode, binds, observer), Start and
-  Stop, and a button that opens Settings.
+- **Main window** — compact, deliberately not scrollable, with a stopped setup
+  state and a running state of the same window: profile chips, Start/Stop (one
+  state-reflecting action), bundled update/settings icon buttons (disabled and
+  tooltip-locked during a run), and a quick-launch card/bar (Minecraft first
+  with its icon, other tools as auto-coded two-letter tiles). The full
+  stopped/expanded window always shows the complete quick-launch card; the
+  compact running bar has persisted expanded/collapsed/hidden states in
+  `gui.json` that also select its fixed fitted width. During a run the compact
+  floating form (height 66, fixed fitted width 670/440/320 for
+  expanded/collapsed/hidden) shows the profile colour stripe, status dot/name,
+  current mode suffix when known (omitted in hidden state), Stop, the compact
+  quick-launch bar (hidden keeps only the Minecraft tile; restore it in
+  Settings → System), and an expand control; opening Settings, checking updates
+  and switching profiles are rejected while running, and the expanded running
+  view shows those controls disabled with the mockup's locked tooltips.
 - **Settings window** — a separate OS window with tabs: Profile, Modes, Input,
   Programs, Monitors, Tools & Repos, Advanced and System. The window scrolls
   except while an expanded raw JSON editor fills it; the main window does not.
@@ -190,10 +202,11 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
 `profiles.*` mutations return an error until the session is stopped.
 
 1. **Main window**
-   - `status` + `state.get` every two seconds; Start/Stop map to
-     `session.start`/`session.stop`. **Start Minecraft** maps to
-     `minecraft.launch` and is enabled only while a session is running,
-     Minecraft is not detected and the profile has launcher configuration.
+   - `status` + `state.get` every two seconds; one Start/Stop action maps to
+     `session.start`/`session.stop` depending on the session state. The first
+     quick-launch tile maps to `minecraft.launch` (and is enabled only while a
+     session is running, Minecraft is not detected and the profile has launcher
+     configuration); the other tiles map to `jars.run`.
    - Shows state, world, screen, mode, binds and observer, plus error/notice
      banners. Profile editing stays locked while `session.status == "running"`.
    - Watches its own executable on disk (`binary_watch`) on every two-second

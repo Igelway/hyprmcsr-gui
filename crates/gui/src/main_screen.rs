@@ -1,13 +1,16 @@
 use std::time::{Duration, Instant};
 
-use iced::widget::{Column, Stack, button, column, container, row, scrollable, space, text};
-use iced::{Alignment, Element, Fill, Length, Padding, Task};
+use iced::font::Weight;
+use iced::widget::{Stack, button, column, container, row, scrollable, space, text};
+use iced::{Alignment, Element, Fill, Font, Length, Padding, Task};
 
 use crate::app::{self, Shared};
 use crate::client::CallError;
+use crate::icons::{self, Icon};
 use crate::notice::{self, Level, Origin, Place};
+use crate::quick_launch::{self, QuickLaunchBar, QuickTool};
 use crate::style;
-use crate::ui::{icon_button, status_dot, t_muted, t_warn, tip};
+use crate::ui::{icon_action_sized, status_dot, t_muted, tip, v_divider};
 use hyprmcsr_core::protocol::{
     JarsRunReport, MinecraftLaunchReport, Request, SessionStartReport, SessionStopReport,
 };
@@ -15,6 +18,9 @@ use hyprmcsr_core::protocol::{
 /// How long the launch action stays hidden while waiting for the Minecraft
 /// window after a launch request (session auto-launch or explicit restart).
 const LAUNCH_GRACE: Duration = Duration::from_secs(120);
+
+/// Shared hint for controls that are visible but locked during a run.
+pub const LOCKED_HINT: &str = "Stop the session to change settings";
 
 #[derive(Debug, Clone, Default)]
 pub struct Main;
@@ -26,6 +32,22 @@ pub struct Main;
 pub struct SessionOutcome {
     pub autolaunch: Option<String>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAction {
+    Start,
+    Stop,
+}
+
+/// One state-reflecting primary action: Start while stopped, Stop while
+/// running. Never both at once.
+pub fn session_action(running: bool) -> SessionAction {
+    if running {
+        SessionAction::Stop
+    } else {
+        SessionAction::Start
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -54,12 +76,19 @@ pub enum Message {
     UpdateChecked(Result<hyprmcsr_core::update::CheckReport, String>),
     DismissUpdate,
     DismissVersion,
+    SetQuickLaunchBar(QuickLaunchBar),
+    SetCompactMainWindow(bool),
 }
 
 impl Main {
     pub fn update(&mut self, message: Message, shared: &mut Shared) -> Task<app::Message> {
         match message {
-            Message::OpenSettings => Task::done(app::Message::OpenSettings),
+            Message::OpenSettings => {
+                if shared.locked() {
+                    return shared.fail_main(Place::Toast, "session.locked", LOCKED_HINT, None);
+                }
+                Task::done(app::Message::OpenSettings)
+            }
             Message::SelectProfile(name) => {
                 if shared.locked() {
                     return shared.fail_main(
@@ -74,7 +103,19 @@ impl Main {
                 }
                 Task::done(app::Message::SwitchProfile(name))
             }
+            Message::SetQuickLaunchBar(state) => Task::done(app::Message::SetQuickLaunchBar(state)),
+            Message::SetCompactMainWindow(value) => {
+                Task::done(app::Message::SetCompactMainWindow(value))
+            }
             Message::StartSession => {
+                if shared.locked() {
+                    return shared.fail_main(
+                        Place::Toast,
+                        "session.locked",
+                        "A session is already running.",
+                        None,
+                    );
+                }
                 shared.busy = true;
                 app::rpc_task::<SessionStartReport, _>(
                     Some(shared.profile.clone()),
@@ -110,7 +151,7 @@ impl Main {
                 )
             }
             Message::StartMinecraft => {
-                if shared.busy || shared.minecraft_starting.is_some() {
+                if shared.busy || shared.minecraft_starting.is_some() || !shared.locked() {
                     return Task::none();
                 }
                 shared.busy = true;
@@ -270,6 +311,14 @@ impl Main {
             }
             Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
             Message::CheckUpdates => {
+                if shared.locked() {
+                    return shared.fail_main(
+                        Place::Toast,
+                        "session.locked",
+                        "Stop the running session before checking for updates.",
+                        None,
+                    );
+                }
                 if shared.update_checking {
                     return Task::none();
                 }
@@ -341,96 +390,515 @@ impl Main {
     }
 }
 
-pub fn view(shared: &Shared) -> Element<'_, Message> {
-    let running = shared
-        .status
-        .as_ref()
-        .map(|status| status.running())
-        .unwrap_or(false);
-    let profile_color = shared
+fn profile_color(shared: &Shared) -> Option<style::ProfileColor> {
+    shared
         .profiles
         .iter()
         .find(|entry| entry.name == shared.profile)
-        .and_then(|entry| entry.color);
+        .and_then(|entry| entry.color)
+}
 
-    let brand = column![
-        text("hyprmcsr").size(26),
-        t_muted("Minecraft speedrunning for Hyprland").size(12),
-    ]
-    .spacing(2);
+fn active_mode(shared: &Shared) -> Option<String> {
+    if !shared.locked() {
+        return None;
+    }
+    shared
+        .status
+        .as_ref()
+        .and_then(|status| status.mode.as_deref())
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .map(ToOwned::to_owned)
+}
 
-    let check_updates = if shared.update_checking {
-        button(text("Checking…"))
-    } else {
-        button(text("Check for updates")).on_press(Message::CheckUpdates)
-    };
-    let header = row![
-        brand,
-        space::horizontal(),
-        check_updates.style(style::secondary_button),
-        button(text("Settings"))
-            .on_press(Message::OpenSettings)
-            .style(style::secondary_button),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+fn repositories(shared: &Shared) -> Vec<QuickTool> {
+    shared
+        .jars
+        .as_ref()
+        .map(|jars| quick_launch::tools(&jars.repositories))
+        .unwrap_or_default()
+}
 
-    let profile_row: Element<'_, Message> = if running {
-        let mut content = row![t_muted("Profile")]
-            .spacing(8)
-            .align_y(Alignment::Center);
-        if let Some(color) = profile_color {
-            content = content.push(
-                container(text(""))
-                    .width(10)
-                    .height(10)
-                    .style(style::dot(style::profile_swatch(color))),
-            );
-        }
-        content
-            .push(text(shared.profile.clone()).size(16))
-            .push(t_warn("· locked while a session is running"))
-            .into()
-    } else if shared.profiles.is_empty() {
-        row![
-            t_muted("No profile yet"),
-            button(text("Open settings"))
-                .on_press(Message::OpenSettings)
-                .style(style::secondary_button),
-        ]
-        .spacing(8)
+fn font_medium() -> Font {
+    Font {
+        weight: Weight::Medium,
+        ..Font::DEFAULT
+    }
+}
+
+fn font_semibold() -> Font {
+    Font {
+        weight: Weight::Semibold,
+        ..Font::DEFAULT
+    }
+}
+
+fn stop_square<'a, M: 'a>() -> Element<'a, M> {
+    container(text(""))
+        .width(Length::Fixed(11.0))
+        .height(Length::Fixed(11.0))
+        .style(style::stop_square)
         .into()
+}
+
+fn header<'a>(shared: &'a Shared, running: bool) -> Element<'a, Message> {
+    let mut picker = row![container(t_muted("Profile").size(13)).padding([6, 10]),]
+        .spacing(6)
+        .align_y(Alignment::Center);
+    if shared.profiles.is_empty() {
+        picker = picker.push(t_muted("No profile yet").size(13));
     } else {
-        // Every profile is a chip with its colour dot, so a profile is one
-        // click away and its identity colour is visible before selecting it.
-        let mut chips = row![].spacing(6).align_y(Alignment::Center);
         for entry in &shared.profiles {
             let active = entry.name == shared.profile;
-            let mut content = row![].spacing(6).align_y(Alignment::Center);
-            if let Some(color) = entry.color {
+            let mut content = row![].spacing(8).align_y(Alignment::Center);
+            if active {
+                let color = entry
+                    .color
+                    .map(style::profile_dot_color)
+                    .unwrap_or_else(style::accent);
                 content = content.push(
                     container(text(""))
-                        .width(10)
-                        .height(10)
-                        .style(style::dot(style::profile_swatch(color))),
+                        .width(11)
+                        .height(11)
+                        .style(style::dot(color)),
                 );
             }
             content = content.push(text(entry.name.clone()).size(14));
-            chips = chips.push(
-                button(content)
-                    .on_press(Message::SelectProfile(entry.name.clone()))
-                    .padding([5, 9])
-                    .style(style::profile_row(active)),
-            );
+            let chip = button(content)
+                .padding([6, 14])
+                .style(style::profile_chip(active, running));
+            let chip: Element<'a, Message> = if running {
+                tip(chip, "Profile – stop the session to switch it")
+            } else {
+                chip.on_press(Message::SelectProfile(entry.name.clone()))
+                    .into()
+            };
+            picker = picker.push(chip);
         }
-        column![
-            t_muted("Profile"),
-            scrollable(chips).horizontal().height(Length::Fixed(40.0)),
-        ]
-        .spacing(6)
-        .into()
-    };
+    }
 
+    let update_hint = if shared.update_checking {
+        "Checking for updates…".to_string()
+    } else if running {
+        "Check for updates – stop the session to change it".to_string()
+    } else {
+        "Check for updates".to_string()
+    };
+    let update = icon_action_sized(
+        Icon::Update,
+        update_hint,
+        (!running && !shared.update_checking).then_some(Message::CheckUpdates),
+        style::icon_button,
+        44.0,
+        40.0,
+        20.0,
+    );
+    let settings = icon_action_sized(
+        Icon::Gear,
+        if running {
+            "Settings – stop the session to change them".to_string()
+        } else {
+            "Settings".to_string()
+        },
+        (!running).then_some(Message::OpenSettings),
+        style::icon_button,
+        44.0,
+        40.0,
+        20.0,
+    );
+
+    let mut actions = row![update, settings].spacing(8).align_y(Alignment::Center);
+    if running && !shared.gui.compact_main_window {
+        actions = actions.push(icon_action_sized(
+            Icon::ChevronUp,
+            "Collapse window",
+            Some(Message::SetCompactMainWindow(true)),
+            style::icon_button,
+            44.0,
+            40.0,
+            20.0,
+        ));
+    }
+    row![picker, space::horizontal(), actions]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn start_button(shared: &Shared, color: Option<style::ProfileColor>) -> Element<'_, Message> {
+    let enabled = !shared.busy;
+    let content = row![
+        icons::image::<Message>(Icon::Play, 18.0, if enabled { 1.0 } else { 0.38 }),
+        text("Start session").size(17).font(font_semibold()),
+    ]
+    .spacing(9)
+    .align_y(Alignment::Center);
+    let button = button(content).padding([12, 20]);
+    let button = match color {
+        Some(color) => button.style(style::session_start(color)),
+        None => button.style(style::primary_button),
+    };
+    let button = if enabled {
+        button.on_press(Message::StartSession)
+    } else {
+        button
+    };
+    tip(
+        button,
+        "Apply binds, monitors and tools for the selected profile.",
+    )
+}
+
+fn stop_button<'a>(shared: &'a Shared, label: &'static str, compact: bool) -> Element<'a, Message> {
+    let enabled = !shared.busy;
+    let content = row![
+        stop_square::<Message>(),
+        text(label)
+            .size(if compact { 14.5 } else { 16.0 })
+            .font(font_medium()),
+    ]
+    .spacing(if compact { 7.0 } else { 9.0 })
+    .align_y(Alignment::Center);
+    let button = if compact {
+        let centered = container(content).height(Fill).center_y(Fill);
+        button(centered)
+            .padding([0, 13])
+            .height(Length::Fixed(42.0))
+            .style(style::compact_stop)
+    } else {
+        button(content)
+            .padding([12, 18])
+            .style(style::stop_button_large)
+    };
+    let button = if enabled {
+        button.on_press(Message::StopSession)
+    } else {
+        button
+    };
+    tip(
+        button,
+        "End the session and restore binds, monitors and input settings.",
+    )
+}
+
+fn minecraft_status(shared: &Shared) -> (bool, &'static str) {
+    let running = shared.locked();
+    let minecraft_running = shared
+        .status
+        .as_ref()
+        .and_then(|status| status.window.exists)
+        .unwrap_or(false);
+    let launchable = shared
+        .status
+        .as_ref()
+        .map(|status| status.minecraft_launchable)
+        .unwrap_or(false);
+    if !running {
+        (false, "Start a session to launch Minecraft.")
+    } else if minecraft_running {
+        (false, "Minecraft is already running.")
+    } else if !launchable {
+        (false, "Configure a Minecraft launcher in Settings.")
+    } else if shared.busy || shared.minecraft_starting.is_some() {
+        (false, "Minecraft is launching…")
+    } else {
+        (true, "Start Minecraft · restart after a crash")
+    }
+}
+
+fn centered_tile_content<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content.into())
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill)
+        .into()
+}
+
+fn minecraft_tile(shared: &Shared, compact: bool) -> Element<'_, Message> {
+    let (enabled, hint) = minecraft_status(shared);
+    let icon_size = if compact { 24.0 } else { 28.0 };
+    let icon_opacity = if enabled && !shared.busy { 1.0 } else { 0.38 };
+    let content: Element<'_, Message> = if compact {
+        centered_tile_content(icons::image::<Message>(
+            Icon::Minecraft,
+            icon_size,
+            icon_opacity,
+        ))
+    } else {
+        centered_tile_content(
+            column![
+                icons::image::<Message>(Icon::Minecraft, icon_size, icon_opacity),
+                t_muted("Minecraft").size(11.5),
+            ]
+            .spacing(5)
+            .align_x(Alignment::Center),
+        )
+    };
+    let (width, height, style_fn) = if compact {
+        (
+            42.0,
+            42.0,
+            style::compact_tile as fn(&iced::Theme, button::Status) -> button::Style,
+        )
+    } else {
+        (
+            86.0,
+            84.0,
+            style::tile as fn(&iced::Theme, button::Status) -> button::Style,
+        )
+    };
+    let button = button(content)
+        .padding(0)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(style_fn);
+    let button = if enabled {
+        button.on_press(Message::StartMinecraft)
+    } else {
+        button
+    };
+    tip(button, format!("Minecraft\n{hint}"))
+}
+
+fn tool_tile<'a>(tool: &QuickTool, shared: &Shared, compact: bool) -> Element<'a, Message> {
+    let enabled = !shared.busy;
+    let hint = match &tool.slug {
+        Some(slug) => format!("{}\n{}", tool.name, slug),
+        None => tool.name.clone(),
+    };
+    let code_size = if compact { 14.0 } else { 19.0 };
+    let code: Element<'a, Message> = if enabled {
+        text(tool.code.clone())
+            .size(code_size)
+            .font(font_semibold())
+            .into()
+    } else {
+        t_muted(tool.code.clone())
+            .size(code_size)
+            .font(font_semibold())
+            .into()
+    };
+    let content: Element<'a, Message> = if compact {
+        centered_tile_content(code)
+    } else {
+        let label = quick_launch::short_label(&tool.name, 10);
+        centered_tile_content(
+            column![code, t_muted(label).size(11.5)]
+                .spacing(5)
+                .align_x(Alignment::Center),
+        )
+    };
+    let (width, height, style_fn) = if compact {
+        (
+            42.0,
+            42.0,
+            style::compact_tile as fn(&iced::Theme, button::Status) -> button::Style,
+        )
+    } else {
+        (
+            86.0,
+            84.0,
+            style::tile as fn(&iced::Theme, button::Status) -> button::Style,
+        )
+    };
+    let button = button(content)
+        .padding(0)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(style_fn);
+    let button = if enabled {
+        button.on_press(Message::RunJar(tool.name.clone()))
+    } else {
+        button
+    };
+    tip(button, hint)
+}
+
+fn compact_divider<'a, M: 'a>() -> Element<'a, M> {
+    container(v_divider(28.0))
+        .padding(Padding {
+            left: 3.0,
+            right: 3.0,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
+fn compact_action<'a>(icon: Icon, hint: &'static str, on_press: Message) -> Element<'a, Message> {
+    icon_action_sized(
+        icon,
+        hint,
+        Some(on_press),
+        style::compact_button,
+        36.0,
+        42.0,
+        20.0,
+    )
+}
+
+fn compact_counter<'a>(tools: &[QuickTool]) -> Element<'a, Message> {
+    let content = row![
+        text(format!("+{}", tools.len()))
+            .size(14.5)
+            .font(font_medium()),
+        icons::image::<Message>(Icon::ChevronRight, 14.0, 1.0),
+    ]
+    .spacing(3)
+    .align_y(Alignment::Center);
+    let centered = container(content).height(Fill).center_y(Fill);
+    let button = button(centered)
+        .padding([0, 10])
+        .height(Length::Fixed(42.0))
+        .style(style::compact_button)
+        .on_press(Message::SetQuickLaunchBar(QuickLaunchBar::Expanded));
+    tip(button, format!("Show quick launch\n{} tools", tools.len()))
+}
+
+fn compact_shows_mode(bar: QuickLaunchBar) -> bool {
+    bar != QuickLaunchBar::Hidden
+}
+
+fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
+    let color = profile_color(shared)
+        .map(style::profile_stripe_color)
+        .unwrap_or_else(style::border_strong);
+    let tools = repositories(shared);
+    let show_mode = compact_shows_mode(shared.gui.quick_launch_bar);
+    let mut profile = row![
+        status_dot(style::ok()),
+        text(shared.profile.clone()).size(15).font(font_medium())
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if show_mode {
+        if let Some(mode) = active_mode(shared) {
+            profile = row![profile, t_muted(format!("· {mode}")).size(13)]
+                .spacing(5)
+                .align_y(Alignment::Center);
+        }
+    }
+
+    let mut children: Vec<Element<'a, Message>> =
+        vec![profile.into(), compact_divider::<Message>()];
+    match shared.gui.quick_launch_bar {
+        QuickLaunchBar::Expanded => {
+            children.push(minecraft_tile(shared, true));
+            for tool in &tools {
+                children.push(tool_tile(tool, shared, true));
+            }
+            children.push(compact_action(
+                Icon::ChevronLeft,
+                "Collapse quick launch",
+                Message::SetQuickLaunchBar(QuickLaunchBar::Collapsed),
+            ));
+        }
+        QuickLaunchBar::Collapsed => {
+            children.push(minecraft_tile(shared, true));
+            children.push(compact_counter(&tools));
+        }
+        QuickLaunchBar::Hidden => {
+            children.push(minecraft_tile(shared, true));
+        }
+    }
+    children.push(compact_divider::<Message>());
+    children.push(stop_button(shared, "Stop", true));
+    children.push(compact_action(
+        Icon::ChevronDown,
+        "Expand full window",
+        Message::SetCompactMainWindow(false),
+    ));
+
+    let mut crow = row![].spacing(8).align_y(Alignment::Center);
+    for child in children {
+        crow = crow.push(child);
+    }
+    let stripe = container(text(""))
+        .width(4)
+        .height(32)
+        .style(style::stripe(color));
+    let content = row![stripe, crow].spacing(13).align_y(Alignment::Center);
+    let base: Element<'a, Message> = container(content)
+        .padding(Padding {
+            top: 11.0,
+            right: 13.0,
+            bottom: 11.0,
+            left: 9.0,
+        })
+        .width(Fill)
+        .height(Fill)
+        .style(style::compact_window)
+        .into();
+
+    match notice::overlay(
+        shared.notices.in_window(Origin::Main),
+        Message::NoticeDismiss,
+        Message::NoticeToggle,
+        Message::Copy,
+    ) {
+        Some(layer) => Stack::with_children([base, layer])
+            .width(Fill)
+            .height(Fill)
+            .into(),
+        None => base,
+    }
+}
+
+fn quick_card<'a>(shared: &'a Shared, running: bool) -> Element<'a, Message> {
+    let tools = repositories(shared);
+    let mut tiles = row![minecraft_tile(shared, false)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    for tool in &tools {
+        tiles = tiles.push(tool_tile(tool, shared, false));
+    }
+    let tiles_row: Element<'a, Message> = if tools.len() + 1 > 7 {
+        scrollable(tiles)
+            .horizontal()
+            .height(Length::Fixed(84.0))
+            .into()
+    } else {
+        tiles.into()
+    };
+    let mut head = row![text("Quick launch").size(19).font(font_medium())]
+        .spacing(12)
+        .align_y(Alignment::Center);
+    if !running {
+        head = head
+            .push(space::horizontal())
+            .push(t_muted("Click to launch · hover for the name").size(12.5));
+    }
+    let mut card_content = column![head].spacing(14);
+    if shared.jars.is_none() {
+        card_content = card_content.push(t_muted("Loading tools…").size(12));
+    } else if shared
+        .jars
+        .as_ref()
+        .is_some_and(|jars| jars.repositories.is_empty())
+    {
+        card_content = card_content
+            .push(t_muted("No run-jar programs. Add repositories in Tools & Repos.").size(12));
+    }
+    card_content = card_content.push(tiles_row);
+    container(card_content)
+        .padding(Padding {
+            top: 16.0,
+            right: 20.0,
+            bottom: 20.0,
+            left: 20.0,
+        })
+        .width(Fill)
+        .style(style::card)
+        .into()
+}
+
+pub fn view(shared: &Shared) -> Element<'_, Message> {
+    let running = shared.locked();
+    if running && shared.gui.compact_main_window {
+        return compact_view(shared);
+    }
+
+    let color = profile_color(shared);
     let (status_label, dot_color) = match shared.status.as_ref() {
         Some(status) => (
             status.session_label().to_string(),
@@ -443,85 +911,54 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         None => ("Connecting…".to_string(), style::muted()),
     };
 
-    let start = if running || shared.busy {
-        button(text("Start session"))
-    } else {
-        button(text("Start session")).on_press(Message::StartSession)
-    };
-    let start = if running {
-        start.style(style::secondary_button)
-    } else if let Some(color) = profile_color {
-        start.style(style::session_start(color))
-    } else {
-        start.style(style::primary_button)
-    };
-    let start = tip(
-        start,
-        "Apply binds, monitors and tools for the selected profile.",
-    );
-
-    // Stop stays available even when the status looks idle: a crashed daemon or
-    // an invalid profile can leave binds, monitors and the projector applied,
-    // and the daemon treats a stop without work as a no-op.
-    let stop = if shared.busy {
-        button(text("Stop session"))
-    } else {
-        button(text("Stop session")).on_press(Message::StopSession)
-    };
-    let stop = if running {
-        stop.style(style::primary_button)
-    } else {
-        stop.style(style::secondary_button)
-    };
-    let stop = tip(
-        stop,
-        "End the session and restore binds, monitors and input settings.",
-    );
-
-    let minecraft_running = shared
-        .status
-        .as_ref()
-        .and_then(|status| status.window.exists)
-        .unwrap_or(false);
-    let minecraft_launchable = shared
-        .status
-        .as_ref()
-        .map(|status| status.minecraft_launchable)
-        .unwrap_or(false);
-    let launch_blocked = !running
-        || minecraft_running
-        || !minecraft_launchable
-        || shared.busy
-        || shared.minecraft_starting.is_some();
-    let start_minecraft = if launch_blocked {
-        button(text("Start Minecraft"))
-    } else {
-        button(text("Start Minecraft")).on_press(Message::StartMinecraft)
-    };
-    let start_minecraft = start_minecraft.style(style::secondary_button);
-    let start_minecraft = tip(
-        start_minecraft,
-        "Relaunch Minecraft during the running session without restarting it.",
-    );
-
-    let mut hero_content = column![
-        row![
-            status_dot(dot_color),
-            text(status_label).size(24),
-            space::horizontal(),
-            t_muted(format!("Profile {}", shared.profile)).size(12),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-        t_muted(if running {
-            "Session active. Profile editing is locked until the session stops."
+    let big = text(status_label).size(25).font(font_medium());
+    let title: Element<'_, Message> = if running {
+        let title = row![status_dot(dot_color), big]
+            .spacing(12)
+            .align_y(Alignment::Center);
+        if let Some(mode) = active_mode(shared) {
+            row![title, t_muted(format!("· {mode}")).size(15)]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
         } else {
-            "Start a session to apply binds, monitors and tools."
-        })
-        .size(12),
-        row![start, stop].spacing(10),
+            title.into()
+        }
+    } else {
+        row![status_dot(dot_color), big]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+    };
+
+    let mut hero_main = column![title].spacing(4);
+    if !running {
+        hero_main = hero_main.push(
+            container(
+                row![
+                    t_muted("Applies binds, monitors and tools for profile ").size(13),
+                    text(shared.profile.clone()).size(13).font(font_semibold()),
+                    t_muted(".").size(13),
+                ]
+                .spacing(0),
+            )
+            .padding(Padding {
+                left: 23.0,
+                ..Padding::ZERO
+            }),
+        );
+    }
+
+    let action: Element<'_, Message> = match session_action(running) {
+        SessionAction::Start => start_button(shared, color),
+        SessionAction::Stop => stop_button(shared, "Stop session", false),
+    };
+    let mut hero_column = column![
+        row![hero_main, space::horizontal(), action]
+            .spacing(16)
+            .align_y(Alignment::Center)
     ]
-    .spacing(12);
+    .spacing(10);
 
     for notice in shared.notices.at(Place::MainSession) {
         let retry = match notice.action.as_str() {
@@ -545,82 +982,32 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             };
             block = block.push(tip(retry_button, "Retry the last failed action."));
         }
-        hero_content = hero_content.push(block);
+        hero_column = hero_column.push(block);
     }
 
-    let hero = container(hero_content)
-        .padding(16)
+    let hero: Element<'_, Message> = container(hero_column)
+        .padding(Padding {
+            top: 16.0,
+            right: 20.0,
+            bottom: 16.0,
+            left: 20.0,
+        })
         .width(Fill)
-        .style(style::hero);
+        .style(style::hero)
+        .into();
 
-    let repositories = shared
-        .jars
-        .as_ref()
-        .map(|jars| jars.repositories.clone())
-        .unwrap_or_default();
-    let mut quick: Column<'_, Message> = column![].spacing(6);
-    if shared.jars.is_none() {
-        quick = quick.push(t_muted("Loading tools…").size(12));
-    } else if repositories.is_empty() {
-        quick =
-            quick.push(t_muted("No run-jar programs. Add repositories in Tools & Repos.").size(12));
-    }
-    for (name, slug) in &repositories {
-        let launch = button(text("Launch")).style(style::secondary_button);
-        let launch = if shared.busy {
-            launch
-        } else {
-            launch.on_press(Message::RunJar(name.clone()))
-        };
-        let launch = tip(launch, "Run this JAR in the background.");
-        quick = quick.push(
-            row![
-                column![text(name.clone()).size(14), t_muted(slug.clone()).size(11)].spacing(1),
-                space::horizontal(),
-                launch,
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        );
-    }
-    let quick_list = container(quick).padding(Padding {
-        right: 16.0,
-        ..Padding::ZERO
-    });
-    let quick_card = container(
-        column![
-            row![
-                text("Quick launch").size(16),
-                space::horizontal(),
-                t_muted("run-jar tools").size(11),
-            ]
-            .align_y(Alignment::Center),
-            t_muted("Runs directly from repositories.json.").size(12),
-            scrollable(quick_list).height(Fill).width(Fill),
-        ]
-        .spacing(10)
-        .height(Fill),
-    )
-    .padding(16)
-    .width(Fill)
-    .height(Fill)
-    .style(style::card);
-
-    let mut stack = column![header, profile_row].spacing(14);
+    let mut stack: iced::widget::Column<'_, Message> = column![header(shared, running)].spacing(14);
+    let mut has_extra = false;
 
     if shared.gui_outdated && !shared.version_dismissed {
+        has_extra = true;
         stack = stack.push(
             container(
                 column![
                     row![
                         text("hyprmcsr was updated on disk").size(16),
                         space::horizontal(),
-                        icon_button(
-                            "×",
-                            "Dismiss this build notice",
-                            Message::DismissVersion,
-                            style::secondary_button,
-                        ),
+                        ui_dismiss("Dismiss this build notice", Message::DismissVersion),
                     ]
                     .align_y(Alignment::Center),
                     text(
@@ -639,18 +1026,14 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     if !shared.update_dismissed {
         if let Some(report) = &shared.update_report {
             if report.available {
+                has_extra = true;
                 stack = stack.push(
                     container(
                         column![
                             row![
                                 text("Update available").size(16),
                                 space::horizontal(),
-                                icon_button(
-                                    "×",
-                                    "Dismiss this update notice",
-                                    Message::DismissUpdate,
-                                    style::secondary_button,
-                                ),
+                                ui_dismiss("Dismiss this update notice", Message::DismissUpdate),
                             ]
                             .align_y(Alignment::Center),
                             text(format!(
@@ -670,16 +1053,25 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         }
     }
 
-    stack = stack.push(hero).push(quick_card).push(start_minecraft);
+    if shared.notices.at(Place::MainSession).next().is_some() {
+        has_extra = true;
+    }
 
-    stack = stack
-        .push(
-            t_muted("Modes switch with Hyprland hotkeys; configure everything in Settings.")
-                .size(11),
-        )
-        .height(Fill);
+    stack = stack.push(hero).push(quick_card(shared, running));
+    if !running {
+        stack = stack.push(
+            row![t_muted("Modes switch with Hyprland hotkeys.").size(12)]
+                .align_y(Alignment::Center),
+        );
+    }
+    stack = stack.height(Fill);
 
-    let base: Element<'_, Message> = container(stack)
+    let content: Element<'_, Message> = if has_extra {
+        scrollable(stack).height(Fill).width(Fill).into()
+    } else {
+        stack.into()
+    };
+    let base: Element<'_, Message> = container(content)
         .padding(20)
         .width(Fill)
         .height(Fill)
@@ -704,10 +1096,24 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     }
 }
 
+fn ui_dismiss<'a>(hint: &'static str, on_press: Message) -> Element<'a, Message> {
+    icon_action_sized(
+        Icon::Close,
+        hint,
+        Some(on_press),
+        style::icon_button,
+        32.0,
+        32.0,
+        14.0,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::Shared;
+    use crate::data::Status;
+    use hyprmcsr_core::protocol::{SessionInfo, SessionStatus};
 
     fn session_done(start: bool, warnings: Vec<String>) -> Message {
         Message::SessionDone {
@@ -726,6 +1132,19 @@ mod tests {
             .iter()
             .find(|notice| notice.action == "session.stop")
             .expect("a stop notice")
+    }
+
+    fn running_shared() -> Shared {
+        Shared {
+            status: Some(Status {
+                session: SessionInfo {
+                    status: SessionStatus::Running,
+                    started_ms: Some(1),
+                },
+                ..Status::default()
+            }),
+            ..Shared::default()
+        }
     }
 
     #[test]
@@ -756,5 +1175,60 @@ mod tests {
         assert_eq!(notice.level, Level::Success);
         assert_eq!(notice.title, "Session stopped.");
         assert_eq!(notice.detail, None);
+    }
+
+    #[test]
+    fn start_and_stop_are_one_state_reflecting_action() {
+        assert_eq!(session_action(false), SessionAction::Start);
+        assert_eq!(session_action(true), SessionAction::Stop);
+    }
+
+    #[test]
+    fn settings_updates_and_profile_switching_are_rejected_while_running() {
+        let mut shared = running_shared();
+        let mut main = Main;
+
+        let _ = main.update(Message::OpenSettings, &mut shared);
+        assert_eq!(shared.error_text(), LOCKED_HINT);
+
+        shared.notices = Default::default();
+        let _ = main.update(Message::CheckUpdates, &mut shared);
+        assert!(!shared.update_checking);
+        assert_eq!(
+            shared.error_text(),
+            "Stop the running session before checking for updates."
+        );
+
+        shared.notices = Default::default();
+        let _ = main.update(Message::SelectProfile("other".to_string()), &mut shared);
+        assert_eq!(shared.profile, String::default());
+        assert!(shared.error_text().contains("Stop the running session"));
+    }
+
+    #[test]
+    fn starting_twice_is_rejected_while_running() {
+        let mut shared = running_shared();
+        let mut main = Main;
+        let _ = main.update(Message::StartSession, &mut shared);
+        assert!(!shared.busy);
+        assert_eq!(shared.error_text(), "A session is already running.");
+    }
+
+    #[test]
+    fn compact_mode_suffix_is_hidden_with_the_hidden_bar() {
+        assert!(compact_shows_mode(QuickLaunchBar::Expanded));
+        assert!(compact_shows_mode(QuickLaunchBar::Collapsed));
+        assert!(!compact_shows_mode(QuickLaunchBar::Hidden));
+    }
+
+    #[test]
+    fn active_mode_suffix_is_only_shown_for_a_running_session() {
+        let mut shared = Shared::default();
+        assert_eq!(active_mode(&shared), None);
+        shared = running_shared();
+        shared.status.as_mut().unwrap().mode = Some("boat-eye".to_string());
+        assert_eq!(active_mode(&shared).as_deref(), Some("boat-eye"));
+        shared.status.as_mut().unwrap().mode = Some("  ".to_string());
+        assert_eq!(active_mode(&shared), None);
     }
 }

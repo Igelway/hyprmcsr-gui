@@ -300,22 +300,62 @@ prefers the binary beside the running executable, then `PATH`), so the `.deb`
 and AppImage ship it.
 
 The GUI is split into a compact, deliberately non-scrolling main window and a
-separate **Settings** window. The main window only shows the profile, the live
-session state and Start/Stop. The Settings window has Profile, Modes, Input,
-Programs, Monitors, Tools & Repos, Advanced and System tabs. The Advanced tab is always
-available and holds the full profile JSON plus expert fields. Modes and custom
-binds are edited (including their hotkeys) but switching is deliberately
-hotkey-only. The
+separate **Settings** window. The main window has two states of the same window:
+
+- **Stopped / setup**: profile chips on the left, bundled update and gear icon
+  buttons on the right (hover: "Check for updates", "Settings"), one Start
+  button, and quick-launch tiles. There is no large title/subtitle.
+- **Running**: the same window becomes a small floating window on its current
+  monitor, with the profile colour stripe, status dot and profile name, an
+  optional current-mode suffix (`· boat-eye` when the daemon reports a mode),
+  Stop, and the quick-launch bar. The expand control shows the full window
+  again; there profile selection, Check for updates and Settings are visible but
+  locked, with the hint "Stop the session to change settings". Settings,
+  update checks and profile switching are rejected in the message handlers too,
+  and the daemon keeps enforcing the same lock.
+
+The quick-launch card and bar always put Minecraft first with its bundled icon
+(restarting it when a crash closes the window); other run-jar tools are small
+tiles with deterministic, unique two-letter codes derived from their repository
+names (for example `Ninjabrain-Bot` → `NB`, `NinjaLink` → `NL`, `modcheck` →
+`MO`; collisions take the next letter of the name). Clicking a tile launches it
+and hovering shows the full name and repo. The full stopped/expanded window
+(width 900, fitted heights about 400/350) always shows the complete quick-launch
+card with all tiles. The **compact running window** (height 66) has three
+persisted bar states that also select its fitted width: **Expanded** (670, all
+tiles), **Collapsed** (440, Minecraft plus a `+N` counter that reveals the
+tiles) and **Hidden** (320, only the Minecraft tile; the mode suffix is hidden
+too, matching the mockup). Hidden has no inline restore control; choose another
+state in Settings → System (or stop the session first). Only one Start/Stop
+action is offered at a time.
+
+The Settings window has Profile, Modes, Input, Programs, Monitors, Tools &
+Repos, Advanced and System tabs. The Advanced tab is always available and holds
+the full profile JSON plus expert fields. Modes and custom binds are edited
+(including their hotkeys) but switching is deliberately hotkey-only. The
 Monitors tab combines a drag-and-drop layout canvas (per-monitor mode, position
 and scale) with an advanced JSON view.
 
 The GUI code is split into `app.rs` (shared state and routing),
-`main_screen.rs`, `settings.rs` with one module per tab under `settings/`, and
-`monitor_editor.rs` for the canvas. The RPC client lives in `crates/core`; UI
-modules only hold view state.
+`main_screen.rs`, `quick_launch.rs` (quick-launch code derivation and bar
+state), `icons.rs` (bundled PNG icons embedded in the binary, avoiding
+font-dependent glyphs), `settings.rs` with one module per tab under `settings/`,
+and `monitor_editor.rs` for the canvas. The RPC client lives in `crates/core`;
+UI modules only hold view state.
 
 While a session is running, profile switching and all profile editing are
-locked in both the GUI and the daemon. Stop the session to edit.
+locked in both the GUI and the daemon. Stop the session to edit. The main
+window's compact/expanded choice and the compact quick-launch bar state live in
+`$XDG_CONFIG_HOME/hyprmcsr/gui.json` (`compact_main_window`, default `true`;
+`quick_launch_bar`, default `"expanded"`) and can also be changed in the System
+tab's **Main window** card. The compact running window floats on its current
+monitor through the existing Hyprland IPC helpers (no new monitor role), uses a
+fixed non-resizable size fitted to the bar state and profile/mode, and restores
+the configured `float_window` behaviour when the session stops. On Hyprland
+(Lua IPC) the compact running window gets a runtime rule disabling Hyprland's
+own border and shadow so the app's rounded frame stays clean even with square
+compositor rounding; stopped/expanded and secondary windows keep the
+compositor frame.
 
 The System tab has a **floating windows** option: when enabled, hyprmcsr asks
 Hyprland (through its IPC, supporting both the legacy and Lua providers) to set
