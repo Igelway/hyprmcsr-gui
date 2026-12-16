@@ -877,6 +877,13 @@ impl ProjectorEditor {
                 let dst = hit.dst;
                 let size = hit.size;
                 if !hit.is_flow_draggable() {
+                    let already_selected = flow.kind == FlowTokenKind::Widget
+                        && self.selected.as_deref() == Some(widget_name.as_str());
+                    if flow.kind == FlowTokenKind::Widget && !already_selected {
+                        return Some(
+                            Action::publish(Message::PreviewSelect(widget_name)).and_capture(),
+                        );
+                    }
                     return Some(
                         Action::publish(Message::FlowReject(
                             "Position is locked – unlock it first.".to_string(),
@@ -4247,6 +4254,46 @@ mod tests {
                 if reason == "Position is locked – unlock it first."
         ));
         assert!(state.flow_resize.is_none());
+    }
+
+    #[test]
+    fn locked_compact_flow_token_can_be_selected_and_unlocked_via_chrome() {
+        let mut editor = resize_test_editor(None, [100.0, 30.0]);
+        editor.widgets[0].name = "coords".into();
+        let flow = editor.widgets[0].flow.as_mut().unwrap();
+        flow.uid = "coords".into();
+        flow.position_locked = true;
+        flow.locks.position = true;
+        let body = Point::new(1371.0, 275.0);
+        let mut state = EditorState::default();
+        let action = update_at(&editor, &mut state, &press_left(), body)
+            .expect("locked compact token body click is captured");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(message, Some(Message::PreviewSelect(name)) if name == "coords"));
+
+        editor.selected = Some("coords".into());
+        let layout = lock_chrome_layout(
+            [1321.0, 260.0, 100.0, 30.0],
+            [1321.0, 260.0, 100.0, 30.0],
+            FlowTokenKind::Widget,
+            false,
+            true,
+            None,
+            [1920.0, 1080.0],
+        )
+        .expect("selected compact locked token shows lock chrome");
+        let position = layout.buttons[0];
+        let center = Point::new(
+            position.rect[0] as f32 + position.rect[2] as f32 / 2.0,
+            position.rect[1] as f32 + position.rect[3] as f32 / 2.0,
+        );
+        let action = update_at(&editor, &mut state, &press_left(), center)
+            .expect("lock position button press is captured");
+        let (message, _, _) = action.into_inner();
+        assert!(matches!(
+            message,
+            Some(Message::FlowLockPosition { zone, row: 0, col: 0 }) if zone == "right"
+        ));
     }
 
     #[test]
