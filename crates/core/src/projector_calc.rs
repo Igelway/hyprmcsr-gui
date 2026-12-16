@@ -584,7 +584,7 @@ mod tests {
         let report = calculate(&input);
         let clock = by_name(&report, "clock");
         assert_eq!(clock.source_rect, [0, 0, 50, 20]);
-        assert_eq!(clock.destination, Some([1321, 460, 400, 160]));
+        assert_eq!(clock.destination, Some([77, 100, 400, 160]));
     }
 
     #[test]

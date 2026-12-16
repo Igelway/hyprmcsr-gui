@@ -47,9 +47,11 @@ pub struct ProjectorFlow {
     pub right_x: f64,
     /// Horizontal centre guide y as a fraction of the output height (`540/1080`).
     pub center_y: f64,
-    /// Ordered rows per zone. LeftRight zones: `left`, `right`; AboveBelow
+    /// Ordered rows per zone. LeftRight zones: `left-top`, `left-middle`,
+    /// `left-bottom`, `right-top`, `right-middle`, `right-bottom`; AboveBelow
     /// zones: `top-left`, `top-center`, `top-right`, `bottom-left`,
-    /// `bottom-center`, `bottom-right`.
+    /// `bottom-center`, `bottom-right`. Legacy `left`/`right` flows migrate to
+    /// the side zones on layout.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub zones: BTreeMap<String, Vec<Vec<FlowToken>>>,
 }
@@ -325,6 +327,15 @@ pub struct LockCapture {
     pub lock_output: FlowLockOutput,
 }
 
+pub const SIDE_ZONE_KEYS: [&str; 6] = [
+    "left-top",
+    "left-middle",
+    "left-bottom",
+    "right-top",
+    "right-middle",
+    "right-bottom",
+];
+pub const LEGACY_SIDE_ZONE_KEYS: [&str; 2] = ["left", "right"];
 pub const FIELD_ZONE_KEYS: [&str; 6] = [
     "top-left",
     "top-center",
@@ -333,16 +344,77 @@ pub const FIELD_ZONE_KEYS: [&str; 6] = [
     "bottom-center",
     "bottom-right",
 ];
-pub const ALL_ZONE_KEYS: [&str; 8] = [
-    "right",
-    "left",
+pub const ALL_ZONE_KEYS: [&str; 14] = [
+    "left-top",
+    "left-middle",
+    "left-bottom",
+    "right-top",
+    "right-middle",
+    "right-bottom",
     "top-left",
     "top-center",
     "top-right",
     "bottom-left",
     "bottom-center",
     "bottom-right",
+    "left",
+    "right",
 ];
+
+pub fn is_side_zone(zone: &str) -> bool {
+    SIDE_ZONE_KEYS.contains(&zone) || LEGACY_SIDE_ZONE_KEYS.contains(&zone)
+}
+
+fn side_zone_side(zone: &str) -> Option<&'static str> {
+    match zone {
+        "left-top" | "left-middle" | "left-bottom" | "left" => Some("left"),
+        "right-top" | "right-middle" | "right-bottom" | "right" => Some("right"),
+        _ => None,
+    }
+}
+
+fn is_new_side_zone(zone: &str) -> bool {
+    SIDE_ZONE_KEYS.contains(&zone)
+}
+
+/// Fixed side slot for a standard widget in LeftRight layouts.
+pub fn auto_side_zone(widget: &str) -> Option<&'static str> {
+    match widget {
+        "eyeZoom" => Some("left-middle"),
+        "cCounter" => Some("right-top"),
+        "eCounter" | "coords" | "pie" | "piePercent" => Some("right-middle"),
+        _ => None,
+    }
+}
+
+fn row_auto_side_zone<'a>(widgets: impl Iterator<Item = &'a str>) -> Option<&'static str> {
+    widgets.into_iter().find_map(auto_side_zone)
+}
+
+fn legacy_row_side_zone(widgets: &[&str], side: &str, row_index: usize) -> &'static str {
+    if let Some(zone) = row_auto_side_zone(widgets.iter().copied()) {
+        if side_zone_side(zone) == Some(side) {
+            return zone;
+        }
+    }
+    let targets: &[&'static str] = if side == "left" {
+        &["left-top", "left-middle", "left-bottom"]
+    } else {
+        &["right-top", "right-middle", "right-bottom"]
+    };
+    targets[row_index.min(targets.len().saturating_sub(1))]
+}
+
+fn field_fallback_side_zone(field: &str) -> &'static str {
+    match field {
+        "top-left" => "left-top",
+        "bottom-left" => "left-bottom",
+        "top-center" => "right-top",
+        "top-right" => "right-middle",
+        "bottom-center" | "bottom-right" => "right-bottom",
+        _ => "right-bottom",
+    }
+}
 
 /// Orientation and free-space scores for one monitor, reserved game rect and
 /// layout preference. Shared by the layout engine and [`auto_flow`].
@@ -454,6 +526,25 @@ fn above_below_extra_zone(
     target
 }
 
+fn side_extra_zone(zones: &BTreeMap<String, Vec<Vec<FlowToken>>>, extra: &str) -> &'static str {
+    if extra == "eyeZoom" && !zones.contains_key("left-middle") {
+        return "left-middle";
+    }
+    if let Some(zone) = SIDE_ZONE_KEYS.iter().find(|key| !zones.contains_key(**key)) {
+        return zone;
+    }
+    let mut target = SIDE_ZONE_KEYS[0];
+    let mut best_rows = usize::MAX;
+    for key in SIDE_ZONE_KEYS {
+        let rows = zones.get(key).map_or(0, Vec::len);
+        if rows < best_rows {
+            best_rows = rows;
+            target = key;
+        }
+    }
+    target
+}
+
 /// The flow a mode actually renders with: the stored flow when present, the
 /// generated automatic flow when it is not, or `None` for manual mode (which
 /// uses the legacy anchored placement path). Runtime and GUI preview both call
@@ -500,31 +591,56 @@ pub fn auto_flow(
     let mut zones: BTreeMap<String, Vec<Vec<FlowToken>>> = BTreeMap::new();
     match orientation {
         FlowOrientation::LeftRight => {
+            let push_row = |zones: &mut BTreeMap<String, Vec<Vec<FlowToken>>>,
+                            zone: &str,
+                            tokens: Vec<FlowToken>| {
+                zones.entry(zone.to_string()).or_default().push(tokens);
+            };
             if has("eyeZoom") {
-                zones.insert("left".to_string(), vec![vec![FlowToken::widget("eyeZoom")]]);
+                push_row(
+                    &mut zones,
+                    "left-middle",
+                    vec![FlowToken::widget("eyeZoom")],
+                );
             }
-            let mut right: Vec<Vec<FlowToken>> = Vec::new();
-            for name in ["cCounter", "eCounter", "coords"] {
-                if has(name) {
-                    right.push(vec![FlowToken::widget(name)]);
-                }
+            if has("cCounter") {
+                push_row(&mut zones, "right-top", vec![FlowToken::widget("cCounter")]);
+            }
+            if has("eCounter") {
+                push_row(
+                    &mut zones,
+                    "right-middle",
+                    vec![FlowToken::widget("eCounter")],
+                );
+            }
+            if has("coords") {
+                push_row(
+                    &mut zones,
+                    "right-middle",
+                    vec![FlowToken::widget("coords")],
+                );
             }
             match (has("pie"), has("piePercent")) {
-                (true, true) => right.push(vec![
-                    FlowToken::widget("pie"),
-                    FlowToken::widget("piePercent"),
-                ]),
-                (true, false) => right.push(vec![FlowToken::widget("pie")]),
-                (false, true) => right.push(vec![FlowToken::widget("piePercent")]),
+                (true, true) => push_row(
+                    &mut zones,
+                    "right-middle",
+                    vec![FlowToken::widget("pie"), FlowToken::widget("piePercent")],
+                ),
+                (true, false) => {
+                    push_row(&mut zones, "right-middle", vec![FlowToken::widget("pie")])
+                }
+                (false, true) => push_row(
+                    &mut zones,
+                    "right-middle",
+                    vec![FlowToken::widget("piePercent")],
+                ),
                 (false, false) => {}
             }
             for name in &selected {
                 if !is_standard_flow_widget(name) {
-                    right.push(vec![FlowToken::widget(name)]);
+                    let target = side_extra_zone(&zones, name);
+                    push_row(&mut zones, target, vec![FlowToken::widget(name)]);
                 }
-            }
-            if !right.is_empty() {
-                zones.insert("right".to_string(), right);
             }
         }
         FlowOrientation::AboveBelow => {
@@ -584,11 +700,17 @@ pub fn auto_flow(
 /// Default shared Guide/row seed used by Boat Eye and Tall.
 pub fn default_shared_flow() -> ProjectorFlow {
     let mut zones = BTreeMap::new();
-    zones.insert("left".to_string(), vec![vec![FlowToken::widget("eyeZoom")]]);
     zones.insert(
-        "right".to_string(),
+        "left-middle".to_string(),
+        vec![vec![FlowToken::widget("eyeZoom")]],
+    );
+    zones.insert(
+        "right-top".to_string(),
+        vec![vec![FlowToken::widget("cCounter")]],
+    );
+    zones.insert(
+        "right-middle".to_string(),
         vec![
-            vec![FlowToken::widget("cCounter")],
             vec![FlowToken::widget("eCounter")],
             vec![FlowToken::widget("coords")],
             vec![FlowToken::widget("pie"), FlowToken::widget("piePercent")],
@@ -832,37 +954,65 @@ fn flow_placement_matches_location(
 }
 
 fn flow_dock_zone_bounds(layout: &FlowLayout, zone: &str) -> Option<FRect> {
-    let base = layout.metrics.zones.get(zone)?;
-    let mut rect = FRect::from_flow(*base);
-    if layout.metrics.guided && (zone == "left" || zone == "right") {
+    if layout.metrics.guided && is_side_zone(zone) {
         let gap = layout.metrics.gap_px.max(0.0);
         let screen_w = layout.metrics.output_w as f64;
         let screen_h = layout.metrics.output_h as f64;
         let height = (screen_h - 2.0 * gap).max(0.0);
-        if zone == "left" {
+        if side_zone_side(zone) == Some("left") {
             let x = layout.metrics.guides.left_x as f64;
             let bound = layout
                 .metrics
                 .game
                 .map(|game| game.x as f64)
                 .unwrap_or(screen_w);
-            rect = FRect {
+            return Some(FRect {
                 x,
                 y: gap,
                 w: (bound - x - gap).max(0.0),
                 h: height,
+            });
+        }
+        let x = layout.metrics.guides.right_x as f64;
+        return Some(FRect {
+            x,
+            y: gap,
+            w: (screen_w - x - gap).max(0.0),
+            h: height,
+        });
+    }
+    if let Some(side) = side_zone_side(zone).filter(|_| is_new_side_zone(zone)) {
+        let mut rect: Option<FRect> = None;
+        for key in SIDE_ZONE_KEYS {
+            if side_zone_side(key) != Some(side) {
+                continue;
+            }
+            let Some(zone_rect) = layout.metrics.zones.get(key) else {
+                continue;
             };
-        } else {
-            let x = layout.metrics.guides.right_x as f64;
-            rect = FRect {
-                x,
-                y: gap,
-                w: (screen_w - x - gap).max(0.0),
-                h: height,
-            };
+            let current = FRect::from_flow(*zone_rect);
+            rect = Some(match rect {
+                None => current,
+                Some(existing) => {
+                    let x = existing.x.min(current.x);
+                    let y = existing.y.min(current.y);
+                    let right = existing.right().max(current.right());
+                    let bottom = existing.bottom().max(current.bottom());
+                    FRect {
+                        x,
+                        y,
+                        w: right - x,
+                        h: bottom - y,
+                    }
+                }
+            });
+        }
+        if rect.is_some() {
+            return rect;
         }
     }
-    Some(rect)
+    let base = layout.metrics.zones.get(zone)?;
+    Some(FRect::from_flow(*base))
 }
 
 fn flow_dragged_size(
@@ -1144,6 +1294,11 @@ pub fn flow_drop_target_with_modifiers(
         };
     };
     let dragged_token = &flow.zones[&dragged_loc.0][dragged_loc.1][dragged_loc.2];
+    if dragged_token.widget == "game" {
+        return FlowDropTarget::Blocked {
+            reason: "The game band is fixed and cannot be moved.".to_string(),
+        };
+    }
     if dragged_token.locks.position {
         return FlowDropTarget::Blocked {
             reason: "Position is locked – unlock it first.".to_string(),
@@ -1212,6 +1367,15 @@ pub fn flow_drop_target_with_modifiers(
             };
         }
     }
+    if layout.placements.iter().any(|placement| {
+        !placement.unplaced
+            && placement.widget == "game"
+            && flow_rect_contains_padded(placement.rect, pointer, 4.0)
+    }) {
+        return FlowDropTarget::Blocked {
+            reason: "The game band is fixed and cannot be moved.".to_string(),
+        };
+    }
     if shift {
         let swap_hit = layout
             .placements
@@ -1220,6 +1384,7 @@ pub fn flow_drop_target_with_modifiers(
             .filter(|(_, placement)| {
                 !placement.unplaced
                     && placement.kind == FlowTokenKind::Widget
+                    && placement.widget != "game"
                     && !is_dragged(placement)
                     && flow_rect_contains_padded(placement.rect, pointer, 4.0)
             })
@@ -1243,6 +1408,16 @@ pub fn flow_drop_target_with_modifiers(
                     reason: "Target token not found.".to_string(),
                 };
             };
+            let Some((_, _, _, target_token)) = flow_placement_location(flow, placement) else {
+                return FlowDropTarget::Blocked {
+                    reason: "Target token not found.".to_string(),
+                };
+            };
+            if placement.position_locked || placement.fixed || target_token.locks.position {
+                return FlowDropTarget::Blocked {
+                    reason: "Position is locked – token cannot be swapped.".to_string(),
+                };
+            }
             return FlowDropTarget::Swap { target_uid };
         }
     }
@@ -1252,6 +1427,7 @@ pub fn flow_drop_target_with_modifiers(
         .enumerate()
         .filter(|(_, placement)| {
             !placement.unplaced
+                && placement.widget != "game"
                 && !is_dragged(placement)
                 && flow_rect_contains(placement.rect, pointer)
         })
@@ -1298,7 +1474,7 @@ pub fn flow_drop_target_with_modifiers(
     }
 
     let candidates: Vec<&str> = match layout.metrics.orientation {
-        FlowOrientation::LeftRight => vec!["left", "right"],
+        FlowOrientation::LeftRight => SIDE_ZONE_KEYS.to_vec(),
         FlowOrientation::AboveBelow => FIELD_ZONE_KEYS.to_vec(),
     };
     let mut zone = candidates.iter().find_map(|key| {
@@ -1457,12 +1633,56 @@ pub fn flow_drop_target_with_modifiers(
 }
 
 fn orientation_for_zone(zone: &str) -> Option<FlowOrientation> {
-    if zone == "left" || zone == "right" {
+    if is_side_zone(zone) {
         Some(FlowOrientation::LeftRight)
     } else if FIELD_ZONE_KEYS.contains(&zone) {
         Some(FlowOrientation::AboveBelow)
     } else {
         None
+    }
+}
+
+fn migrate_flow_legacy_sides(zones: &mut BTreeMap<String, Vec<Vec<FlowToken>>>) {
+    for (legacy, side) in [("left", "left"), ("right", "right")] {
+        let rows = zones.remove(legacy).unwrap_or_default();
+        for (row_index, row) in rows.into_iter().enumerate() {
+            if row.is_empty() {
+                continue;
+            }
+            let names: Vec<&str> = row.iter().map(|token| token.widget.as_str()).collect();
+            let target = legacy_row_side_zone(&names, side, row_index);
+            zones.entry(target.to_string()).or_default().push(row);
+        }
+    }
+}
+
+fn migrate_flow_fields_to_sides(zones: &mut BTreeMap<String, Vec<Vec<FlowToken>>>) {
+    for field in FIELD_ZONE_KEYS {
+        let rows = zones.remove(field).unwrap_or_default();
+        for row in rows {
+            if row.is_empty() {
+                continue;
+            }
+            let names: Vec<&str> = row.iter().map(|token| token.widget.as_str()).collect();
+            let target = row_auto_side_zone(names.iter().copied())
+                .unwrap_or(field_fallback_side_zone(field));
+            zones.entry(target.to_string()).or_default().push(row);
+        }
+    }
+}
+
+fn distribute_flow_rows(
+    zones: &mut BTreeMap<String, Vec<Vec<FlowToken>>>,
+    rows: Vec<Vec<FlowToken>>,
+    targets: &[&str],
+) {
+    let last = targets.len().saturating_sub(1);
+    for (index, row) in rows.into_iter().enumerate() {
+        if row.is_empty() {
+            continue;
+        }
+        let target = targets[index.min(last)];
+        zones.entry(target.to_string()).or_default().push(row);
     }
 }
 
@@ -1478,50 +1698,42 @@ pub fn migrate_flow_to_orientation(
             let has_fields = out.zones.iter().any(|(zone, rows)| {
                 FIELD_ZONE_KEYS.contains(&zone.as_str()) && rows.iter().any(|row| !row.is_empty())
             });
-            if !has_fields {
-                return out;
+            let has_legacy = LEGACY_SIDE_ZONE_KEYS.iter().any(|key| {
+                out.zones
+                    .get(*key)
+                    .is_some_and(|rows| rows.iter().any(|row| !row.is_empty()))
+            });
+            if has_fields {
+                migrate_flow_fields_to_sides(&mut out.zones);
             }
-            for (field, side) in [
-                ("top-left", "left"),
-                ("top-center", "right"),
-                ("top-right", "right"),
-                ("bottom-left", "left"),
-                ("bottom-center", "right"),
-                ("bottom-right", "right"),
-            ] {
-                let rows = out.zones.remove(field).unwrap_or_default();
-                let target = out.zones.entry(side.to_string()).or_default();
-                for row in rows {
-                    if !row.is_empty() {
-                        target.push(row);
-                    }
-                }
+            if has_legacy {
+                migrate_flow_legacy_sides(&mut out.zones);
             }
         }
         FlowOrientation::AboveBelow => {
-            let has_sides = out.zones.iter().any(|(zone, rows)| {
-                (zone == "left" || zone == "right") && rows.iter().any(|row| !row.is_empty())
-            });
+            let has_sides = out
+                .zones
+                .iter()
+                .any(|(zone, rows)| is_side_zone(zone) && rows.iter().any(|row| !row.is_empty()));
             if !has_sides {
                 return out;
             }
-            let distribute = |zones: &mut BTreeMap<String, Vec<Vec<FlowToken>>>,
-                              source: &str,
-                              targets: &[&str]| {
-                let rows = zones.remove(source).unwrap_or_default();
-                let last = targets.len().saturating_sub(1);
-                for (index, row) in rows.into_iter().enumerate() {
-                    if row.is_empty() {
-                        continue;
-                    }
-                    let target = targets[index.min(last)];
-                    zones.entry(target.to_string()).or_default().push(row);
+            let mut left_rows = Vec::new();
+            for key in ["left-top", "left-middle", "left-bottom", "left"] {
+                if let Some(rows) = out.zones.remove(key) {
+                    left_rows.extend(rows.into_iter().filter(|row| !row.is_empty()));
                 }
-            };
-            distribute(&mut out.zones, "left", &["top-left", "bottom-left"]);
-            distribute(
+            }
+            let mut right_rows = Vec::new();
+            for key in ["right-top", "right-middle", "right-bottom", "right"] {
+                if let Some(rows) = out.zones.remove(key) {
+                    right_rows.extend(rows.into_iter().filter(|row| !row.is_empty()));
+                }
+            }
+            distribute_flow_rows(&mut out.zones, left_rows, &["top-left", "bottom-left"]);
+            distribute_flow_rows(
                 &mut out.zones,
-                "right",
+                right_rows,
                 &["top-center", "top-right", "bottom-center", "bottom-right"],
             );
         }
@@ -1594,6 +1806,14 @@ fn set_flow_token_at(
     Ok(())
 }
 
+fn canonical_zone_key(zone: &str) -> &str {
+    match zone {
+        "left" => "left-middle",
+        "right" => "right-middle",
+        _ => zone,
+    }
+}
+
 /// Apply a drop target to the flow, migrating to the target orientation first.
 /// Returns `Ok(true)` when the stored flow changed, `Ok(false)` for a no-op.
 /// On any error the original flow is left unchanged.
@@ -1605,10 +1825,11 @@ pub fn apply_flow_drop(
     let Some(dragged_loc) = flow_token_location(flow, dragged_uid) else {
         return Err(format!("Token not found: {dragged_uid}"));
     };
-    if flow.zones[&dragged_loc.0][dragged_loc.1][dragged_loc.2]
-        .locks
-        .position
-    {
+    let dragged_token = &flow.zones[&dragged_loc.0][dragged_loc.1][dragged_loc.2];
+    if dragged_token.widget == "game" {
+        return Err("The game band is fixed and cannot be moved.".to_string());
+    }
+    if dragged_token.locks.position {
         return Err("Position is locked – unlock it first.".to_string());
     }
     if let FlowDropTarget::Swap { target_uid } = target {
@@ -1619,14 +1840,14 @@ pub fn apply_flow_drop(
     let target_zone: String = match target {
         FlowDropTarget::NoOp => return Ok(false),
         FlowDropTarget::Blocked { reason } => return Err(reason.clone()),
-        FlowDropTarget::NewRow { zone, .. } => zone.clone(),
-        FlowDropTarget::Dock { zone, .. } => zone.clone(),
-        FlowDropTarget::Gap { zone, .. } => zone.clone(),
+        FlowDropTarget::NewRow { zone, .. } => canonical_zone_key(zone).to_string(),
+        FlowDropTarget::Dock { zone, .. } => canonical_zone_key(zone).to_string(),
+        FlowDropTarget::Gap { zone, .. } => canonical_zone_key(zone).to_string(),
         FlowDropTarget::Swap { target_uid } => {
             let Some((zone, _, _)) = resolve_token_ref(flow, target_uid) else {
                 return Err(format!("Target not found: {target_uid}"));
             };
-            zone
+            canonical_zone_key(&zone).to_string()
         }
     };
     if !ALL_ZONE_KEYS.contains(&target_zone.as_str()) {
@@ -1674,6 +1895,9 @@ pub fn apply_flow_drop(
             if target_gap.kind != FlowTokenKind::Gap {
                 return Err(format!("Target is not a gap: {target_uid}"));
             }
+            if target_gap.widget == "game" {
+                return Err("The game band is fixed and cannot be reordered.".to_string());
+            }
             let mut incoming = dragged_token;
             if target_gap.locks.size {
                 incoming.locks.size = true;
@@ -1704,6 +1928,9 @@ pub fn apply_flow_drop(
                 .and_then(|row| row.get(target_col))
                 .cloned()
                 .ok_or_else(|| format!("Target not found: {target_uid}"))?;
+            if target_token.widget == "game" {
+                return Err("The game band is fixed and cannot be swapped.".to_string());
+            }
             if target_token.locks.position {
                 return Err("Position is locked – token cannot be swapped.".to_string());
             }
@@ -1756,6 +1983,15 @@ pub fn apply_flow_drop(
             else {
                 return Err(format!("Target not found: {target_uid}"));
             };
+            if next
+                .zones
+                .get(&target_zone)
+                .and_then(|rows| rows.get(target_row))
+                .and_then(|row| row.get(target_col))
+                .is_some_and(|token| token.widget == "game")
+            {
+                return Err("The game band is fixed and cannot be reordered.".to_string());
+            }
             let Some(rows) = next.zones.get_mut(&target_zone) else {
                 return Err(format!("Zone not found: {target_zone}"));
             };
@@ -1769,11 +2005,12 @@ pub fn apply_flow_drop(
             row.insert(col, moved_token);
         }
         FlowDropTarget::NewRow { zone, row_index } => {
+            let zone = canonical_zone_key(zone).to_string();
             let mut index = *row_index;
-            if source_zone == *zone && source_row_will_vanish && source_row < index {
+            if source_zone == zone && source_row_will_vanish && source_row < index {
                 index -= 1;
             }
-            let rows = next.zones.entry(zone.clone()).or_default();
+            let rows = next.zones.entry(zone).or_default();
             index = index.min(rows.len());
             rows.insert(index, vec![moved_token]);
         }
@@ -1822,6 +2059,15 @@ impl FRect {
 
     fn bottom(self) -> f64 {
         self.y + self.h
+    }
+
+    fn inflate(self, pad: f64) -> Self {
+        Self {
+            x: self.x - pad,
+            y: self.y - pad,
+            w: self.w + 2.0 * pad,
+            h: self.h + 2.0 * pad,
+        }
     }
 }
 
@@ -1928,6 +2174,50 @@ fn zone_has_tokens(zones: &BTreeMap<String, Vec<Vec<TokenNode>>>, keys: &[&str])
     })
 }
 
+fn migrate_legacy_node_sides(zones: &mut BTreeMap<String, Vec<Vec<TokenNode>>>) {
+    for (legacy, side) in [("left", "left"), ("right", "right")] {
+        let rows = zones.remove(legacy).unwrap_or_default();
+        for (row_index, row) in rows.into_iter().enumerate() {
+            if row.is_empty() {
+                continue;
+            }
+            let names: Vec<&str> = row.iter().map(|node| node.token.widget.as_str()).collect();
+            let target = legacy_row_side_zone(&names, side, row_index);
+            zones.entry(target.to_string()).or_default().push(row);
+        }
+    }
+}
+
+fn migrate_field_nodes_to_sides(zones: &mut BTreeMap<String, Vec<Vec<TokenNode>>>) {
+    for field in FIELD_ZONE_KEYS {
+        let rows = zones.remove(field).unwrap_or_default();
+        for row in rows {
+            if row.is_empty() {
+                continue;
+            }
+            let names: Vec<&str> = row.iter().map(|node| node.token.widget.as_str()).collect();
+            let target = row_auto_side_zone(names.iter().copied())
+                .unwrap_or(field_fallback_side_zone(field));
+            zones.entry(target.to_string()).or_default().push(row);
+        }
+    }
+}
+
+fn distribute_node_rows(
+    zones: &mut BTreeMap<String, Vec<Vec<TokenNode>>>,
+    rows: Vec<Vec<TokenNode>>,
+    targets: &[&str],
+) {
+    let last = targets.len().saturating_sub(1);
+    for (index, row) in rows.into_iter().enumerate() {
+        if row.is_empty() {
+            continue;
+        }
+        let target = targets[index.min(last)];
+        zones.entry(target.to_string()).or_default().push(row);
+    }
+}
+
 fn migrate_zones(
     zones: &mut BTreeMap<String, Vec<Vec<TokenNode>>>,
     from: FlowOrientation,
@@ -1937,41 +2227,26 @@ fn migrate_zones(
         return;
     }
     if from == FlowOrientation::AboveBelow && to == FlowOrientation::LeftRight {
-        let map = [
-            ("top-left", "left"),
-            ("top-center", "right"),
-            ("top-right", "right"),
-            ("bottom-left", "left"),
-            ("bottom-center", "right"),
-            ("bottom-right", "right"),
-        ];
-        for (field, side) in map {
-            let rows = zones.remove(field).unwrap_or_default();
-            let target = zones.entry(side.to_string()).or_default();
-            for row in rows {
-                if !row.is_empty() {
-                    target.push(row);
-                }
-            }
-        }
+        migrate_field_nodes_to_sides(zones);
+        migrate_legacy_node_sides(zones);
         return;
     }
-    let distribute =
-        |zones: &mut BTreeMap<String, Vec<Vec<TokenNode>>>, source: &str, targets: &[&str]| {
-            let rows = zones.remove(source).unwrap_or_default();
-            let last = targets.len().saturating_sub(1);
-            for (index, row) in rows.into_iter().enumerate() {
-                if row.is_empty() {
-                    continue;
-                }
-                let target = targets[index.min(last)];
-                zones.entry(target.to_string()).or_default().push(row);
-            }
-        };
-    distribute(zones, "left", &["top-left", "bottom-left"]);
-    distribute(
+    let mut left_rows = Vec::new();
+    for key in ["left-top", "left-middle", "left-bottom", "left"] {
+        if let Some(rows) = zones.remove(key) {
+            left_rows.extend(rows.into_iter().filter(|row| !row.is_empty()));
+        }
+    }
+    let mut right_rows = Vec::new();
+    for key in ["right-top", "right-middle", "right-bottom", "right"] {
+        if let Some(rows) = zones.remove(key) {
+            right_rows.extend(rows.into_iter().filter(|row| !row.is_empty()));
+        }
+    }
+    distribute_node_rows(zones, left_rows, &["top-left", "bottom-left"]);
+    distribute_node_rows(
         zones,
-        "right",
+        right_rows,
         &["top-center", "top-right", "bottom-center", "bottom-right"],
     );
 }
@@ -1989,6 +2264,7 @@ struct Geo {
     guides: ResolvedGuides,
     fields: BTreeMap<String, FRect>,
     side_regions: BTreeMap<String, FRect>,
+    side_columns: BTreeMap<String, FRect>,
     side_score: f64,
     field_score: f64,
 }
@@ -2049,8 +2325,8 @@ fn build_geo(
         fields.insert(key.to_string(), split_band(bottom_band, col));
     }
     let right_x = game.map(|game| game.x + game.w).unwrap_or(sw);
-    let mut side_regions = BTreeMap::new();
-    side_regions.insert(
+    let mut side_columns = BTreeMap::new();
+    side_columns.insert(
         "left".to_string(),
         FRect {
             x: 0.0,
@@ -2059,7 +2335,7 @@ fn build_geo(
             h: sh,
         },
     );
-    side_regions.insert(
+    side_columns.insert(
         "right".to_string(),
         FRect {
             x: right_x,
@@ -2068,6 +2344,27 @@ fn build_geo(
             h: sh,
         },
     );
+    let split_column = |column: FRect, row: usize| {
+        let y0 = (row as f64 * column.h / 3.0).round();
+        let y1 = ((row + 1) as f64 * column.h / 3.0).round();
+        FRect {
+            x: column.x,
+            y: column.y + y0,
+            w: column.w,
+            h: (y1 - y0).max(0.0),
+        }
+    };
+    let mut side_regions = BTreeMap::new();
+    for (side, keys) in [
+        ("left", ["left-top", "left-middle", "left-bottom"]),
+        ("right", ["right-top", "right-middle", "right-bottom"]),
+    ] {
+        let column = *side_columns.get(side).expect("side column");
+        for (row, key) in keys.iter().enumerate() {
+            side_regions.insert(key.to_string(), split_column(column, row));
+        }
+        side_regions.insert(side.to_string(), column);
+    }
     Geo {
         sw,
         sh,
@@ -2080,6 +2377,7 @@ fn build_geo(
         guides,
         fields,
         side_regions,
+        side_columns,
         side_score,
         field_score,
     }
@@ -2102,7 +2400,7 @@ fn region_for(zone: &str, geo: &Geo) -> FRect {
 
 fn shared_guide_avail(zone: &str, geo: &Geo) -> (f64, f64) {
     let h = (geo.sh - 2.0 * geo.gap).max(0.0);
-    if zone == "left" {
+    if side_zone_side(zone) == Some("left") {
         let bound = geo.game.map(|game| game.x).unwrap_or(geo.sw);
         let w = (bound - geo.guides.left_x as f64 - geo.gap).max(0.0);
         (w, h)
@@ -2113,8 +2411,18 @@ fn shared_guide_avail(zone: &str, geo: &Geo) -> (f64, f64) {
 }
 
 fn zone_inner(zone: &str, geo: &Geo, guided: bool) -> (f64, f64) {
-    if guided && (zone == "left" || zone == "right") {
+    if guided && is_side_zone(zone) {
         return shared_guide_avail(zone, geo);
+    }
+    if is_new_side_zone(zone) {
+        let column = side_zone_side(zone)
+            .and_then(|side| geo.side_columns.get(side))
+            .copied()
+            .unwrap_or_else(|| region_for(zone, geo));
+        return (
+            (column.w - 2.0 * geo.gap).max(0.0),
+            (column.h - 2.0 * geo.gap).max(0.0),
+        );
     }
     let region = region_for(zone, geo);
     (
@@ -2375,15 +2683,18 @@ fn nominal_flow_rects(
         }
     }
     let (start_x, content_y) = if guided {
-        let start_x = if zone == "left" {
+        let start_x = if side_zone_side(zone) == Some("left") {
             geo.guides.left_x as f64
         } else {
             geo.guides.right_x as f64
         };
-        (
-            start_x,
-            (geo.guides.center_y as f64 - total_h / 2.0).round(),
-        )
+        let content_y = if is_new_side_zone(zone) {
+            let region = region_for(zone, geo);
+            region.y + ((region.h - total_h) / 2.0).floor()
+        } else {
+            (geo.guides.center_y as f64 - total_h / 2.0).round()
+        };
+        (start_x, content_y)
     } else {
         let region = region_for(zone, geo);
         (
@@ -2793,15 +3104,18 @@ fn layout_zone(
         }
     }
     let (start_x, content_y) = if guided {
-        let start_x = if zone == "left" {
+        let start_x = if side_zone_side(zone) == Some("left") {
             geo.guides.left_x as f64
         } else {
             geo.guides.right_x as f64
         };
-        (
-            start_x,
-            (geo.guides.center_y as f64 - total_h / 2.0).round(),
-        )
+        let content_y = if is_new_side_zone(zone) {
+            let region = region_for(zone, geo);
+            region.y + ((region.h - total_h) / 2.0).floor()
+        } else {
+            (geo.guides.center_y as f64 - total_h / 2.0).round()
+        };
+        (start_x, content_y)
     } else {
         let region = region_for(zone, geo);
         (
@@ -2816,8 +3130,20 @@ fn layout_zone(
         nominal_cursor += row.height + geo.gap;
     }
     let region = region_for(zone, geo);
-    let route_top = if guided { 0.0 } else { region.y };
-    let route_bottom = if guided { geo.sh } else { region.y + region.h };
+    let route_column = if is_new_side_zone(zone) && !guided {
+        side_zone_side(zone)
+            .and_then(|side| geo.side_columns.get(side))
+            .copied()
+            .unwrap_or(region)
+    } else {
+        region
+    };
+    let route_top = if guided { 0.0 } else { route_column.y };
+    let route_bottom = if guided {
+        geo.sh
+    } else {
+        route_column.y + route_column.h
+    };
     let mut cursor_y = content_y;
     let mut last_fixed_out_index: Option<usize> = None;
     let mut out_rows: Vec<OutRow> = Vec::new();
@@ -3075,9 +3401,9 @@ fn detect_conflicts(
         if out_of_screen {
             reasons.push("outside the screen".to_string());
         }
-        if guided && (placement.zone == "left" || placement.zone == "right") {
+        if guided && is_side_zone(&placement.zone) {
             let (w, h) = shared_guide_avail(&placement.zone, geo);
-            let bound = if placement.zone == "left" {
+            let bound = if side_zone_side(&placement.zone) == Some("left") {
                 FRect {
                     x: geo.guides.left_x as f64,
                     y: geo.gap,
@@ -3217,10 +3543,15 @@ fn layout_engine(
         }
     }
     let available: Vec<&str> = match geo.orientation {
-        FlowOrientation::LeftRight => vec!["right", "left"],
+        FlowOrientation::LeftRight => SIDE_ZONE_KEYS.to_vec(),
         FlowOrientation::AboveBelow => FIELD_ZONE_KEYS.to_vec(),
     };
-    let raw_has_side = zone_has_tokens(&zones, &["left", "right"]);
+    let side_keys: Vec<&str> = SIDE_ZONE_KEYS
+        .iter()
+        .chain(LEGACY_SIDE_ZONE_KEYS.iter())
+        .copied()
+        .collect();
+    let raw_has_side = zone_has_tokens(&zones, &side_keys);
     let raw_has_fields = zone_has_tokens(&zones, &FIELD_ZONE_KEYS);
     if geo.orientation == FlowOrientation::LeftRight && !raw_has_side && raw_has_fields {
         migrate_zones(
@@ -3237,6 +3568,7 @@ fn layout_engine(
         );
         geo.guided = false;
     } else if geo.orientation == FlowOrientation::LeftRight {
+        migrate_legacy_node_sides(&mut zones);
         geo.guided = raw_has_side || !raw_has_fields;
     } else {
         geo.guided = false;
@@ -3372,8 +3704,27 @@ fn layout_engine(
     let mut unplaced_placements: Vec<FlowPlacement> = Vec::new();
     let mut rects_by_uid: BTreeMap<String, FlowRect> = BTreeMap::new();
     let mut rects: BTreeMap<String, FlowRect> = BTreeMap::new();
+    let mut zone_obstacles: Vec<FRect> = Vec::new();
+    let cross_zone_avoidance = geo.orientation == FlowOrientation::LeftRight;
     for key in &available {
         let rows = zones.get(*key).cloned().unwrap_or_default();
+        let cross_obstacles = cross_zone_avoidance.then(|| {
+            layout_obstacles
+                .iter()
+                .copied()
+                .chain(
+                    fixed_entries
+                        .iter()
+                        .filter(|entry| entry.zone != *key)
+                        .map(|entry| entry.rect.inflate(geo.gap)),
+                )
+                .chain(zone_obstacles.iter().copied())
+                .collect::<Vec<_>>()
+        });
+        let obstacles: &[FRect] = match &cross_obstacles {
+            Some(obstacles) => obstacles,
+            None => &layout_obstacles,
+        };
         let zl = layout_zone(
             key,
             &rows,
@@ -3381,7 +3732,7 @@ fn layout_engine(
             factor,
             &geo,
             guided,
-            &layout_obstacles,
+            obstacles,
             &fixed_rect_by_key,
         );
         for (row_index, row) in zl.rows.iter().enumerate() {
@@ -3448,6 +3799,13 @@ fn layout_engine(
                     || !rects.contains_key(&fe.node.token.widget)
                 {
                     rects.insert(fe.node.token.widget.clone(), rect);
+                }
+            }
+        }
+        if cross_zone_avoidance {
+            for row in &zl.rows {
+                for entry in &row.entries {
+                    zone_obstacles.push(entry.rect.inflate(geo.gap));
                 }
             }
         }
@@ -3782,14 +4140,11 @@ pub fn capture_lock_rect(
         h: ref_rect.h / REF_H,
     };
     let zone = current_placement.zone.as_str();
-    let guided = current.metrics.guided && (zone == "left" || zone == "right");
+    let guided = current.metrics.guided && is_side_zone(zone);
     let (anchor_frac_x, offset_x_logical) = if guided {
-        let frac = if zone == "left" {
-            flow.left_x
-        } else {
-            flow.right_x
-        };
-        let guide_px = if zone == "left" {
+        let left = side_zone_side(zone) == Some("left");
+        let frac = if left { flow.left_x } else { flow.right_x };
+        let guide_px = if left {
             current.metrics.guides.left_x as f64
         } else {
             current.metrics.guides.right_x as f64
@@ -3995,6 +4350,13 @@ mod tests {
             .into_iter()
             .map(|(name, rect)| (name, rect.to_array()))
             .collect()
+    }
+
+    fn boat_flow_with_pie_in_right_bottom() -> ProjectorFlow {
+        let mut flow = default_boat_flow();
+        let pie_row = flow.zones.get_mut("right-middle").unwrap().pop().unwrap();
+        flow.zones.insert("right-bottom".to_string(), vec![pie_row]);
+        flow
     }
 
     #[test]
@@ -4228,11 +4590,11 @@ mod tests {
         let monitor = (1920, 1080);
         let expected = BTreeMap::from([
             ("eyeZoom".to_string(), [77, 135, 616, 810]),
-            ("cCounter".to_string(), [1321, 260, 376, 56]),
-            ("eCounter".to_string(), [1321, 340, 184, 56]),
-            ("coords".to_string(), [1321, 420, 424, 38]),
-            ("pie".to_string(), [1321, 482, 319, 338]),
-            ("piePercent".to_string(), [1664, 527, 88, 248]),
+            ("cCounter".to_string(), [1321, 152, 376, 56]),
+            ("eCounter".to_string(), [1321, 300, 184, 56]),
+            ("coords".to_string(), [1321, 380, 424, 38]),
+            ("pie".to_string(), [1321, 442, 319, 338]),
+            ("piePercent".to_string(), [1664, 487, 88, 248]),
         ]);
         let flow = default_boat_flow();
         let guides = resolve_guides(&flow, 1920, 1080);
@@ -4293,11 +4655,11 @@ mod tests {
                 (384, 16384),
                 BTreeMap::from([
                     ("eyeZoom".to_string(), [103, 180, 821, 1080]),
-                    ("cCounter".to_string(), [1761, 346, 501, 75]),
-                    ("eCounter".to_string(), [1761, 453, 245, 75]),
-                    ("coords".to_string(), [1761, 560, 565, 51]),
-                    ("pie".to_string(), [1761, 643, 425, 451]),
-                    ("piePercent".to_string(), [2218, 703, 117, 331]),
+                    ("cCounter".to_string(), [1761, 202, 501, 75]),
+                    ("eCounter".to_string(), [1761, 399, 245, 75]),
+                    ("coords".to_string(), [1761, 506, 565, 51]),
+                    ("pie".to_string(), [1761, 589, 425, 451]),
+                    ("piePercent".to_string(), [2218, 649, 117, 331]),
                 ]),
             ),
             (
@@ -4305,8 +4667,8 @@ mod tests {
                 (350, 750),
                 BTreeMap::from([
                     ("eyeZoom".to_string(), [51, 90, 411, 540]),
-                    ("cCounter".to_string(), [881, 174, 251, 37]),
-                    ("pie".to_string(), [881, 321, 213, 225]),
+                    ("cCounter".to_string(), [881, 101, 251, 37]),
+                    ("pie".to_string(), [881, 294, 213, 225]),
                 ]),
             ),
         ];
@@ -4468,7 +4830,7 @@ mod tests {
         }
         assert_eq!(
             default_rects(&flow, monitor, game, (384, 16384))["piePercent"],
-            [1664, 527, 88, 248]
+            [1664, 487, 88, 248]
         );
     }
 
@@ -4494,8 +4856,8 @@ mod tests {
             &flow,
             ProjectorLayout::Auto,
         );
-        assert_eq!(layout.rects["cCounter"].to_array(), [2367, 346, 501, 75]);
-        assert_eq!(layout.rects["piePercent"].to_array()[0..2], [2824, 703]);
+        assert_eq!(layout.rects["cCounter"].to_array(), [2367, 202, 501, 75]);
+        assert_eq!(layout.rects["piePercent"].to_array()[0..2], [2824, 649]);
         let back = compute_flow_layout(
             "test",
             (1920, 1080),
@@ -4504,7 +4866,7 @@ mod tests {
             &flow,
             ProjectorLayout::Auto,
         );
-        assert_eq!(back.rects["cCounter"].to_array(), [1321, 260, 376, 56]);
+        assert_eq!(back.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
 
         // Capture at 1280, round-trip to 1920, then change the left guide.
         let specs_720 = all_specs((384, 16384), (1280, 720));
@@ -4525,7 +4887,7 @@ mod tests {
             &flow2,
             ProjectorLayout::Auto,
         );
-        assert_eq!(at_1080.rects["cCounter"].to_array(), [1321, 260, 376, 56]);
+        assert_eq!(at_1080.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
         flow2.left_x = 300.0 / 1920.0;
         let guide_changed = compute_flow_layout(
             "test",
@@ -4537,7 +4899,7 @@ mod tests {
         );
         assert_eq!(
             guide_changed.rects["cCounter"].to_array(),
-            [1321, 260, 376, 56]
+            [1321, 152, 376, 56]
         );
     }
 
@@ -4666,8 +5028,8 @@ mod tests {
         let monitor = (1920, 1080);
         let specs = all_specs((384, 16384), monitor);
         let game = boat_game(monitor);
-        let mut base = default_boat_flow();
-        let pie_lock = lock_token(
+        let mut base = boat_flow_with_pie_in_right_bottom();
+        lock_token(
             &mut base,
             "pie",
             monitor,
@@ -4675,25 +5037,27 @@ mod tests {
             &specs,
             ProjectorLayout::Auto,
         );
-        let mut pie = token_mut(&mut base, "pie").clone();
-        pie.locks.position = true;
-        pie.lock_rect = Some(pie_lock.lock_rect);
-        pie.lock_output = Some(pie_lock.lock_output);
+        let pie = token_mut(&mut base, "pie").clone();
 
-        // Move piePercent beside cCounter: both following rows shift below pie.
+        // Move piePercent beside cCounter in right-top; middle stays centered
+        // and the fixed pie stays put.
         let mut flow = base.clone();
         flow.zones.insert(
-            "right".to_string(),
+            "right-top".to_string(),
+            vec![vec![
+                FlowToken::widget("cCounter"),
+                FlowToken::widget("piePercent"),
+            ]],
+        );
+        flow.zones.insert(
+            "right-middle".to_string(),
             vec![
-                vec![
-                    FlowToken::widget("cCounter"),
-                    FlowToken::widget("piePercent"),
-                ],
                 vec![FlowToken::widget("eCounter")],
                 vec![FlowToken::widget("coords")],
-                vec![pie.clone()],
             ],
         );
+        flow.zones
+            .insert("right-bottom".to_string(), vec![vec![pie.clone()]]);
         let layout = compute_flow_layout(
             "test",
             monitor,
@@ -4702,26 +5066,32 @@ mod tests {
             &flow,
             ProjectorLayout::Auto,
         );
-        assert_eq!(layout.rects["cCounter"].to_array(), [1321, 260, 376, 56]);
-        assert_eq!(layout.rects["piePercent"].to_array(), [1721, 164, 88, 248]);
-        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 820, 184, 56]);
-        assert_eq!(layout.rects["coords"].to_array(), [1321, 900, 424, 38]);
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 482, 319, 338]);
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1721, 56, 88, 248]);
+        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 481, 184, 56]);
+        assert_eq!(layout.rects["coords"].to_array(), [1321, 561, 424, 38]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 731, 319, 338]);
 
-        // Move piePercent beside eCounter: overflow rescue moves cCounter up 10.
+        // Move piePercent beside eCounter: the following coords row shifts
+        // below the expanded row without touching the fixed pie.
         let mut flow = base.clone();
         flow.zones.insert(
-            "right".to_string(),
+            "right-top".to_string(),
+            vec![vec![FlowToken::widget("cCounter")]],
+        );
+        flow.zones.insert(
+            "right-middle".to_string(),
             vec![
-                vec![FlowToken::widget("cCounter")],
                 vec![
                     FlowToken::widget("eCounter"),
                     FlowToken::widget("piePercent"),
                 ],
                 vec![FlowToken::widget("coords")],
-                vec![pie],
             ],
         );
+        flow.zones
+            .insert("right-bottom".to_string(), vec![vec![pie]]);
         let layout = compute_flow_layout(
             "test",
             monitor,
@@ -4730,11 +5100,12 @@ mod tests {
             &flow,
             ProjectorLayout::Auto,
         );
-        assert_eq!(layout.rects["cCounter"].to_array(), [1321, 154, 376, 56]);
-        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 330, 184, 56]);
-        assert_eq!(layout.rects["piePercent"].to_array(), [1529, 234, 88, 248]);
-        assert_eq!(layout.rects["coords"].to_array(), [1321, 820, 424, 38]);
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 482, 319, 338]);
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
+        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 481, 184, 56]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1529, 385, 88, 248]);
+        assert_eq!(layout.rects["coords"].to_array(), [1321, 657, 424, 38]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 731, 319, 338]);
     }
 
     #[test]
@@ -4759,8 +5130,8 @@ mod tests {
             &flow,
             ProjectorLayout::Auto,
         );
-        assert_eq!(layout.rects["pie"].to_array(), [1321, 482, 319, 338]);
-        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 527, 88, 248]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 487, 88, 248]);
     }
 
     #[test]
@@ -4804,7 +5175,7 @@ mod tests {
         invalid.left_x = f64::NAN;
         assert!(validate_flow(&invalid).is_err());
         let mut invalid = flow.clone();
-        invalid.zones.get_mut("left").unwrap()[0][0].lock_rect = Some(FlowLockRect {
+        invalid.zones.get_mut("left-middle").unwrap()[0][0].lock_rect = Some(FlowLockRect {
             x: 0.0,
             y: 0.0,
             w: 0.0,
@@ -4989,7 +5360,7 @@ mod tests {
         assert_eq!(tall_layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
         assert_eq!(
             tall_layout.rects["piePercent"].to_array(),
-            [1664, 527, 88, 248]
+            [1664, 487, 88, 248]
         );
 
         let wide = centered_game(monitor, (1920.0, 420.0));
@@ -5052,9 +5423,9 @@ mod tests {
         );
         let forced_wide = auto_flow(&names, monitor, Some(tall), ProjectorLayout::AboveBelow);
         assert!(forced_wide.zones.contains_key("top-left"));
-        assert!(!forced_wide.zones.contains_key("left"));
+        assert!(!forced_wide.zones.contains_key("left-middle"));
         let forced_tall = auto_flow(&names, monitor, Some(wide), ProjectorLayout::LeftRight);
-        assert!(forced_tall.zones.contains_key("left"));
+        assert!(forced_tall.zones.contains_key("left-middle"));
         assert!(!forced_tall.zones.contains_key("top-left"));
     }
 
@@ -5066,9 +5437,9 @@ mod tests {
 
         let only_percent = vec!["piePercent".to_string()];
         let flow = auto_flow(&only_percent, monitor, Some(tall), ProjectorLayout::Auto);
-        assert!(!flow.zones.contains_key("left"));
+        assert!(!flow.zones.contains_key("left-middle"));
         assert_eq!(
-            flow.zones["right"][0]
+            flow.zones["right-middle"][0]
                 .iter()
                 .map(|token| token.widget.as_str())
                 .collect::<Vec<_>>(),
@@ -5086,7 +5457,7 @@ mod tests {
         let flow = auto_flow(&mixed, monitor, Some(tall), ProjectorLayout::Auto);
         assert_eq!(
             flow.zones
-                .get("left")
+                .get("left-middle")
                 .unwrap()
                 .iter()
                 .flatten()
@@ -5095,7 +5466,7 @@ mod tests {
             ["eyeZoom"]
         );
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-middle"]
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -5103,12 +5474,20 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>(),
-            vec![vec!["pie", "piePercent"], vec!["customClock"]]
+            vec![vec!["pie", "piePercent"]]
+        );
+        assert_eq!(
+            flow.zones["left-top"][0]
+                .iter()
+                .map(|token| token.widget.as_str())
+                .collect::<Vec<_>>(),
+            ["customClock"]
         );
 
         let without_eye = vec!["pie".to_string()];
         let flow = auto_flow(&without_eye, monitor, Some(tall), ProjectorLayout::Auto);
-        assert!(!flow.zones.contains_key("left"));
+        assert!(!flow.zones.contains_key("left-middle"));
+        assert_eq!(flow.zones["right-middle"][0][0].widget, "pie");
 
         let above_subset = vec!["piePercent".to_string(), "eyeZoom".to_string()];
         let flow = auto_flow(&above_subset, monitor, Some(wide), ProjectorLayout::Auto);
@@ -5157,7 +5536,7 @@ mod tests {
             tall_layout
                 .placements
                 .iter()
-                .all(|placement| placement.zone == "left" || placement.zone == "right")
+                .all(|placement| SIDE_ZONE_KEYS.contains(&placement.zone.as_str()))
         );
 
         // Saved side zones on a wide/short game migrate to the 2x3 fields.
@@ -5274,7 +5653,7 @@ mod tests {
     fn drop_target_docks_on_token_and_blocks_outside_or_missing() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let flow = default_boat_flow();
+        let flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let pie = placement_rect(&layout, "pie");
         let center_x = pie.x as f64 + pie.w as f64 / 2.0;
@@ -5286,7 +5665,7 @@ mod tests {
                 (center_x - 10.0, pie.y as f64 + 10.0)
             ),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::Before,
             }
@@ -5299,7 +5678,7 @@ mod tests {
                 (center_x + 10.0, pie.y as f64 + 10.0)
             ),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::After,
             }
@@ -5476,12 +5855,12 @@ mod tests {
 
     #[test]
     fn apply_dock_before_after_and_noop_keeps_row() {
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let changed = apply_flow_drop(
             &mut flow,
             "coords",
             &FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::Before,
             },
@@ -5489,18 +5868,22 @@ mod tests {
         .unwrap();
         assert!(changed);
         assert_eq!(
-            flow.zones["right"][2]
+            flow.zones["right-bottom"][0]
                 .iter()
                 .map(|token| token.widget.as_str())
                 .collect::<Vec<_>>(),
             vec!["coords", "pie", "piePercent"]
+        );
+        assert_eq!(
+            flow_token_location(&flow, "coords"),
+            Some(("right-bottom".to_string(), 0, 0))
         );
         let before = flow.zones.clone();
         let changed = apply_flow_drop(
             &mut flow,
             "piePercent",
             &FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::After,
             },
@@ -5512,7 +5895,7 @@ mod tests {
             &mut flow,
             "pie",
             &FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "piePercent".to_string(),
                 side: FlowDropSide::Before,
             },
@@ -5524,7 +5907,7 @@ mod tests {
             &mut flow,
             "piePercent",
             &FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "coords".to_string(),
                 side: FlowDropSide::After,
             },
@@ -5532,7 +5915,7 @@ mod tests {
         .unwrap();
         assert!(changed);
         assert_eq!(
-            flow.zones["right"][2]
+            flow.zones["right-bottom"][0]
                 .iter()
                 .map(|token| token.widget.as_str())
                 .collect::<Vec<_>>(),
@@ -5542,12 +5925,12 @@ mod tests {
 
     #[test]
     fn apply_new_row_reorders_up_and_down_and_clamps() {
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let changed = apply_flow_drop(
             &mut flow,
             "coords",
             &FlowDropTarget::NewRow {
-                zone: "right".to_string(),
+                zone: "right-middle".to_string(),
                 row_index: 0,
             },
         )
@@ -5555,50 +5938,50 @@ mod tests {
         assert!(changed);
         assert_eq!(
             flow_token_location(&flow, "coords"),
-            Some(("right".to_string(), 0, 0))
+            Some(("right-middle".to_string(), 0, 0))
         );
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-middle"]
                 .iter()
                 .map(|row| row[0].widget.as_str())
                 .collect::<Vec<_>>(),
-            vec!["coords", "cCounter", "eCounter", "pie"]
+            vec!["coords", "eCounter"]
         );
         let changed = apply_flow_drop(
             &mut flow,
             "coords",
             &FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 4,
+                zone: "right-middle".to_string(),
+                row_index: 2,
             },
         )
         .unwrap();
         assert!(changed);
         assert_eq!(
             flow_token_location(&flow, "coords"),
-            Some(("right".to_string(), 3, 0))
+            Some(("right-middle".to_string(), 1, 0))
         );
         let changed = apply_flow_drop(
             &mut flow,
             "eCounter",
             &FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 0,
+                zone: "right-middle".to_string(),
+                row_index: 2,
             },
         )
         .unwrap();
         assert!(changed);
         assert_eq!(
             flow_token_location(&flow, "eCounter"),
-            Some(("right".to_string(), 0, 0))
+            Some(("right-middle".to_string(), 1, 0))
         );
         let before = flow.clone();
         let changed = apply_flow_drop(
             &mut flow,
             "coords",
             &FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 3,
+                zone: "right-middle".to_string(),
+                row_index: 1,
             },
         )
         .unwrap();
@@ -5610,35 +5993,35 @@ mod tests {
     fn drop_target_free_canvas_returns_new_row_and_moves_there() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
-        let target = flow_drop_target(&flow, &layout, "eCounter", (1600.0, 960.0));
+        let target = flow_drop_target(&flow, &layout, "eCounter", (1600.0, 1075.0));
         assert_eq!(
             target,
             FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 4,
+                zone: "right-bottom".to_string(),
+                row_index: 1,
             }
         );
         let changed = apply_flow_drop(&mut flow, "eCounter", &target).unwrap();
         assert!(changed);
         assert_eq!(
             flow_token_location(&flow, "eCounter"),
-            Some(("right".to_string(), 3, 0))
+            Some(("right-bottom".to_string(), 1, 0))
         );
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let target = flow_drop_target(&flow, &layout, "eCounter", (1600.0, 20.0));
         assert_eq!(
             target,
             FlowDropTarget::NewRow {
-                zone: "right".to_string(),
+                zone: "right-top".to_string(),
                 row_index: 0,
             }
         );
         apply_flow_drop(&mut flow, "eCounter", &target).unwrap();
         assert_eq!(
             flow_token_location(&flow, "eCounter"),
-            Some(("right".to_string(), 0, 0))
+            Some(("right-top".to_string(), 0, 0))
         );
     }
 
@@ -5647,95 +6030,99 @@ mod tests {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
         let fresh = || {
-            let flow = default_boat_flow();
+            let flow = boat_flow_with_pie_in_right_bottom();
             let layout = layout_for(&flow, monitor, game, (384, 16384));
             (flow, layout)
         };
 
         let (mut flow, layout) = fresh();
+        let e_counter = placement_rect(&layout, "eCounter");
         let coords = placement_rect(&layout, "coords");
         let pie = placement_rect(&layout, "pie");
-        assert_eq!((coords.y + coords.h, pie.y), (458, 482));
-        let target = flow_drop_target(&flow, &layout, "eCounter", (1400.0, 470.0));
+        assert_eq!((e_counter.y + e_counter.h, coords.y), (537, 561));
+        assert_eq!((coords.y + coords.h, pie.y), (599, 731));
+        let target = flow_drop_target(&flow, &layout, "coords", (1400.0, 470.0));
         assert_eq!(
             target,
             FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 3,
+                zone: "right-middle".to_string(),
+                row_index: 0,
             }
         );
-        assert!(apply_flow_drop(&mut flow, "eCounter", &target).unwrap());
+        assert!(apply_flow_drop(&mut flow, "coords", &target).unwrap());
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-middle"]
                 .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|token| token.widget.as_str())
-                        .collect::<Vec<_>>()
-                })
+                .map(|row| row[0].widget.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                vec!["cCounter"],
-                vec!["coords"],
-                vec!["eCounter"],
-                vec!["pie", "piePercent"],
-            ]
+            vec!["coords", "eCounter"]
         );
         assert_eq!(
-            flow_token_location(&flow, "eCounter"),
-            Some(("right".to_string(), 2, 0))
+            flow_token_location(&flow, "coords"),
+            Some(("right-middle".to_string(), 0, 0))
         );
 
         let (mut shifted, shifted_layout) = fresh();
-        let target = flow_drop_target(&shifted, &shifted_layout, "piePercent", (1400.0, 470.0));
+        let target = flow_drop_target(&shifted, &shifted_layout, "piePercent", (1400.0, 550.0));
         assert_eq!(
             target,
             FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 3,
+                zone: "right-middle".to_string(),
+                row_index: 1,
             }
         );
         assert!(apply_flow_drop(&mut shifted, "piePercent", &target).unwrap());
         assert_eq!(
             flow_token_location(&shifted, "piePercent"),
-            Some(("right".to_string(), 3, 0))
+            Some(("right-middle".to_string(), 1, 0))
         );
         assert_eq!(
             flow_token_location(&shifted, "pie"),
-            Some(("right".to_string(), 4, 0))
+            Some(("right-bottom".to_string(), 0, 0))
         );
 
         let (mut flow, layout) = fresh();
-        let target = flow_drop_target(&flow, &layout, "coords", (1400.0, 328.0));
+        let target = flow_drop_target(&flow, &layout, "coords", (1400.0, 100.0));
         assert_eq!(
             target,
             FlowDropTarget::NewRow {
-                zone: "right".to_string(),
+                zone: "right-top".to_string(),
+                row_index: 0,
+            }
+        );
+        assert!(apply_flow_drop(&mut flow, "coords", &target).unwrap());
+        assert_eq!(
+            flow.zones["right-top"]
+                .iter()
+                .map(|row| row[0].widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["coords", "cCounter"]
+        );
+
+        let (mut flow, layout) = fresh();
+        let target = flow_drop_target(&flow, &layout, "coords", (1400.0, 240.0));
+        assert_eq!(
+            target,
+            FlowDropTarget::NewRow {
+                zone: "right-top".to_string(),
                 row_index: 1,
             }
         );
         assert!(apply_flow_drop(&mut flow, "coords", &target).unwrap());
         assert_eq!(
-            flow.zones["right"]
+            flow.zones["right-top"]
                 .iter()
                 .map(|row| row[0].widget.as_str())
                 .collect::<Vec<_>>(),
-            vec!["cCounter", "coords", "eCounter", "pie"]
+            vec!["cCounter", "coords"]
         );
 
         let (flow, layout) = fresh();
         assert_eq!(
-            flow_drop_target(&flow, &layout, "coords", (1400.0, 240.0)),
+            flow_drop_target(&flow, &layout, "coords", (1400.0, 1070.0)),
             FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 0,
-            }
-        );
-        assert_eq!(
-            flow_drop_target(&flow, &layout, "coords", (1400.0, 900.0)),
-            FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 4,
+                zone: "right-bottom".to_string(),
+                row_index: 1,
             }
         );
 
@@ -5753,8 +6140,8 @@ mod tests {
         assert_eq!(
             flow_drop_target(&locked, &locked_layout, "coords", (1400.0, 470.0)),
             FlowDropTarget::NewRow {
-                zone: "right".to_string(),
-                row_index: 3,
+                zone: "right-middle".to_string(),
+                row_index: 0,
             }
         );
     }
@@ -5763,7 +6150,7 @@ mod tests {
     fn drop_target_inside_row_span_docks_beside_and_at_token_center() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let flow = default_boat_flow();
+        let flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
 
         let c_counter = placement_rect(&layout, "cCounter");
@@ -5771,7 +6158,7 @@ mod tests {
         assert_eq!(
             flow_drop_target(&flow, &layout, "coords", (1740.0, row_y)),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-top".to_string(),
                 target_uid: "cCounter".to_string(),
                 side: FlowDropSide::After,
             }
@@ -5782,7 +6169,7 @@ mod tests {
         assert_eq!(
             flow_drop_target(&flow, &layout, "coords", (1650.0, between_tokens_y)),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::After,
             }
@@ -5795,7 +6182,7 @@ mod tests {
         assert_eq!(
             flow_drop_target(&flow, &layout, "coords", pie_center),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::After,
             }
@@ -5809,7 +6196,7 @@ mod tests {
             &mut flow,
             "eyeZoom",
             &FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-top".to_string(),
                 target_uid: "cCounter".to_string(),
                 side: FlowDropSide::After,
             },
@@ -5818,9 +6205,9 @@ mod tests {
         assert!(changed);
         assert_eq!(
             flow_token_location(&flow, "eyeZoom"),
-            Some(("right".to_string(), 0, 1))
+            Some(("right-top".to_string(), 0, 1))
         );
-        assert!(!flow.zones.contains_key("left"));
+        assert!(!flow.zones.contains_key("left-middle"));
 
         let mut wide = default_wide_flow();
         let changed = apply_flow_drop(
@@ -5874,7 +6261,7 @@ mod tests {
                 &mut flow,
                 "cCounter",
                 &FlowDropTarget::NewRow {
-                    zone: "right".to_string(),
+                    zone: "right-top".to_string(),
                     row_index: 0,
                 },
             )
@@ -5882,11 +6269,11 @@ mod tests {
         );
         assert_eq!(flow, before);
 
-        let mut flow2 = default_boat_flow();
-        flow2.zones.get_mut("right").unwrap()[3] = vec![FlowToken::widget("pie")];
+        let mut flow2 = boat_flow_with_pie_in_right_bottom();
+        flow2.zones.get_mut("right-bottom").unwrap()[0] = vec![FlowToken::widget("pie")];
         flow2
             .zones
-            .get_mut("right")
+            .get_mut("right-bottom")
             .unwrap()
             .push(vec![FlowToken::widget("piePercent")]);
         lock_token(
@@ -5915,7 +6302,7 @@ mod tests {
         assert_eq!(
             target,
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::After,
             }
@@ -5936,18 +6323,18 @@ mod tests {
     fn drop_target_gap_priority_over_dock_and_swap() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let mut flow = default_boat_flow();
-        flow.zones.get_mut("right").unwrap()[3][1] = FlowToken::gap("piePercent");
+        let mut flow = boat_flow_with_pie_in_right_bottom();
+        flow.zones.get_mut("right-bottom").unwrap()[0][1] = FlowToken::gap("piePercent");
         ensure_flow_uids(&mut flow);
         let layout = layout_for(&flow, monitor, game, (384, 16384));
-        let gap_uid = flow.zones["right"][3][1].uid.clone().unwrap();
+        let gap_uid = flow.zones["right-bottom"][0][1].uid.clone().unwrap();
         let gap_rect = placement_rect(&layout, &gap_uid);
         let center = (
             gap_rect.x as f64 + gap_rect.w as f64 / 2.0,
             gap_rect.y as f64 + gap_rect.h as f64 / 2.0,
         );
         let expected = FlowDropTarget::Gap {
-            zone: "right".to_string(),
+            zone: "right-bottom".to_string(),
             target_uid: gap_uid.clone(),
         };
         assert_eq!(
@@ -5964,17 +6351,17 @@ mod tests {
             expected
         );
 
-        let mut flow2 = default_boat_flow();
-        flow2.zones.get_mut("left").unwrap()[0][0] = FlowToken::gap("eyeZoom");
+        let mut flow2 = boat_flow_with_pie_in_right_bottom();
+        flow2.zones.get_mut("left-middle").unwrap()[0][0] = FlowToken::gap("eyeZoom");
         ensure_flow_uids(&mut flow2);
         let layout2 = layout_for(&flow2, monitor, game, (384, 16384));
-        let gap_uid2 = flow2.zones["left"][0][0].uid.clone().unwrap();
+        let gap_uid2 = flow2.zones["left-middle"][0][0].uid.clone().unwrap();
         let pie_rect = placement_rect(&layout2, "pie");
         let pointer = (pie_rect.x as f64 + 10.0, pie_rect.y as f64 + 10.0);
         assert_eq!(
             flow_drop_target(&flow2, &layout2, &gap_uid2, pointer),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::Before,
             }
@@ -5989,12 +6376,12 @@ mod tests {
 
     #[test]
     fn apply_gap_fill_moves_widget_swaps_in_gap_and_cleans_rows() {
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".to_string());
         gap.locks.size = true;
-        flow.zones.get_mut("right").unwrap()[3][1] = gap;
-        flow.zones.get_mut("right").unwrap().push(Vec::new());
+        flow.zones.get_mut("right-bottom").unwrap()[0][1] = gap;
+        flow.zones.get_mut("right-bottom").unwrap().push(Vec::new());
         let source_loc = flow_token_location(&flow, "coords").unwrap();
         let target_loc = flow_token_location(&flow, "gap-slot").unwrap();
         let coords = token_mut(&mut flow, "coords");
@@ -6023,7 +6410,7 @@ mod tests {
             &mut flow,
             "coords",
             &FlowDropTarget::Gap {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "gap-slot".to_string(),
             },
         )
@@ -6058,16 +6445,16 @@ mod tests {
         );
         validate_flow(&flow).unwrap();
 
-        let mut flow2 = default_boat_flow();
+        let mut flow2 = boat_flow_with_pie_in_right_bottom();
         let mut gap2 = FlowToken::gap("piePercent");
         gap2.uid = Some("gap2".to_string());
         gap2.locks.size = true;
-        flow2.zones.get_mut("right").unwrap()[3][1] = gap2;
+        flow2.zones.get_mut("right-bottom").unwrap()[0][1] = gap2;
         let changed = apply_flow_drop(
             &mut flow2,
             "eCounter",
             &FlowDropTarget::Gap {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "gap2".to_string(),
             },
         )
@@ -6079,7 +6466,7 @@ mod tests {
         assert_eq!(incoming.widget, "eCounter");
         assert!(incoming.locks.size);
         assert!(incoming.lock_rect.is_none());
-        let source_gap = &flow2.zones["right"][1][0];
+        let source_gap = &flow2.zones["right-middle"][0][0];
         assert_eq!(source_gap.kind, FlowTokenKind::Gap);
         assert_eq!(source_gap.widget, "eCounter");
         assert!(!source_gap.locks.size);
@@ -6088,16 +6475,16 @@ mod tests {
 
     #[test]
     fn apply_gap_fill_rejects_invalid_sources_and_targets() {
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".to_string());
-        flow.zones.get_mut("right").unwrap()[3][1] = gap;
+        flow.zones.get_mut("right-bottom").unwrap()[0][1] = gap;
         let before = flow.clone();
         let err = apply_flow_drop(
             &mut flow,
             "coords",
             &FlowDropTarget::Gap {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "missing".to_string(),
             },
         )
@@ -6108,7 +6495,7 @@ mod tests {
             &mut flow,
             "coords",
             &FlowDropTarget::Gap {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
             },
         )
@@ -6119,7 +6506,7 @@ mod tests {
             &mut flow,
             "gap-slot",
             &FlowDropTarget::Gap {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
             },
         )
@@ -6134,7 +6521,7 @@ mod tests {
             &mut locked,
             "coords",
             &FlowDropTarget::Gap {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "gap-slot".to_string(),
             },
         )
@@ -6147,7 +6534,7 @@ mod tests {
     fn drop_target_shift_swap_and_apply_swaps_tokens() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&flow, monitor, game, (384, 16384));
         let pie_rect = placement_rect(&layout, "pie");
         let pointer = (
@@ -6157,7 +6544,7 @@ mod tests {
         assert_eq!(
             flow_drop_target_with_modifiers(&flow, &layout, "coords", pointer, false),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::After,
             }
@@ -6183,7 +6570,11 @@ mod tests {
         let target_loc = flow_token_location(&flow, "pie").unwrap();
         let source_token = flow.zones[&source_loc.0][source_loc.1][source_loc.2].clone();
         let target_token = flow.zones[&target_loc.0][target_loc.1][target_loc.2].clone();
-        let row_lengths: Vec<usize> = flow.zones["right"].iter().map(Vec::len).collect();
+        let row_lengths: Vec<(String, Vec<usize>)> = flow
+            .zones
+            .iter()
+            .map(|(zone, rows)| (zone.clone(), rows.iter().map(Vec::len).collect()))
+            .collect();
         let changed = apply_flow_drop(
             &mut flow,
             "coords",
@@ -6207,7 +6598,10 @@ mod tests {
             target_token
         );
         assert_eq!(
-            flow.zones["right"].iter().map(Vec::len).collect::<Vec<_>>(),
+            flow.zones
+                .iter()
+                .map(|(zone, rows)| (zone.clone(), rows.iter().map(Vec::len).collect()))
+                .collect::<Vec<_>>(),
             row_lengths
         );
         validate_flow(&flow).unwrap();
@@ -6285,11 +6679,156 @@ mod tests {
     }
 
     #[test]
+    fn drag_reorder_reflows_cleanly_and_guards_locks_and_game() {
+        let monitor = (1920, 1080);
+        let game = boat_game(monitor);
+        let specs = all_specs((384, 16384), monitor);
+        let mut flow = boat_flow_with_pie_in_right_bottom();
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+        let pie = placement_rect(&layout, "pie");
+        let pointer = (pie.x as f64 + 8.0, pie.y as f64 + pie.h as f64 / 2.0);
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "coords", pointer),
+            FlowDropTarget::Dock {
+                zone: "right-bottom".to_string(),
+                target_uid: "pie".to_string(),
+                side: FlowDropSide::Before,
+            }
+        );
+        assert!(
+            apply_flow_drop(
+                &mut flow,
+                "coords",
+                &FlowDropTarget::Dock {
+                    zone: "right-bottom".to_string(),
+                    target_uid: "pie".to_string(),
+                    side: FlowDropSide::Before,
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            flow.zones["right-bottom"][0]
+                .iter()
+                .map(|token| token.widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["coords", "pie", "piePercent"]
+        );
+        validate_flow(&flow).unwrap();
+        let reflowed = layout_for(&flow, monitor, game, (384, 16384));
+        assert!(reflowed.conflicts.is_empty(), "{:?}", reflowed.conflicts);
+        let placed: Vec<FlowRect> = reflowed
+            .placements
+            .iter()
+            .filter(|placement| !placement.unplaced)
+            .map(|placement| placement.rect)
+            .collect();
+        for (index, a) in placed.iter().enumerate() {
+            for b in placed.iter().skip(index + 1) {
+                let overlap_w = ((a.x + a.w).min(b.x + b.w) - a.x.max(b.x)).max(0);
+                let overlap_h = ((a.y + a.h).min(b.y + b.h) - a.y.max(b.y)).max(0);
+                assert_eq!(
+                    overlap_w * overlap_h,
+                    0,
+                    "reordered tokens must not overlap: {a:?} vs {b:?}"
+                );
+            }
+        }
+
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+        let pie = placement_rect(&layout, "pie");
+        let pointer = (pie.x as f64 + 4.0, pie.y as f64 + pie.h as f64 / 2.0);
+        assert_eq!(
+            flow_drop_target(&flow, &layout, "piePercent", pointer),
+            FlowDropTarget::Dock {
+                zone: "right-bottom".to_string(),
+                target_uid: "pie".to_string(),
+                side: FlowDropSide::Before,
+            }
+        );
+        assert!(
+            apply_flow_drop(
+                &mut flow,
+                "piePercent",
+                &FlowDropTarget::Dock {
+                    zone: "right-bottom".to_string(),
+                    target_uid: "pie".to_string(),
+                    side: FlowDropSide::Before,
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            flow.zones["right-bottom"][0]
+                .iter()
+                .map(|token| token.widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["coords", "piePercent", "pie"]
+        );
+
+        lock_token(
+            &mut flow,
+            "pie",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+        let pie = placement_rect(&layout, "pie");
+        let center = (
+            pie.x as f64 + pie.w as f64 / 2.0,
+            pie.y as f64 + pie.h as f64 / 2.0,
+        );
+        assert!(matches!(
+            flow_drop_target_with_modifiers(&flow, &layout, "coords", center, true),
+            FlowDropTarget::Blocked { reason }
+                if reason.contains("cannot be swapped")
+        ));
+
+        let mut with_game = boat_flow_with_pie_in_right_bottom();
+        with_game
+            .zones
+            .get_mut("right-bottom")
+            .unwrap()
+            .push(vec![FlowToken::widget("game")]);
+        ensure_flow_uids(&mut with_game);
+        let layout = layout_for(&with_game, monitor, game, (384, 16384));
+        assert!(matches!(
+            flow_drop_target(&with_game, &layout, "game", (10.0, 10.0)),
+            FlowDropTarget::Blocked { reason } if reason.contains("game band")
+        ));
+        let err = apply_flow_drop(
+            &mut with_game,
+            "game",
+            &FlowDropTarget::NewRow {
+                zone: "right-bottom".to_string(),
+                row_index: 0,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("game band"));
+        let before = with_game.clone();
+        let err = apply_flow_drop(
+            &mut with_game,
+            "coords",
+            &FlowDropTarget::Dock {
+                zone: "right-bottom".to_string(),
+                target_uid: "game".to_string(),
+                side: FlowDropSide::Before,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("game band"));
+        assert_eq!(with_game, before);
+    }
+
+    #[test]
     fn locked_target_dock_validates_side_bounds_and_reports_blocked() {
         let monitor = (1920, 1080);
         let game = boat_game(monitor);
         let specs = all_specs((384, 16384), monitor);
-        let mut flow = default_boat_flow();
+        let mut flow = boat_flow_with_pie_in_right_bottom();
         lock_token(
             &mut flow,
             "pie",
@@ -6308,7 +6847,7 @@ mod tests {
         assert_eq!(
             flow_drop_target_with_modifiers(&flow, &layout, "piePercent", pointer_right, false),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::After,
             }
@@ -6316,7 +6855,7 @@ mod tests {
         assert_eq!(
             flow_drop_target_with_modifiers(&flow, &layout, "piePercent", pointer_left, false),
             FlowDropTarget::Dock {
-                zone: "right".to_string(),
+                zone: "right-bottom".to_string(),
                 target_uid: "pie".to_string(),
                 side: FlowDropSide::After,
             }
@@ -6340,7 +6879,7 @@ mod tests {
         assert!(apply_flow_drop(&mut flow, "coords", &blocked).is_err());
         assert_eq!(flow, before_flow);
 
-        let free = flow_drop_target(&flow, &layout, "coords", (1600.0, 960.0));
+        let free = flow_drop_target(&flow, &layout, "coords", (1600.0, 1075.0));
         assert!(matches!(free, FlowDropTarget::NewRow { .. }), "{free:?}");
 
         let mut flow_left = default_boat_flow();
@@ -6412,8 +6951,11 @@ mod tests {
     fn orientation_migration_roundtrip_and_switched_drop() {
         let lr = default_boat_flow();
         let ab = migrate_flow_to_orientation(&lr, FlowOrientation::AboveBelow);
-        assert!(!ab.zones.contains_key("left"));
-        assert!(!ab.zones.contains_key("right"));
+        assert!(
+            SIDE_ZONE_KEYS
+                .iter()
+                .all(|key| !ab.zones.contains_key(*key))
+        );
         assert!(
             ab.zones
                 .keys()
@@ -6460,6 +7002,20 @@ mod tests {
                 vec![FlowToken::widget("h")],
             ],
         );
+        let lr_multi = migrate_flow_to_orientation(&multi, FlowOrientation::LeftRight);
+        assert_eq!(lr_multi.zones["left-top"][0][0].widget, "a");
+        assert_eq!(lr_multi.zones["left-middle"][0][0].widget, "b");
+        assert_eq!(lr_multi.zones["left-bottom"][0][0].widget, "c");
+        assert_eq!(lr_multi.zones["right-top"][0][0].widget, "d");
+        assert_eq!(lr_multi.zones["right-middle"][0][0].widget, "e");
+        assert_eq!(
+            lr_multi.zones["right-bottom"]
+                .iter()
+                .map(|row| row[0].widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["f", "g", "h"]
+        );
+
         let ab_multi = migrate_flow_to_orientation(&multi, FlowOrientation::AboveBelow);
         assert_eq!(
             ab_multi.zones["top-left"]
@@ -6485,9 +7041,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["g", "h"]
         );
+        let ab_back = migrate_flow_to_orientation(&ab_multi, FlowOrientation::LeftRight);
+        assert_eq!(ab_back.zones["left-top"][0][0].widget, "a");
         assert_eq!(
-            migrate_flow_to_orientation(&ab_multi, FlowOrientation::LeftRight),
-            multi
+            ab_back.zones["left-bottom"]
+                .iter()
+                .map(|row| row[0].widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b", "c"]
+        );
+        assert_eq!(ab_back.zones["right-top"][0][0].widget, "d");
+        assert_eq!(ab_back.zones["right-middle"][0][0].widget, "e");
+        assert_eq!(
+            ab_back.zones["right-bottom"]
+                .iter()
+                .map(|row| row[0].widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["f", "g", "h"]
         );
 
         let monitor = (1920, 1080);
@@ -6550,7 +7120,7 @@ mod tests {
         assert_eq!(
             target,
             FlowDropTarget::Dock {
-                zone: "left".to_string(),
+                zone: "right-top".to_string(),
                 target_uid: "cCounter".to_string(),
                 side: FlowDropSide::Before,
             }
@@ -6561,7 +7131,7 @@ mod tests {
             wide_flow
                 .zones
                 .keys()
-                .all(|key| key == "left" || key == "right")
+                .all(|key| SIDE_ZONE_KEYS.contains(&key.as_str()))
         );
         for uid in ["cCounter", "eCounter", "coords", "pie", "piePercent"] {
             assert!(
@@ -6571,7 +7141,7 @@ mod tests {
         }
         assert_eq!(
             flow_token_location(&wide_flow, "coords"),
-            Some(("left".to_string(), 0, 0))
+            Some(("right-top".to_string(), 0, 0))
         );
         validate_flow(&wide_flow).unwrap();
     }
@@ -6854,24 +7424,28 @@ mod tests {
         assert!(token_mut(&mut flow, "cCounter").size.is_none());
         assert!(!reset_flow_token_size(&mut flow, "cCounter").unwrap());
         let natural = placement_rect(&layout_for(&flow, monitor, game, window), "cCounter");
-        assert_eq!(natural.to_array(), [1321, 260, 376, 56]);
+        assert_eq!(natural.to_array(), [1321, 152, 376, 56]);
         assert!(reset_flow_token_size(&mut flow, "missing").is_err());
 
-        let mut gap_flow = default_boat_flow();
+        let mut gap_flow = boat_flow_with_pie_in_right_bottom();
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".to_string());
         gap.size = Some(FlowSize { w: 88.0, h: 248.0 });
-        gap_flow.zones.get_mut("right").unwrap()[3][1] = gap;
+        gap_flow.zones.get_mut("right-bottom").unwrap()[0][1] = gap;
         let gap_layout = layout_for(&gap_flow, monitor, game, window);
         assert_eq!(
             resize_flow_token(&mut gap_flow, &gap_layout, "gap-slot", (100.0, 100.0)).unwrap_err(),
             "Only widgets can be resized."
         );
-        gap_flow.zones.get_mut("right").unwrap()[3][1].locks.size = true;
+        gap_flow.zones.get_mut("right-bottom").unwrap()[0][1]
+            .locks
+            .size = true;
         assert!(reset_flow_token_size(&mut gap_flow, "gap-slot").is_err());
-        gap_flow.zones.get_mut("right").unwrap()[3][1].locks.size = false;
+        gap_flow.zones.get_mut("right-bottom").unwrap()[0][1]
+            .locks
+            .size = false;
         assert!(reset_flow_token_size(&mut gap_flow, "gap-slot").unwrap());
-        assert!(gap_flow.zones["right"][3][1].size.is_none());
+        assert!(gap_flow.zones["right-bottom"][0][1].size.is_none());
     }
 
     #[test]
@@ -6882,19 +7456,19 @@ mod tests {
         let specs = all_specs(window, monitor);
         let expected_size = FlowSize { w: 470.0, h: 70.0 };
 
-        let mut gap_flow = default_boat_flow();
+        let mut gap_flow = boat_flow_with_pie_in_right_bottom();
         let layout = layout_for(&gap_flow, monitor, game, window);
         assert!(resize_flow_token(&mut gap_flow, &layout, "cCounter", (470.0, 60.0)).unwrap());
         let mut gap = FlowToken::gap("piePercent");
         gap.uid = Some("gap-slot".to_string());
-        gap_flow.zones.get_mut("right").unwrap()[3][1] = gap;
+        gap_flow.zones.get_mut("right-bottom").unwrap()[0][1] = gap;
         let source = flow_token_location(&gap_flow, "cCounter").unwrap();
         assert!(
             apply_flow_drop(
                 &mut gap_flow,
                 "cCounter",
                 &FlowDropTarget::Gap {
-                    zone: "right".to_string(),
+                    zone: "right-bottom".to_string(),
                     target_uid: "gap-slot".to_string(),
                 },
             )
@@ -7068,7 +7642,7 @@ mod tests {
             ProjectorLayout::Auto,
         );
         flow.zones
-            .get_mut("right")
+            .get_mut("right-middle")
             .unwrap()
             .insert(0, vec![FlowToken::widget("cCounter")]);
         ensure_flow_uids(&mut flow);
@@ -7124,7 +7698,7 @@ mod tests {
             ProjectorLayout::Auto,
         );
         flow.zones
-            .get_mut("right")
+            .get_mut("right-middle")
             .unwrap()
             .insert(1, vec![FlowToken::widget("cCounter")]);
         ensure_flow_uids(&mut flow);
@@ -7141,5 +7715,283 @@ mod tests {
         let c_counter = FRect::from_flow(layout.rects["cCounter"]);
         let pie = FRect::from_flow(layout.rects["pie"]);
         assert!(!intersects(c_counter, pie));
+    }
+    #[test]
+    fn left_right_side_zones_use_vertical_thirds_and_fixed_widget_slots() {
+        let monitor = (1920, 1080);
+        let game = boat_game(monitor);
+        let specs = all_specs((384, 16384), monitor);
+        let flow = auto_flow(&all_names(), monitor, Some(game), ProjectorLayout::Auto);
+        assert_eq!(flow.zones["left-middle"][0][0].widget, "eyeZoom");
+        assert_eq!(flow.zones["right-top"][0][0].widget, "cCounter");
+        assert_eq!(
+            flow.zones["right-middle"]
+                .iter()
+                .map(|row| row
+                    .iter()
+                    .map(|token| token.widget.as_str())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec!["eCounter"], vec!["coords"], vec!["pie", "piePercent"]]
+        );
+        assert!(!flow.zones.contains_key("right-bottom"));
+        let layout = compute_flow_layout(
+            "tall",
+            monitor,
+            Some(game),
+            &specs,
+            &flow,
+            ProjectorLayout::Auto,
+        );
+        assert_eq!(layout.metrics.orientation, FlowOrientation::LeftRight);
+        assert!(layout.metrics.guided);
+        assert_eq!(
+            layout.metrics.zones["left-top"].to_array(),
+            [0, 0, 768, 360]
+        );
+        assert_eq!(
+            layout.metrics.zones["left-middle"].to_array(),
+            [0, 360, 768, 360]
+        );
+        assert_eq!(
+            layout.metrics.zones["left-bottom"].to_array(),
+            [0, 720, 768, 360]
+        );
+        assert_eq!(
+            layout.metrics.zones["right-top"].to_array(),
+            [1152, 0, 768, 360]
+        );
+        assert_eq!(
+            layout.metrics.zones["right-middle"].to_array(),
+            [1152, 360, 768, 360]
+        );
+        assert_eq!(
+            layout.metrics.zones["right-bottom"].to_array(),
+            [1152, 720, 768, 360]
+        );
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        for placement in &layout.placements {
+            assert!(
+                SIDE_ZONE_KEYS.contains(&placement.zone.as_str()),
+                "{placement:?}"
+            );
+        }
+        assert_eq!(layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
+        assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
+        assert_eq!(layout.rects["eCounter"].to_array(), [1321, 300, 184, 56]);
+        assert_eq!(layout.rects["coords"].to_array(), [1321, 380, 424, 38]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
+        assert_eq!(layout.rects["piePercent"].to_array(), [1664, 487, 88, 248]);
+    }
+
+    #[test]
+    fn legacy_left_right_flow_migrates_to_side_zones_without_losing_widgets() {
+        let monitor = (1920, 1080);
+        let game = boat_game(monitor);
+        let specs = all_specs((384, 16384), monitor);
+        let legacy = ProjectorFlow {
+            zones: BTreeMap::from([
+                ("left".to_string(), vec![vec![FlowToken::widget("eyeZoom")]]),
+                (
+                    "right".to_string(),
+                    vec![
+                        vec![FlowToken::widget("cCounter")],
+                        vec![FlowToken::widget("eCounter")],
+                        vec![FlowToken::widget("coords")],
+                        vec![FlowToken::widget("pie"), FlowToken::widget("piePercent")],
+                    ],
+                ),
+            ]),
+            ..ProjectorFlow::default()
+        };
+        let layout = compute_flow_layout(
+            "test",
+            monitor,
+            Some(game),
+            &specs,
+            &legacy,
+            ProjectorLayout::Auto,
+        );
+        assert_eq!(layout.metrics.orientation, FlowOrientation::LeftRight);
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        for placement in &layout.placements {
+            assert!(
+                SIDE_ZONE_KEYS.contains(&placement.zone.as_str()),
+                "{placement:?}"
+            );
+        }
+        for (uid, zone) in [
+            ("eyeZoom", "left-middle"),
+            ("cCounter", "right-top"),
+            ("eCounter", "right-middle"),
+            ("coords", "right-middle"),
+            ("pie", "right-middle"),
+            ("piePercent", "right-middle"),
+        ] {
+            let placement = layout
+                .placements
+                .iter()
+                .find(|placement| placement.uid.as_deref() == Some(uid))
+                .unwrap_or_else(|| panic!("lost token {uid}"));
+            assert_eq!(placement.zone, zone, "{uid}");
+        }
+        assert_eq!(layout.rects["eyeZoom"].to_array(), [77, 135, 616, 810]);
+        assert_eq!(layout.rects["cCounter"].to_array(), [1321, 152, 376, 56]);
+        assert_eq!(layout.rects["pie"].to_array(), [1321, 442, 319, 338]);
+    }
+
+    #[test]
+    fn side_area_protrusion_is_allowed_cross_area_avoidance_and_conflict_work() {
+        let monitor = (1920, 1080);
+        let game = boat_game(monitor);
+        let specs = all_specs((384, 16384), monitor);
+
+        let flow = default_boat_flow();
+        let layout = compute_flow_layout(
+            "test",
+            monitor,
+            Some(game),
+            &specs,
+            &flow,
+            ProjectorLayout::Auto,
+        );
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        let eye_zone = layout.metrics.zones["left-middle"];
+        let eye = layout.rects["eyeZoom"];
+        assert!(eye.y < eye_zone.y, "eyeZoom protrudes above left-middle");
+        assert!(
+            eye.y + eye.h > eye_zone.y + eye_zone.h,
+            "eyeZoom protrudes below left-middle"
+        );
+
+        let mut flow = boat_flow_with_pie_in_right_bottom();
+        flow.zones.insert(
+            "right-middle".to_string(),
+            vec![vec![FlowToken::widget("eCounter")]],
+        );
+        token_mut(&mut flow, "eCounter").size = Some(FlowSize { w: 184.0, h: 350.0 });
+        let layout = compute_flow_layout(
+            "test",
+            monitor,
+            Some(game),
+            &specs,
+            &flow,
+            ProjectorLayout::Auto,
+        );
+        assert!(layout.conflicts.is_empty(), "{:?}", layout.conflicts);
+        let e_rect = layout.rects["eCounter"];
+        let pie_rect = layout.rects["pie"];
+        assert_eq!(
+            layout
+                .placements
+                .iter()
+                .find(|placement| placement.uid.as_deref() == Some("eCounter"))
+                .unwrap()
+                .zone,
+            "right-middle"
+        );
+        assert_eq!(
+            layout
+                .placements
+                .iter()
+                .find(|placement| placement.uid.as_deref() == Some("pie"))
+                .unwrap()
+                .zone,
+            "right-bottom"
+        );
+        assert!(!intersects(
+            FRect::from_flow(e_rect),
+            FRect::from_flow(pie_rect)
+        ));
+        assert_eq!(
+            pie_rect.y as f64,
+            e_rect.y as f64 + e_rect.h as f64 + layout.metrics.gap_px
+        );
+
+        let mut flow = default_shared_flow();
+        lock_token(
+            &mut flow,
+            "cCounter",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        lock_token(
+            &mut flow,
+            "eCounter",
+            monitor,
+            game,
+            &specs,
+            ProjectorLayout::Auto,
+        );
+        let c_lock = token_mut(&mut flow, "cCounter").lock_rect.unwrap();
+        let c_output = token_mut(&mut flow, "cCounter").lock_output.clone();
+        let e = token_mut(&mut flow, "eCounter");
+        e.lock_rect = Some(c_lock);
+        e.lock_output = c_output;
+        let layout = compute_flow_layout(
+            "test",
+            monitor,
+            Some(game),
+            &specs,
+            &flow,
+            ProjectorLayout::Auto,
+        );
+        assert!(layout.conflicts.iter().any(|conflict| {
+            conflict.kind == FlowConflictKind::Overlap
+                && conflict.other_zone.is_some()
+                && conflict.other_zone.as_deref() != Some(conflict.zone.as_str())
+        }));
+    }
+
+    #[test]
+    fn side_zone_drop_targets_and_new_rows_map_across_areas() {
+        let monitor = (1920, 1080);
+        let game = boat_game(monitor);
+        let mut flow = boat_flow_with_pie_in_right_bottom();
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+        let target = flow_drop_target(&flow, &layout, "piePercent", (1400.0, 550.0));
+        assert_eq!(
+            target,
+            FlowDropTarget::NewRow {
+                zone: "right-middle".to_string(),
+                row_index: 1,
+            }
+        );
+        assert!(apply_flow_drop(&mut flow, "piePercent", &target).unwrap());
+        assert_eq!(
+            flow_token_location(&flow, "piePercent"),
+            Some(("right-middle".to_string(), 1, 0))
+        );
+        assert_eq!(
+            flow.zones["right-middle"]
+                .iter()
+                .map(|row| row[0].widget.as_str())
+                .collect::<Vec<_>>(),
+            vec!["eCounter", "piePercent", "coords"]
+        );
+        assert_eq!(
+            flow_token_location(&flow, "pie"),
+            Some(("right-bottom".to_string(), 0, 0))
+        );
+
+        let mut flow = boat_flow_with_pie_in_right_bottom();
+        let layout = layout_for(&flow, monitor, game, (384, 16384));
+        let target = flow_drop_target(&flow, &layout, "cCounter", (1400.0, 1078.0));
+        assert_eq!(
+            target,
+            FlowDropTarget::NewRow {
+                zone: "right-bottom".to_string(),
+                row_index: 1,
+            }
+        );
+        assert!(apply_flow_drop(&mut flow, "cCounter", &target).unwrap());
+        assert_eq!(
+            flow_token_location(&flow, "cCounter"),
+            Some(("right-bottom".to_string(), 1, 0))
+        );
+        assert!(!flow.zones.contains_key("right-top"));
+        validate_flow(&flow).unwrap();
     }
 }
