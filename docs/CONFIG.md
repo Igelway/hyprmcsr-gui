@@ -500,11 +500,26 @@ has its own title bar so it can be moved and resized on its own, and it is a
 normal window, not always-on-top. A custom widget created in the region picker
 starts unchecked; enable it in the checklist and it joins the automatic layout
 until a drag in the projector editor pins it. Opening it again focuses the existing window
-instead of opening a second one. Drag widgets to move them, drag a corner
-handle or type a width/height to change the output size. Outside manual mode
-resizing keeps the widget's current width:height ratio; in manual mode it does
-so while **Lock aspect ratio** is checked and resizes both axes independently
-otherwise. It never edits `src` (the crop); it only changes the output
+instead of opening a second one. In tile mode the preview is an ordered token
+flow: each side column or above/below field stores rows of widget tokens in its
+zone order, and that order drives the fixed-slot flow layout. Drag a tile onto
+another tile to insert it before or after the target (the pointer half picks
+the side) or onto free space to insert a new row; the other tiles reflow in the
+live preview without overlaps. Drag onto a gap token to fill it, which leaves a
+gap of the dragged widget's footprint at the source. Shift-drag onto another
+tile swaps the two token positions (rows and companions stay intact). Dragging
+onto free space or another tile never mutates a position-locked token: locked
+tiles cannot be dragged or swapped, locked targets still accept a valid side
+dock, `game` stays fixed, and invalid or locked targets show a blocked preview
+with the reason. Esc cancels an in-progress drag. The resulting order, gaps,
+locks and token sizes are stored per mode in the mode's `flow` and saved with
+the mode (the mode's `widgets` list is kept in the same flow order), so they
+survive save/reload and stay independent across modes; a mode without a stored
+flow keeps using the automatic token flow. Drag widgets to move them in manual
+mode, drag a corner handle or type a width/height to change the output size.
+Outside manual mode resizing keeps the widget's current width:height ratio; in
+manual mode it does so while **Lock aspect ratio** is checked and resizes both
+axes independently otherwise. It never edits `src` (the crop); it only changes the output
 size, which is stored as an explicit `size` in 1-pixel steps (the viewer can
 draw fractional magnification). `game` is shown as a fixed, centred widget and
 cannot be moved or resized; its size follows the mode geometry. Every other

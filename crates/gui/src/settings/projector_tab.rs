@@ -722,9 +722,12 @@ fn sync_widgets_from_flow(draft: &mut ModeDraft) {
             }
         }
     }
-    let order = draft.available_widgets();
     let mut widgets = Vec::new();
     let mut seen = Vec::new();
+    if let Some(game) = old_by_name.get("game") {
+        seen.push(game.name.clone());
+        widgets.push(game.clone());
+    }
     for name in flow_widget_names {
         if seen.contains(&name) {
             continue;
@@ -748,7 +751,6 @@ fn sync_widgets_from_flow(draft: &mut ModeDraft) {
             widgets.push(existing.clone());
         }
     }
-    sort_widgets(&order, &mut widgets);
     draft.widgets = widgets;
 }
 
@@ -10791,6 +10793,144 @@ mod tests {
         assert_eq!(
             projector_flow::flow_token_location(flow, "coords"),
             Some(("right".into(), 0, 1))
+        );
+    }
+
+    #[test]
+    fn flow_drag_reorder_persists_per_mode_syncs_widgets_and_reloads() {
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", flow_boat_mode()),
+            ("tall", flow_boat_mode()),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let monitors = flow_monitors();
+        let mut shared = Shared::default();
+        assert!(tab.mode_drafts["tall"].flow.is_none());
+        assert!(!tab.mode_drafts["tall"].dirty);
+
+        let layout = tab
+            .preview_flow_layout(&data, &monitors, &tab.mode_drafts["boat"])
+            .unwrap();
+        let c_counter = placement_rect(&layout, "cCounter");
+        let pointer = [
+            c_counter.x as f64 + c_counter.w as f64 / 2.0 + 8.0,
+            c_counter.y as f64 + 10.0,
+        ];
+        let _ = update(
+            &mut tab,
+            Message::FlowDragHover {
+                uid: "coords".into(),
+                pointer,
+            },
+            &mut data,
+            &mut shared,
+        );
+        let preview = tab.flow_drag_preview.as_ref().expect("reorder preview");
+        assert_eq!(
+            preview.target,
+            projector_flow::FlowDropTarget::Dock {
+                zone: "right".into(),
+                target_uid: "cCounter".into(),
+                side: projector_flow::FlowDropSide::After,
+            }
+        );
+        assert!(
+            preview.proposal.contains_key("coords") && preview.proposal.contains_key("cCounter"),
+            "the drag proposal reflows the target row and the dragged tile"
+        );
+
+        let _ = update(
+            &mut tab,
+            Message::FlowTokenDrop {
+                uid: "coords".into(),
+                pointer,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"]
+            .flow
+            .as_ref()
+            .expect("drag reorder materializes the flow")
+            .clone();
+        assert_eq!(
+            projector_flow::flow_token_location(&flow, "coords"),
+            Some(("right".into(), 0, 1))
+        );
+        assert_eq!(
+            projector_flow::flow_token_location(&flow, "cCounter"),
+            Some(("right".into(), 0, 0))
+        );
+        projector_flow::validate_flow(&flow).unwrap();
+        let expected_order = [
+            "game",
+            "eyeZoom",
+            "cCounter",
+            "coords",
+            "eCounter",
+            "pie",
+            "piePercent",
+        ];
+        assert_eq!(
+            tab.mode_drafts["boat"].widget_names(),
+            expected_order,
+            "the synced widget list follows the new flow order"
+        );
+        assert!(tab.mode_drafts["tall"].flow.is_none());
+        assert!(!tab.mode_drafts["tall"].dirty);
+
+        let reflowed = tab
+            .preview_flow_layout(&data, &monitors, &tab.mode_drafts["boat"])
+            .unwrap();
+        assert!(reflowed.conflicts.is_empty(), "{:?}", reflowed.conflicts);
+        let coords = reflowed
+            .placements
+            .iter()
+            .find(|placement| placement.uid.as_deref() == Some("coords"))
+            .expect("coords placed");
+        let c_counter = reflowed
+            .placements
+            .iter()
+            .find(|placement| placement.uid.as_deref() == Some("cCounter"))
+            .expect("cCounter placed");
+        assert_eq!(coords.row_index, c_counter.row_index);
+        assert_eq!((coords.col_index, c_counter.col_index), (1, 0));
+
+        let saved = save(&mut tab, &mut data);
+        assert!(saved.busy, "{}", saved.error_text());
+        let persisted = data.config.as_ref().unwrap().mode_switch.modes["boat"]
+            .projector
+            .as_ref()
+            .unwrap();
+        assert_eq!(persisted.flow, Some(flow.clone()));
+        assert_eq!(
+            persisted
+                .widgets
+                .iter()
+                .map(|widget| widget.name.as_str())
+                .collect::<Vec<_>>(),
+            expected_order
+        );
+        assert!(
+            data.config.as_ref().unwrap().mode_switch.modes["tall"]
+                .projector
+                .as_ref()
+                .is_none_or(|setup| setup.flow.is_none()),
+            "the reorder stays scoped to the edited mode"
+        );
+
+        let mut reloaded = Tab::default();
+        reloaded.sync(&data.config);
+        assert_eq!(reloaded.mode_drafts["boat"].flow, Some(flow));
+        assert_eq!(reloaded.mode_drafts["boat"].widget_names(), expected_order);
+        let reloaded_layout = reloaded
+            .preview_flow_layout(&data, &monitors, &reloaded.mode_drafts["boat"])
+            .unwrap();
+        assert_eq!(
+            placement_rect(&reloaded_layout, "coords"),
+            placement_rect(&reflowed, "coords")
         );
     }
 
