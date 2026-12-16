@@ -306,9 +306,8 @@ separate **Settings** window. The main window has two states of the same window:
   buttons on the right (hover: "Check for updates", "Settings"), one Start
   button, and quick-launch tiles. There is no large title/subtitle.
 - **Running**: the same window becomes a small floating window on its current
-  monitor, with the profile colour stripe, status dot and profile name, an
-  optional current-mode suffix (`· boat-eye` when the daemon reports a mode),
-  Stop, and the quick-launch bar. The expand control shows the full window
+  monitor, with the profile colour stripe, status dot and profile name, Stop,
+  and the quick-launch bar. The expand control shows the full window
   again; there profile selection, Check for updates and Settings are visible but
   locked, with the hint "Stop the session to change settings". Settings,
   update checks and profile switching are rejected in the message handlers too,
@@ -322,12 +321,14 @@ names (for example `Ninjabrain-Bot` → `NB`, `NinjaLink` → `NL`, `modcheck` �
 and hovering shows the full name and repo. The full stopped/expanded window
 (width 900, fitted heights about 400/350) always shows the complete quick-launch
 card with all tiles. The **compact running window** (height 66) has three
-persisted bar states that also select its fitted width: **Expanded** (670, all
-tiles), **Collapsed** (440, Minecraft plus a `+N` counter that reveals the
-tiles) and **Hidden** (320, only the Minecraft tile; the mode suffix is hidden
-too, matching the mockup). Hidden has no inline restore control; choose another
-state in Settings → System (or stop the session first). Only one Start/Stop
-action is offered at a time.
+persisted bar states that also select its fitted width (adjusted to the profile
+name): **Expanded** (all tiles), **Collapsed** (default; Minecraft plus a `+N`
+counter that reveals the tiles) and **Hidden** (only the Minecraft tile). A new
+session starts with the bar collapsed; when opened to Expanded in the compact
+window it folds back to Collapsed after 5 seconds. Hidden has no inline restore
+control; choose another state in Settings → System (or stop the session first).
+Only one Start/Stop action is offered at a time. The full window cannot be
+resized smaller than its layout (900×400 stopped, 900×350 running-expanded).
 
 The Settings window has Profile, Modes, Input, Programs, Monitors, Tools &
 Repos, Advanced and System tabs. The Advanced tab is always available and holds
@@ -347,10 +348,10 @@ While a session is running, profile switching and all profile editing are
 locked in both the GUI and the daemon. Stop the session to edit. The main
 window's compact/expanded choice and the compact quick-launch bar state live in
 `$XDG_CONFIG_HOME/hyprmcsr/gui.json` (`compact_main_window`, default `true`;
-`quick_launch_bar`, default `"expanded"`) and can also be changed in the System
+`quick_launch_bar`, default `"collapsed"`) and can also be changed in the System
 tab's **Main window** card. The compact running window floats on its current
 monitor through the existing Hyprland IPC helpers (no new monitor role), uses a
-fixed non-resizable size fitted to the bar state and profile/mode, and restores
+fixed non-resizable size fitted to the bar state and profile name, and restores
 the configured `float_window` behaviour when the session stops. On Hyprland
 (Lua IPC) the compact running window gets a runtime rule disabling Hyprland's
 own border and shadow so the app's rounded frame stays clean even with square

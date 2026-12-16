@@ -251,7 +251,7 @@ impl Default for GuiSettings {
             float_window: false,
             stop_daemon_on_exit: true,
             compact_main_window: true,
-            quick_launch_bar: QuickLaunchBar::Expanded,
+            quick_launch_bar: QuickLaunchBar::Collapsed,
         }
     }
 }
@@ -376,12 +376,12 @@ pub fn configure_main_window(floating: bool, size: Option<(u32, u32)>) {
         };
         if floating {
             if let Some((width, height)) = size {
-                // The compositor may still be processing the fresh min/max
-                // hints from winit when this thread starts. Retry the exact
-                // resize briefly until Hyprland reports the requested size.
-                for _ in 0..10 {
+                // The compositor may still be processing the relaxed min/max
+                // hints (and a previous layout's size) when this thread
+                // starts. Retry until Hyprland reports the requested size.
+                for _ in 0..60 {
                     let _ = hypr.resize_window(&client.address, width, height);
-                    std::thread::sleep(Duration::from_millis(40));
+                    std::thread::sleep(Duration::from_millis(50));
                     let matches = hypr
                         .clients()
                         .ok()
@@ -440,10 +440,10 @@ mod tests {
     }
 
     #[test]
-    fn main_window_defaults_to_compact_with_an_expanded_bar() {
+    fn main_window_defaults_to_compact_with_a_collapsed_bar() {
         let settings = GuiSettings::default();
         assert!(settings.compact_main_window);
-        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Expanded);
+        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Collapsed);
     }
 
     #[test]
@@ -467,6 +467,6 @@ mod tests {
         assert!(settings.float_window);
         assert!(!settings.stop_daemon_on_exit);
         assert!(settings.compact_main_window);
-        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Expanded);
+        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Collapsed);
     }
 }

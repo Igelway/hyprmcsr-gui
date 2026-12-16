@@ -112,7 +112,7 @@ back to its default when missing.
 | `float_window` | `false` | Ask Hyprland to float all hyprmcsr windows |
 | `stop_daemon_on_exit` | `true` | Stop the profile daemon when the main window closes |
 | `compact_main_window` | `true` | Present the main window compact/floating during a run; toggling expand/collapse in the running window saves this |
-| `quick_launch_bar` | `"expanded"` | Compact running bar state; the fitted compact width (height 66) follows the profile name and visible mode suffix: `"expanded"`, `"collapsed"` or `"hidden"` (mockup `teams · boat-eye`: 670 / 438 / 310) |
+| `quick_launch_bar` | `"collapsed"` | Compact running bar state; the fitted compact width (height 66) follows the profile name: `"expanded"`, `"collapsed"` or `"hidden"` (mockup profile `teams`: 605 / 373 / 310). A new session starts collapsed; an expanded compact bar folds back to collapsed after 5 seconds. |
 
 The **System** tab's Main window card edits `compact_main_window` and
 `quick_launch_bar` live. In the running window, the expand/collapse control
@@ -120,9 +120,9 @@ saves `compact_main_window`, and the compact quick-launch controls save
 `quick_launch_bar`. `quick_launch_bar` only changes the compact running window;
 the full stopped/expanded window (width 900, fitted heights ~400 stopped / ~350
 running-expanded) always shows the complete quick-launch card with all tiles.
-In compact `hidden` state only the Minecraft tile stays visible and the mode
-suffix is omitted; restore the tiles by choosing another bar state in Settings →
-System (stop the session first if needed). On Hyprland (Lua IPC) the app also
+In compact `hidden` state only the Minecraft tile stays visible; restore the
+tiles by choosing another bar state in Settings → System (stop the session
+first if needed). On Hyprland (Lua IPC) the app also
 installs a runtime rule that disables Hyprland decorations only while the main
 window is in the compact running layout, so its self-drawn rounded frame is the
 only border regardless of the user's `decoration:rounding`. Stopped/expanded

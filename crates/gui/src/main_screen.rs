@@ -398,19 +398,6 @@ fn profile_color(shared: &Shared) -> Option<style::ProfileColor> {
         .and_then(|entry| entry.color)
 }
 
-fn active_mode(shared: &Shared) -> Option<String> {
-    if !shared.locked() {
-        return None;
-    }
-    shared
-        .status
-        .as_ref()
-        .and_then(|status| status.mode.as_deref())
-        .map(str::trim)
-        .filter(|mode| !mode.is_empty())
-        .map(ToOwned::to_owned)
-}
-
 fn repositories(shared: &Shared) -> Vec<QuickTool> {
     shared
         .jars
@@ -755,29 +742,17 @@ fn compact_counter<'a>(tools: &[QuickTool]) -> Element<'a, Message> {
     tip(button, format!("Show quick launch\n{} tools", tools.len()))
 }
 
-fn compact_shows_mode(bar: QuickLaunchBar) -> bool {
-    bar != QuickLaunchBar::Hidden
-}
-
 fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
     let color = profile_color(shared)
         .map(style::profile_stripe_color)
         .unwrap_or_else(style::border_strong);
     let tools = repositories(shared);
-    let show_mode = compact_shows_mode(shared.gui.quick_launch_bar);
-    let mut profile = row![
+    let profile = row![
         status_dot(style::ok()),
         text(shared.profile.clone()).size(15).font(font_medium())
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    if show_mode {
-        if let Some(mode) = active_mode(shared) {
-            profile = row![profile, t_muted(format!("· {mode}")).size(13)]
-                .spacing(5)
-                .align_y(Alignment::Center);
-        }
-    }
 
     let mut children: Vec<Element<'a, Message>> =
         vec![profile.into(), compact_divider::<Message>()];
@@ -912,24 +887,10 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     };
 
     let big = text(status_label).size(25).font(font_medium());
-    let title: Element<'_, Message> = if running {
-        let title = row![status_dot(dot_color), big]
-            .spacing(12)
-            .align_y(Alignment::Center);
-        if let Some(mode) = active_mode(shared) {
-            row![title, t_muted(format!("· {mode}")).size(15)]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .into()
-        } else {
-            title.into()
-        }
-    } else {
-        row![status_dot(dot_color), big]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .into()
-    };
+    let title: Element<'_, Message> = row![status_dot(dot_color), big]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into();
 
     let mut hero_main = column![title].spacing(4);
     if !running {
@@ -1212,23 +1173,5 @@ mod tests {
         let _ = main.update(Message::StartSession, &mut shared);
         assert!(!shared.busy);
         assert_eq!(shared.error_text(), "A session is already running.");
-    }
-
-    #[test]
-    fn compact_mode_suffix_is_hidden_with_the_hidden_bar() {
-        assert!(compact_shows_mode(QuickLaunchBar::Expanded));
-        assert!(compact_shows_mode(QuickLaunchBar::Collapsed));
-        assert!(!compact_shows_mode(QuickLaunchBar::Hidden));
-    }
-
-    #[test]
-    fn active_mode_suffix_is_only_shown_for_a_running_session() {
-        let mut shared = Shared::default();
-        assert_eq!(active_mode(&shared), None);
-        shared = running_shared();
-        shared.status.as_mut().unwrap().mode = Some("boat-eye".to_string());
-        assert_eq!(active_mode(&shared).as_deref(), Some("boat-eye"));
-        shared.status.as_mut().unwrap().mode = Some("  ".to_string());
-        assert_eq!(active_mode(&shared), None);
     }
 }

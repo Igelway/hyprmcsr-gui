@@ -254,6 +254,8 @@ pub enum Message {
     SetStopDaemonOnExit(bool),
     SetQuickLaunchBar(QuickLaunchBar),
     SetCompactMainWindow(bool),
+    AutoCollapseQuickLaunch(u64),
+    MainWindowResized(u64),
     /// A keyboard event tagged with the window it came from. `listened` is true
     /// when no widget consumed it (so shortcuts may act on it).
     KeyRouting {
@@ -283,6 +285,8 @@ pub struct App {
     pub main: main_screen::Main,
     pub settings: settings::Settings,
     pub main_window_layout: Option<MainWindowLayout>,
+    pub main_window_resize_generation: u64,
+    pub compact_expand_generation: u64,
 }
 
 /// How the main window is presented for the current session state.
@@ -292,7 +296,6 @@ pub enum MainWindowLayout {
     Compact {
         bar: QuickLaunchBar,
         profile_chars: usize,
-        mode_chars: usize,
     },
     ExpandedRunning,
 }
@@ -302,27 +305,22 @@ pub enum MainWindowLayout {
 pub const FULL_MAIN_WIDTH: f32 = 900.0;
 pub const FULL_STOPPED_SIZE: Size = Size::new(FULL_MAIN_WIDTH, 400.0);
 pub const FULL_RUNNING_SIZE: Size = Size::new(FULL_MAIN_WIDTH, 350.0);
-pub const FULL_MAIN_MIN_SIZE: Size = Size::new(760.0, 300.0);
 pub const COMPACT_HEIGHT: f32 = 66.0;
+/// How long an expanded compact quick-launch bar stays open before folding
+/// back to the collapsed state.
+pub const COMPACT_LAUNCH_AUTO_COLLAPSE: Duration = Duration::from_secs(5);
 /// Compact widths are fitted to the HTML mockup's `width: fit-content`:
-/// the baseline is the five-letter mockup profile `teams` without a mode
-/// suffix; longer profiles and the visible mode suffix add their text width.
+/// the baseline is the five-letter mockup profile `teams`; longer or shorter
+/// profile names adjust the fitted width.
 pub const COMPACT_EXPANDED_BASE_WIDTH: f32 = 605.0;
 pub const COMPACT_COLLAPSED_BASE_WIDTH: f32 = 373.0;
 pub const COMPACT_HIDDEN_BASE_WIDTH: f32 = 310.0;
 
-pub fn compact_main_size(bar: QuickLaunchBar, profile_chars: usize, mode_chars: usize) -> Size {
+pub fn compact_main_size(bar: QuickLaunchBar, profile_chars: usize) -> Size {
     let profile_extra = profile_chars as f32 - 5.0;
-    let mode_extra = if mode_chars > 0 {
-        5.0 + (mode_chars + 2) as f32 * 6.0
-    } else {
-        0.0
-    };
     let width = match bar {
-        QuickLaunchBar::Expanded => COMPACT_EXPANDED_BASE_WIDTH + profile_extra * 8.0 + mode_extra,
-        QuickLaunchBar::Collapsed => {
-            COMPACT_COLLAPSED_BASE_WIDTH + profile_extra * 8.0 + mode_extra
-        }
+        QuickLaunchBar::Expanded => COMPACT_EXPANDED_BASE_WIDTH + profile_extra * 8.0,
+        QuickLaunchBar::Collapsed => COMPACT_COLLAPSED_BASE_WIDTH + profile_extra * 8.0,
         QuickLaunchBar::Hidden => COMPACT_HIDDEN_BASE_WIDTH + profile_extra * 8.0,
     };
     Size::new(width.ceil(), COMPACT_HEIGHT)
@@ -333,17 +331,12 @@ pub fn main_window_layout(
     compact: bool,
     bar: QuickLaunchBar,
     profile_chars: usize,
-    mode_chars: usize,
 ) -> MainWindowLayout {
     if !running {
         return MainWindowLayout::Stopped;
     }
     if compact {
-        MainWindowLayout::Compact {
-            bar,
-            profile_chars,
-            mode_chars,
-        }
+        MainWindowLayout::Compact { bar, profile_chars }
     } else {
         MainWindowLayout::ExpandedRunning
     }
@@ -361,17 +354,9 @@ fn main_window_geometry(
     float_window: bool,
 ) -> (bool, Option<(u32, u32)>) {
     match layout {
-        MainWindowLayout::Compact {
-            bar,
-            profile_chars,
-            mode_chars,
-        } => (
+        MainWindowLayout::Compact { bar, profile_chars } => (
             true,
-            Some(size_pixels(compact_main_size(
-                bar,
-                profile_chars,
-                mode_chars,
-            ))),
+            Some(size_pixels(compact_main_size(bar, profile_chars))),
         ),
         MainWindowLayout::ExpandedRunning => (true, Some(size_pixels(FULL_RUNNING_SIZE))),
         MainWindowLayout::Stopped => (
@@ -379,6 +364,24 @@ fn main_window_geometry(
             float_window.then(|| size_pixels(FULL_STOPPED_SIZE)),
         ),
     }
+}
+
+fn main_window_target_size(layout: MainWindowLayout) -> Size {
+    match layout {
+        MainWindowLayout::Compact { bar, profile_chars } => compact_main_size(bar, profile_chars),
+        MainWindowLayout::ExpandedRunning => FULL_RUNNING_SIZE,
+        MainWindowLayout::Stopped => FULL_STOPPED_SIZE,
+    }
+}
+
+/// The full window cannot be shrunk below its intended layout height (400
+/// stopped, 350 running-expanded); compact stays fixed at its fitted size.
+fn main_window_min_size(layout: MainWindowLayout) -> Size {
+    main_window_target_size(layout)
+}
+
+fn main_window_max_size(layout: MainWindowLayout) -> Option<Size> {
+    matches!(layout, MainWindowLayout::Compact { .. }).then(|| main_window_target_size(layout))
 }
 
 pub(crate) fn rpc_task<T, M>(
@@ -499,70 +502,86 @@ impl App {
     }
 
     fn desired_main_window_layout(&self) -> MainWindowLayout {
-        let bar = self.shared.gui.quick_launch_bar;
-        let mode_chars = if bar != QuickLaunchBar::Hidden && self.shared.locked() {
-            self.shared
-                .status
-                .as_ref()
-                .and_then(|status| status.mode.as_deref())
-                .map(str::trim)
-                .filter(|mode| !mode.is_empty())
-                .map(str::chars)
-                .map(|chars| chars.count())
-                .unwrap_or(0)
-        } else {
-            0
-        };
         main_window_layout(
             self.shared.locked(),
             self.shared.gui.compact_main_window,
-            bar,
+            self.shared.gui.quick_launch_bar,
             self.shared.profile.chars().count(),
-            mode_chars,
         )
     }
 
-    /// Applies the compact/full presentation to the existing main window. The
-    /// min/max hints are updated before Hyprland is asked (off the UI thread)
-    /// to resize the floating window: Wayland clients cannot set their own
-    /// toplevel size, and `set_resizable(false)` would pin the old size as the
-    /// new max/min hint before the resize lands.
+    /// Applies the compact/full presentation to the existing main window.
+    ///
+    /// The size hints are deliberately relaxed first: Wayland clients cannot
+    /// set their own toplevel size directly, so Hyprland is asked to resize
+    /// off the UI thread. Old min/max hints (for example the previous compact
+    /// width, or the larger full-window minimum) can otherwise clamp that
+    /// request and leave the window at the old size until it is moved. Once
+    /// the exact resize is confirmed, the layout's min/max hints are applied.
     fn sync_main_window_layout(&mut self) -> Task<Message> {
         let next = self.desired_main_window_layout();
         if self.main_window_layout == Some(next) {
             return Task::none();
         }
-        self.main_window_layout = Some(next);
-        let Some(id) = self.main_id else {
-            return Task::none();
-        };
-        let (size, min_size, max_size) = match next {
+        let was_compact_expanded = matches!(
+            self.main_window_layout,
+            Some(MainWindowLayout::Compact {
+                bar: QuickLaunchBar::Expanded,
+                ..
+            })
+        );
+        let next_compact_expanded = matches!(
+            next,
             MainWindowLayout::Compact {
-                bar,
-                profile_chars,
-                mode_chars,
-            } => {
-                let size = compact_main_size(bar, profile_chars, mode_chars);
-                (size, size, Some(size))
+                bar: QuickLaunchBar::Expanded,
+                ..
             }
-            MainWindowLayout::ExpandedRunning => (FULL_RUNNING_SIZE, FULL_MAIN_MIN_SIZE, None),
-            MainWindowLayout::Stopped => (FULL_STOPPED_SIZE, FULL_MAIN_MIN_SIZE, None),
+        );
+        self.main_window_layout = Some(next);
+        let auto_collapse = if next_compact_expanded && !was_compact_expanded {
+            self.compact_expand_generation = self.compact_expand_generation.wrapping_add(1);
+            let generation = self.compact_expand_generation;
+            Task::perform(
+                async {
+                    tokio::time::sleep(COMPACT_LAUNCH_AUTO_COLLAPSE).await;
+                },
+                move |_| Message::AutoCollapseQuickLaunch(generation),
+            )
+        } else {
+            if !next_compact_expanded {
+                self.compact_expand_generation = self.compact_expand_generation.wrapping_add(1);
+            }
+            Task::none()
+        };
+        let Some(id) = self.main_id else {
+            return auto_collapse;
         };
         let compact = matches!(next, MainWindowLayout::Compact { .. });
         client::set_main_no_frame_rule(compact);
         let (floating, hypr_size) = main_window_geometry(next, self.shared.gui.float_window);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(80));
-            client::configure_main_window(floating, hypr_size);
-        });
-        let mut tasks = window::set_resizable(id, true)
-            .chain(window::set_max_size(id, max_size))
-            .chain(window::set_min_size(id, Some(min_size)))
+        let size = main_window_target_size(next);
+        self.main_window_resize_generation = self.main_window_resize_generation.wrapping_add(1);
+        let generation = self.main_window_resize_generation;
+        let configure = Task::perform(
+            async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    client::configure_main_window(floating, hypr_size);
+                })
+                .await;
+            },
+            move |_| Message::MainWindowResized(generation),
+        );
+        let relaxed = window::set_resizable(id, true)
+            .chain(window::set_max_size(id, None))
+            .chain(window::set_min_size(id, None))
             .chain(window::resize(id, size));
-        if matches!(next, MainWindowLayout::Compact { .. }) {
-            tasks = tasks.chain(window::maximize(id, false));
-        }
-        tasks
+        let relaxed = if compact {
+            relaxed.chain(window::maximize(id, false))
+        } else {
+            relaxed
+        };
+        Task::batch([relaxed.chain(configure), auto_collapse])
     }
 
     pub fn new() -> (Self, Task<Message>) {
@@ -813,11 +832,22 @@ impl App {
             },
             Message::StatusLoaded(result) => match result {
                 Ok(status) => {
+                    let was_locked = self.shared.locked();
                     self.shared.resolve(Origin::Main, "status");
                     if status.window.exists == Some(true) || !status.running() {
                         self.shared.minecraft_starting = None;
                     }
                     self.shared.status = Some(status);
+                    // A new session starts with the compact launcher folded:
+                    // tools only open on demand and fold back automatically.
+                    if !was_locked
+                        && self.shared.locked()
+                        && self.shared.gui.compact_main_window
+                        && self.shared.gui.quick_launch_bar == QuickLaunchBar::Expanded
+                    {
+                        self.shared.gui.quick_launch_bar = QuickLaunchBar::Collapsed;
+                        self.shared.gui.save();
+                    }
                     self.sync_main_window_layout()
                 }
                 Err(err) => self.shared.fail_main(
@@ -896,6 +926,28 @@ impl App {
                 self.shared.gui.compact_main_window = value;
                 self.shared.gui.save();
                 self.sync_main_window_layout()
+            }
+            Message::AutoCollapseQuickLaunch(generation) => {
+                if generation == self.compact_expand_generation
+                    && self.shared.locked()
+                    && self.shared.gui.compact_main_window
+                    && self.shared.gui.quick_launch_bar == QuickLaunchBar::Expanded
+                {
+                    self.shared.gui.quick_launch_bar = QuickLaunchBar::Collapsed;
+                    self.shared.gui.save();
+                    return self.sync_main_window_layout();
+                }
+                Task::none()
+            }
+            Message::MainWindowResized(generation) => {
+                if generation != self.main_window_resize_generation {
+                    return Task::none();
+                }
+                let (Some(id), Some(layout)) = (self.main_id, self.main_window_layout) else {
+                    return Task::none();
+                };
+                window::set_max_size(id, main_window_max_size(layout))
+                    .chain(window::set_min_size(id, Some(main_window_min_size(layout))))
             }
             Message::KeyRouting {
                 window,
@@ -1023,7 +1075,7 @@ impl App {
 fn main_window_settings() -> window::Settings {
     window::Settings {
         size: FULL_STOPPED_SIZE,
-        min_size: Some(FULL_MAIN_MIN_SIZE),
+        min_size: Some(FULL_STOPPED_SIZE),
         resizable: true,
         transparent: true,
         decorations: true,
@@ -1273,57 +1325,54 @@ mod tests {
     #[test]
     fn main_window_layout_tracks_session_and_compact_state() {
         assert_eq!(
-            main_window_layout(false, true, QuickLaunchBar::Expanded, 5, 0),
+            main_window_layout(false, true, QuickLaunchBar::Expanded, 5),
             MainWindowLayout::Stopped
         );
         assert_eq!(
-            main_window_layout(true, true, QuickLaunchBar::Expanded, 5, 0),
+            main_window_layout(true, true, QuickLaunchBar::Expanded, 5),
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Expanded,
                 profile_chars: 5,
-                mode_chars: 0,
             }
         );
         assert_eq!(
-            main_window_layout(true, true, QuickLaunchBar::Collapsed, 5, 8),
+            main_window_layout(true, true, QuickLaunchBar::Collapsed, 5),
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Collapsed,
                 profile_chars: 5,
-                mode_chars: 8,
             }
         );
         assert_eq!(
-            main_window_layout(true, false, QuickLaunchBar::Expanded, 5, 0),
+            main_window_layout(true, false, QuickLaunchBar::Expanded, 5),
             MainWindowLayout::ExpandedRunning
         );
     }
 
     #[test]
-    fn compact_window_sizes_follow_the_bar_mode_and_profile() {
-        // The mockup profile `teams` with the mode suffix matches the HTML
-        // fit-content widths (670 / 438 / 310).
-        let with_mode = |bar| compact_main_size(bar, 5, "boat-eye".chars().count());
-        assert_eq!(with_mode(QuickLaunchBar::Expanded), Size::new(670.0, 66.0));
-        assert_eq!(with_mode(QuickLaunchBar::Collapsed), Size::new(438.0, 66.0));
-        assert_eq!(with_mode(QuickLaunchBar::Hidden), Size::new(310.0, 66.0));
-        // Shorter profiles without a mode suffix shrink the fitted window.
-        let no_mode = |bar| compact_main_size(bar, 4, 0);
-        assert_eq!(no_mode(QuickLaunchBar::Expanded), Size::new(597.0, 66.0));
-        assert_eq!(no_mode(QuickLaunchBar::Collapsed), Size::new(365.0, 66.0));
-        assert_eq!(no_mode(QuickLaunchBar::Hidden), Size::new(302.0, 66.0));
+    fn compact_window_sizes_follow_the_bar_state_and_profile() {
+        // The mockup profile `teams` matches the HTML fit-content widths.
+        let teams = |bar| compact_main_size(bar, 5);
+        assert_eq!(teams(QuickLaunchBar::Expanded), Size::new(605.0, 66.0));
+        assert_eq!(teams(QuickLaunchBar::Collapsed), Size::new(373.0, 66.0));
+        assert_eq!(teams(QuickLaunchBar::Hidden), Size::new(310.0, 66.0));
+        // Shorter profiles shrink the fitted window.
+        let coop = |bar| compact_main_size(bar, 4);
+        assert_eq!(coop(QuickLaunchBar::Expanded), Size::new(597.0, 66.0));
+        assert_eq!(coop(QuickLaunchBar::Collapsed), Size::new(365.0, 66.0));
+        assert_eq!(coop(QuickLaunchBar::Hidden), Size::new(302.0, 66.0));
         let widths = [
-            size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5, 8)).0,
-            size_pixels(compact_main_size(QuickLaunchBar::Collapsed, 5, 8)).0,
-            size_pixels(compact_main_size(QuickLaunchBar::Hidden, 5, 0)).0,
+            size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5)).0,
+            size_pixels(compact_main_size(QuickLaunchBar::Collapsed, 5)).0,
+            size_pixels(compact_main_size(QuickLaunchBar::Hidden, 5)).0,
         ];
         assert!(widths[0] > widths[1]);
         assert!(widths[1] > widths[2]);
         let full = size_pixels(FULL_STOPPED_SIZE);
         for bar in QuickLaunchBar::ALL {
-            let layout = main_window_layout(true, true, bar, 5, 8);
+            let layout = main_window_layout(true, true, bar, 5);
             let (floating, size) = main_window_geometry(layout, false);
             assert!(floating);
-            let expected = size_pixels(compact_main_size(bar, 5, 8));
+            let expected = size_pixels(compact_main_size(bar, 5));
             assert_eq!(size, Some(expected), "{bar:?}");
             assert!(expected.0 < full.0);
             assert!(expected.1 < full.1);
@@ -1336,18 +1385,13 @@ mod tests {
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Expanded,
                 profile_chars: 5,
-                mode_chars: 8,
             },
             false,
         );
         assert!(floating);
         assert_eq!(
             size,
-            Some(size_pixels(compact_main_size(
-                QuickLaunchBar::Expanded,
-                5,
-                8
-            )))
+            Some(size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5)))
         );
 
         let (floating, size) = main_window_geometry(MainWindowLayout::Stopped, false);
@@ -1361,5 +1405,33 @@ mod tests {
         let (floating, size) = main_window_geometry(MainWindowLayout::ExpandedRunning, false);
         assert!(floating);
         assert_eq!(size, Some(size_pixels(FULL_RUNNING_SIZE)));
+    }
+    #[test]
+    fn full_window_min_size_matches_the_layout_height() {
+        assert_eq!(
+            main_window_min_size(MainWindowLayout::Stopped),
+            FULL_STOPPED_SIZE
+        );
+        assert_eq!(
+            main_window_min_size(MainWindowLayout::ExpandedRunning),
+            FULL_RUNNING_SIZE
+        );
+        let compact = MainWindowLayout::Compact {
+            bar: QuickLaunchBar::Collapsed,
+            profile_chars: 5,
+        };
+        assert_eq!(
+            main_window_min_size(compact),
+            compact_main_size(QuickLaunchBar::Collapsed, 5)
+        );
+        assert_eq!(
+            main_window_max_size(compact),
+            Some(compact_main_size(QuickLaunchBar::Collapsed, 5))
+        );
+        assert_eq!(main_window_max_size(MainWindowLayout::Stopped), None);
+        assert_eq!(
+            main_window_max_size(MainWindowLayout::ExpandedRunning),
+            None
+        );
     }
 }
