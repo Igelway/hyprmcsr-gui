@@ -4177,7 +4177,7 @@ impl Tab {
             "On: the game moves to a headless output exactly the mode size, so the projector can \
              show the whole window (F3 HUD above and below)."
         };
-        let preview_toolbar = row![
+        let mut preview_toolbar = row![
             text("Preview size"),
             slider(0.5..=2.0, self.preview_zoom, Message::PreviewZoom)
                 .step(0.25_f32)
@@ -4186,9 +4186,11 @@ impl Tab {
             self.history_button("\u{21b6}", "Undo", self.can_undo(), Message::Undo),
             self.history_button("\u{21b7}", "Redo", self.can_redo(), Message::Redo),
             space::horizontal(),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+        ];
+        if !draft.manual {
+            preview_toolbar = preview_toolbar.push(t_muted("Shift-drag: swap tiles"));
+        }
+        let preview_toolbar = preview_toolbar.spacing(6).align_y(Alignment::Center);
         let left = column![preview].width(Length::Fill);
 
         let mut right_column = column![
