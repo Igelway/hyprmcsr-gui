@@ -4832,7 +4832,7 @@ impl Tab {
         } else {
             self.ensured_effective_flow(data, monitors, draft)
         };
-        if flow.is_empty() {
+        if flow.is_empty() && draft.manual {
             let (placed, _warnings) =
                 place_preview(&self.mode, monitor, game, &specs, draft, &flow);
             let mut placed_sizes: BTreeMap<String, PlacedWidget> = BTreeMap::new();
@@ -11198,6 +11198,42 @@ mod tests {
         assert!(tab.flow_error.is_none());
         let editor = tab.preview_editor(&data, &monitors);
         assert!(editor.flow.is_some());
+    }
+
+    #[test]
+    fn non_virtual_game_reserve_stays_visible_after_removing_all_widgets() {
+        let mode = ModeConfig {
+            size: Some("1920x300".into()),
+            projector: Some(ModeProjector {
+                widgets: vec![super::widget("pie")],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let mut data = data_with(profile_with_modes(&[("wide", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        assert!(tab.preview_editor(&data, &[]).flow.is_some());
+
+        let _ = update(
+            &mut tab,
+            Message::ModeWidget {
+                name: "pie".into(),
+                selected: false,
+            },
+            &mut data,
+            &mut Shared::default(),
+        );
+        let editor = tab.preview_editor(&data, &[]);
+        assert!(editor.widgets.is_empty());
+        let flow = editor
+            .flow
+            .as_ref()
+            .expect("game reserve keeps the flow canvas");
+        assert!(
+            flow.game.is_some(),
+            "reserved game window must stay visible"
+        );
     }
 
     #[test]
