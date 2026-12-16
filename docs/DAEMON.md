@@ -181,11 +181,10 @@ hold only view state and never parse shell output. It is split into two windows:
   stopped/expanded window always shows the complete quick-launch card; the
   compact running bar has persisted expanded/collapsed/hidden states in
   `gui.json` that also select its fixed fitted width. During a run the compact
-  floating form (height 66, fixed fitted width 670/440/320 for
-  expanded/collapsed/hidden) shows the profile colour stripe, status dot/name,
-  current mode suffix when known (omitted in hidden state), Stop, the compact
-  quick-launch bar (hidden keeps only the Minecraft tile; restore it in
-  Settings → System), and an expand control; opening Settings, checking updates
+  floating form (height 66, fitted width by bar state and profile name) shows
+  the profile colour stripe, status dot/name, Stop, the compact quick-launch
+  bar (hidden keeps only the Minecraft tile; restore it in Settings → System),
+  and an expand control; opening Settings, checking updates
   and switching profiles are rejected while running, and the expanded running
   view shows those controls disabled with the mockup's locked tooltips.
 - **Settings window** — a separate OS window with tabs: Profile, Modes, Input,

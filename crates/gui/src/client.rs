@@ -251,7 +251,7 @@ impl Default for GuiSettings {
             float_window: false,
             stop_daemon_on_exit: true,
             compact_main_window: true,
-            quick_launch_bar: QuickLaunchBar::Expanded,
+            quick_launch_bar: QuickLaunchBar::Collapsed,
         }
     }
 }
@@ -440,10 +440,10 @@ mod tests {
     }
 
     #[test]
-    fn main_window_defaults_to_compact_with_an_expanded_bar() {
+    fn main_window_defaults_to_compact_with_a_collapsed_bar() {
         let settings = GuiSettings::default();
         assert!(settings.compact_main_window);
-        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Expanded);
+        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Collapsed);
     }
 
     #[test]
@@ -467,6 +467,6 @@ mod tests {
         assert!(settings.float_window);
         assert!(!settings.stop_daemon_on_exit);
         assert!(settings.compact_main_window);
-        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Expanded);
+        assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Collapsed);
     }
 }
