@@ -2,6 +2,13 @@
 
 All notable changes are documented here. Versions come from git tags.
 
+## [0.4.1] - 2026-12-16
+
+### Fixed
+
+- **gui:** Fold compact launcher and stabilize window resize (#204)
+- **gui:** Avoid maximizing compact window on Hyprland 0.57 (#205)
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
