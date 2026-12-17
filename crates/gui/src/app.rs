@@ -254,6 +254,7 @@ pub enum Message {
     SetStopDaemonOnExit(bool),
     SetQuickLaunchBar(QuickLaunchBar),
     SetCompactMainWindow(bool),
+    QuickLaunchHover(bool),
     AutoCollapseQuickLaunch(u64),
     /// A keyboard event tagged with the window it came from. `listened` is true
     /// when no widget consumed it (so shortcuts may act on it).
@@ -285,6 +286,7 @@ pub struct App {
     pub settings: settings::Settings,
     pub main_window_layout: Option<MainWindowLayout>,
     pub compact_expand_generation: u64,
+    pub compact_launch_hovered: bool,
 }
 
 /// How the main window is presented for the current session state.
@@ -504,6 +506,27 @@ impl App {
         )
     }
 
+    fn invalidate_compact_auto_collapse(&mut self) {
+        self.compact_expand_generation = self.compact_expand_generation.wrapping_add(1);
+    }
+
+    fn schedule_compact_auto_collapse(&mut self) -> Task<Message> {
+        self.invalidate_compact_auto_collapse();
+        let generation = self.compact_expand_generation;
+        Task::perform(
+            async {
+                tokio::time::sleep(COMPACT_LAUNCH_AUTO_COLLAPSE).await;
+            },
+            move |_| Message::AutoCollapseQuickLaunch(generation),
+        )
+    }
+
+    fn compact_quick_launch_expanded(&self) -> bool {
+        self.shared.locked()
+            && self.shared.gui.compact_main_window
+            && self.shared.gui.quick_launch_bar == QuickLaunchBar::Expanded
+    }
+
     /// Applies the compact/full presentation to the existing main window. The
     /// min/max hints are updated before Hyprland is asked (off the UI thread)
     /// to resize the floating window: Wayland clients cannot set their own
@@ -529,18 +552,19 @@ impl App {
             }
         );
         self.main_window_layout = Some(next);
+        if !matches!(next, MainWindowLayout::Compact { .. }) {
+            self.compact_launch_hovered = false;
+        }
         let auto_collapse = if next_compact_expanded && !was_compact_expanded {
-            self.compact_expand_generation = self.compact_expand_generation.wrapping_add(1);
-            let generation = self.compact_expand_generation;
-            Task::perform(
-                async {
-                    tokio::time::sleep(COMPACT_LAUNCH_AUTO_COLLAPSE).await;
-                },
-                move |_| Message::AutoCollapseQuickLaunch(generation),
-            )
+            if self.compact_launch_hovered {
+                self.invalidate_compact_auto_collapse();
+                Task::none()
+            } else {
+                self.schedule_compact_auto_collapse()
+            }
         } else {
             if !next_compact_expanded {
-                self.compact_expand_generation = self.compact_expand_generation.wrapping_add(1);
+                self.invalidate_compact_auto_collapse();
             }
             Task::none()
         };
@@ -551,9 +575,10 @@ impl App {
         let compact = matches!(next, MainWindowLayout::Compact { .. });
         client::set_main_no_frame_rule(compact);
         let (floating, hypr_size) = main_window_geometry(next, self.shared.gui.float_window);
+        let anchor = client::capture_main_window_anchor();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
-            client::configure_main_window(floating, hypr_size);
+            client::configure_main_window(floating, hypr_size, anchor);
         });
         let tasks = window::set_resizable(id, true)
             .chain(window::set_max_size(id, max_size))
@@ -861,11 +886,12 @@ impl App {
                     .shared
                     .locked()
                     .then(|| self.desired_main_window_layout());
+                let anchor = client::capture_main_window_anchor();
                 std::thread::spawn(move || {
                     client::float_current(value, expected);
                     if let Some(layout) = running_layout {
                         let (floating, size) = main_window_geometry(layout, value);
-                        client::configure_main_window(floating, size);
+                        client::configure_main_window(floating, size, anchor);
                     }
                 });
                 self.shared.notify(
@@ -909,11 +935,25 @@ impl App {
                 self.shared.gui.save();
                 self.sync_main_window_layout()
             }
+            Message::QuickLaunchHover(hovered) => {
+                if self.compact_launch_hovered == hovered {
+                    return Task::none();
+                }
+                self.compact_launch_hovered = hovered;
+                if !self.compact_quick_launch_expanded() {
+                    return Task::none();
+                }
+                if hovered {
+                    self.invalidate_compact_auto_collapse();
+                    Task::none()
+                } else {
+                    self.schedule_compact_auto_collapse()
+                }
+            }
             Message::AutoCollapseQuickLaunch(generation) => {
                 if generation == self.compact_expand_generation
-                    && self.shared.locked()
-                    && self.shared.gui.compact_main_window
-                    && self.shared.gui.quick_launch_bar == QuickLaunchBar::Expanded
+                    && !self.compact_launch_hovered
+                    && self.compact_quick_launch_expanded()
                 {
                     self.shared.gui.quick_launch_bar = QuickLaunchBar::Collapsed;
                     self.shared.gui.save();
@@ -1394,5 +1434,95 @@ mod tests {
         };
         let size = compact_main_size(QuickLaunchBar::Collapsed, 5);
         assert_eq!(main_window_constraints(compact), (size, size, Some(size)));
+    }
+    fn running_compact_app(bar: QuickLaunchBar) -> App {
+        let mut app = App::default();
+        app.shared.status = Some(crate::data::Status {
+            session: hyprmcsr_core::protocol::SessionInfo {
+                status: hyprmcsr_core::protocol::SessionStatus::Running,
+                started_ms: Some(1),
+            },
+            ..crate::data::Status::default()
+        });
+        app.shared.gui.compact_main_window = true;
+        app.shared.gui.quick_launch_bar = bar;
+        app.main_window_layout = Some(MainWindowLayout::Compact {
+            bar,
+            profile_chars: app.shared.profile.chars().count(),
+        });
+        app
+    }
+
+    #[test]
+    fn expanded_quick_launch_does_not_collapse_while_hovered() {
+        let mut app = running_compact_app(QuickLaunchBar::Collapsed);
+        let _ = app.update(Message::QuickLaunchHover(true));
+        assert!(app.compact_launch_hovered);
+        let _ = app.update(Message::SetQuickLaunchBar(QuickLaunchBar::Expanded));
+        assert_eq!(app.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
+        let generation = app.compact_expand_generation;
+        let _ = app.update(Message::AutoCollapseQuickLaunch(generation));
+        assert_eq!(app.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
+    }
+
+    #[test]
+    fn hover_enter_invalidates_a_pending_auto_collapse() {
+        let mut app = running_compact_app(QuickLaunchBar::Collapsed);
+        let _ = app.update(Message::SetQuickLaunchBar(QuickLaunchBar::Expanded));
+        let pending = app.compact_expand_generation;
+        let _ = app.update(Message::QuickLaunchHover(true));
+        let after_enter = app.compact_expand_generation;
+        assert_ne!(after_enter, pending);
+        let _ = app.update(Message::AutoCollapseQuickLaunch(pending));
+        assert_eq!(app.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
+    }
+
+    #[test]
+    fn hover_leave_schedules_a_fresh_auto_collapse() {
+        let mut app = running_compact_app(QuickLaunchBar::Collapsed);
+        let _ = app.update(Message::SetQuickLaunchBar(QuickLaunchBar::Expanded));
+        let pending = app.compact_expand_generation;
+        let _ = app.update(Message::QuickLaunchHover(true));
+        let paused = app.compact_expand_generation;
+        let _ = app.update(Message::QuickLaunchHover(false));
+        let resumed = app.compact_expand_generation;
+        assert_ne!(resumed, paused);
+        let _ = app.update(Message::AutoCollapseQuickLaunch(pending));
+        assert_eq!(app.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
+        let _ = app.update(Message::AutoCollapseQuickLaunch(resumed));
+        assert_eq!(app.shared.gui.quick_launch_bar, QuickLaunchBar::Collapsed);
+    }
+
+    #[test]
+    fn stale_auto_collapse_generations_are_ignored() {
+        let mut app = running_compact_app(QuickLaunchBar::Collapsed);
+        let _ = app.update(Message::SetQuickLaunchBar(QuickLaunchBar::Expanded));
+        let stale = app.compact_expand_generation.wrapping_sub(1);
+        let _ = app.update(Message::AutoCollapseQuickLaunch(stale));
+        assert_eq!(app.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
+    }
+
+    #[test]
+    fn hover_only_affects_the_expanded_compact_bar() {
+        let mut app = running_compact_app(QuickLaunchBar::Collapsed);
+        let generation = app.compact_expand_generation;
+        let _ = app.update(Message::QuickLaunchHover(true));
+        let _ = app.update(Message::QuickLaunchHover(false));
+        assert_eq!(app.compact_expand_generation, generation);
+        assert_eq!(app.shared.gui.quick_launch_bar, QuickLaunchBar::Collapsed);
+        let _ = app.update(Message::AutoCollapseQuickLaunch(generation));
+        assert_eq!(app.shared.gui.quick_launch_bar, QuickLaunchBar::Collapsed);
+
+        let mut full = running_compact_app(QuickLaunchBar::Expanded);
+        full.shared.gui.compact_main_window = false;
+        full.main_window_layout = Some(MainWindowLayout::ExpandedRunning);
+        let _ = full.update(Message::QuickLaunchHover(true));
+        let _ = full.update(Message::QuickLaunchHover(false));
+        assert!(!full.compact_launch_hovered);
+        assert_eq!(full.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
+        let _ = full.update(Message::AutoCollapseQuickLaunch(
+            full.compact_expand_generation,
+        ));
+        assert_eq!(full.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
     }
 }

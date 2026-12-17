@@ -9,6 +9,7 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use hyprmcsr_core::client::ClientError;
+use hyprmcsr_core::hyprland::{Client, Hyprland, WindowPlacement};
 
 /// A cloneable error carried through iced messages. It keeps the structured
 /// RPC fields (method/code/kind) so the UI can show a short human message and
@@ -351,11 +352,41 @@ pub fn float_current(enabled: bool, expected: usize) {
     }
 }
 
+/// Top-left corner to hold while a running main window is resized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowAnchor {
+    pub x: i32,
+    pub y: i32,
+}
+
+pub(crate) fn anchor_from_at(at: (f64, f64)) -> WindowAnchor {
+    WindowAnchor {
+        x: at.0.round() as i32,
+        y: at.1.round() as i32,
+    }
+}
+
+/// Captures the main window's top-left before a UI resize task can move it.
+pub fn capture_main_window_anchor() -> Option<WindowAnchor> {
+    let hypr = Hyprland::process();
+    let pid = std::process::id() as i64;
+    hypr.clients()
+        .ok()?
+        .into_iter()
+        .find(|client| is_main_gui_client(client, pid))
+        .and_then(|client| client.at)
+        .map(anchor_from_at)
+}
+
 /// Applies floating/tiling and an optional exact size to the running main
 /// window, leaving it on the monitor it already occupies. Call it off the UI
 /// thread: it waits briefly for Hyprland to list the window after a map.
-pub fn configure_main_window(floating: bool, size: Option<(u32, u32)>) {
-    let hypr = hyprmcsr_core::hyprland::Hyprland::process();
+pub fn configure_main_window(
+    floating: bool,
+    size: Option<(u32, u32)>,
+    anchor: Option<WindowAnchor>,
+) {
+    let hypr = Hyprland::process();
     let pid = std::process::id() as i64;
     for _ in 0..60 {
         let Ok(clients) = hypr.clients() else {
@@ -387,7 +418,22 @@ pub fn configure_main_window(floating: bool, size: Option<(u32, u32)>) {
                 // hints from winit when this thread starts. Retry the exact
                 // resize briefly until Hyprland reports the requested size.
                 for _ in 0..10 {
-                    let _ = hypr.resize_window(&client.address, width, height);
+                    match anchor {
+                        Some(anchor) => {
+                            let _ = hypr.resize_and_place(
+                                &client.address,
+                                width,
+                                height,
+                                WindowPlacement::Corner {
+                                    x: anchor.x,
+                                    y: anchor.y,
+                                },
+                            );
+                        }
+                        None => {
+                            let _ = hypr.resize_window(&client.address, width, height);
+                        }
+                    }
                     std::thread::sleep(Duration::from_millis(40));
                     let matches = hypr
                         .clients()
@@ -412,7 +458,7 @@ pub fn configure_main_window(floating: bool, size: Option<(u32, u32)>) {
     }
 }
 
-fn is_main_gui_client(client: &hyprmcsr_core::hyprland::Client, pid: i64) -> bool {
+fn is_main_gui_client(client: &Client, pid: i64) -> bool {
     if client.pid != Some(pid) {
         return false;
     }
@@ -438,7 +484,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::GuiSettings;
+    use super::{GuiSettings, WindowAnchor, anchor_from_at};
     use crate::quick_launch::QuickLaunchBar;
 
     #[test]
@@ -475,5 +521,14 @@ mod tests {
         assert!(!settings.stop_daemon_on_exit);
         assert!(settings.compact_main_window);
         assert_eq!(settings.quick_launch_bar, QuickLaunchBar::Collapsed);
+    }
+    #[test]
+    fn window_anchor_rounds_client_top_left_to_pixels() {
+        assert_eq!(
+            anchor_from_at((2560.0, 0.0)),
+            WindowAnchor { x: 2560, y: 0 }
+        );
+        assert_eq!(anchor_from_at((10.6, 20.4)), WindowAnchor { x: 11, y: 20 });
+        assert_eq!(anchor_from_at((-5.6, -0.4)), WindowAnchor { x: -6, y: 0 });
     }
 }
