@@ -262,6 +262,41 @@ pub fn notice_card(_theme: &Theme) -> container::Style {
     }
 }
 
+/// Outer frame of a notice card: paints the level-colour accent stripe
+/// without a fill-height child that would stretch the card in a full-height
+/// overlay.
+pub fn notice_card_frame(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(color)),
+        border: Border {
+            color: border(),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        text_color: Some(text_color()),
+        ..container::Style::default()
+    }
+}
+
+/// Inner panel of a framed notice card.
+pub fn notice_card_inset(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(panel())),
+        border: Border {
+            color: border(),
+            width: 0.0,
+            radius: iced::border::Radius {
+                top_left: 6.0,
+                top_right: 9.0,
+                bottom_right: 9.0,
+                bottom_left: 6.0,
+            },
+        },
+        text_color: Some(text_color()),
+        ..container::Style::default()
+    }
+}
+
 pub fn tooltip(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(panel_alt())),

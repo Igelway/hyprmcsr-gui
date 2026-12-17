@@ -5,18 +5,25 @@
 //! The action key lets a later success of the same action resolve exactly that
 //! notice without touching notices from unrelated actions.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, column, container, row, text};
-use iced::{Alignment, Color, Element, Fill, Length, Theme};
+use iced::widget::{Column, button, column, container, mouse_area, opaque, row, text};
+use iced::{Alignment, Color, Element, Fill, Length, Padding, Theme};
 
+use crate::icons::Icon;
 use crate::settings::SettingsTab;
 use crate::style;
-use crate::ui::{icon_button, tip};
+use crate::ui::{icon_action_sized, icon_button, tip};
 
 /// Maximum width of a compact notice card.
 pub const CARD_MAX_WIDTH: f32 = 340.0;
+
+/// Maximum number of toast cards rendered in one overlay. When more are
+/// pending, errors and sticky notices rank first, then the newest notices;
+/// hidden notices stay in [`Notices`] until they expire or are resolved.
+pub const MAX_VISIBLE_TOASTS: usize = 4;
 
 /// How a notice is shown and how long it lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +90,29 @@ pub enum Origin {
     Settings,
 }
 
+/// A UI region whose hover pauses notice countdowns. Hovering any scope freezes
+/// every toast stack; deadlines only shift when the last hovered scope ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HoverScope {
+    Main,
+    Settings,
+    ProjectorEditor,
+}
+
+impl HoverScope {
+    fn matches(self, notice: &Notice) -> bool {
+        match self {
+            HoverScope::Main => notice.origin == Origin::Main && notice.place == Place::Toast,
+            HoverScope::Settings => {
+                notice.origin == Origin::Settings && notice.place == Place::Toast
+            }
+            HoverScope::ProjectorEditor => {
+                notice.origin == Origin::Settings && notice.place == Place::ProjectorEditor
+            }
+        }
+    }
+}
+
 /// Where the notice is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -110,6 +140,11 @@ pub struct Notice {
 }
 
 impl Notice {
+    /// Sticky notices have no deadline and stay until dismissed or resolved.
+    pub fn is_sticky(&self) -> bool {
+        self.expires_at.is_none()
+    }
+
     fn is_expired(&self, now: Instant) -> bool {
         self.expires_at.is_some_and(|deadline| now >= deadline)
     }
@@ -127,6 +162,13 @@ pub struct NoticeRetry<M> {
 pub struct Notices {
     next_id: u64,
     items: Vec<Notice>,
+    /// Toast stacks currently hovered. Deadlines stay frozen while this is
+    /// non-empty.
+    hovered: BTreeSet<HoverScope>,
+    /// Instant the current multi-scope pause began; deadlines stay frozen while
+    /// `hovered` is non-empty and are shifted by the total pause duration only
+    /// once the last scope resumes.
+    paused_since: Option<Instant>,
 }
 
 impl Notices {
@@ -147,7 +189,13 @@ impl Notices {
             .retain(|notice| !(notice.origin == origin && notice.action == action));
         self.next_id += 1;
         let id = self.next_id;
-        let expires_at = (!level.is_sticky()).then(|| now + level.ttl());
+        // Errors stay sticky; warnings with details expose disclosure/copy or
+        // remediation information and must not auto-expire either.
+        let sticky = level.is_sticky() || (level == Level::Warning && detail.is_some());
+        // A notice pushed during a pause starts its countdown from the pause
+        // start, so shifting deadlines on resume gives it the full TTL.
+        let base = self.paused_since.unwrap_or(now);
+        let expires_at = (!sticky).then(|| base + level.ttl());
         self.items.push(Notice {
             id,
             level,
@@ -197,7 +245,73 @@ impl Notices {
     }
 
     pub fn expire(&mut self, now: Instant) {
+        self.prune_stale_hover_scopes(now);
+        if self.paused_since.is_some() {
+            return;
+        }
         self.items.retain(|notice| !notice.is_expired(now));
+    }
+
+    /// Freezes countdowns while the user hovers a toast stack. Multiple scopes
+    /// can be hovered at once; the pause starts with the first and ends only
+    /// when the last one leaves.
+    pub fn pause(&mut self, scope: HoverScope, now: Instant) {
+        if self.hovered.contains(&scope) {
+            return;
+        }
+        let starting = self.paused_since.is_none();
+        if starting {
+            self.expire(now);
+        }
+        self.hovered.insert(scope);
+        if starting {
+            self.paused_since = Some(now);
+        }
+    }
+
+    /// Ends one hover scope; deadlines shift only when the last hovered scope
+    /// ends so moving between stacks cannot resume prematurely.
+    pub fn resume(&mut self, scope: HoverScope, now: Instant) {
+        if !self.hovered.remove(&scope) {
+            return;
+        }
+        if self.hovered.is_empty() {
+            self.resume_pause(now);
+        }
+    }
+
+    /// Restarts frozen countdowns with their remaining time intact.
+    fn resume_pause(&mut self, now: Instant) {
+        let Some(since) = self.paused_since.take() else {
+            return;
+        };
+        let elapsed = now.saturating_duration_since(since);
+        for notice in &mut self.items {
+            if let Some(deadline) = &mut notice.expires_at {
+                *deadline += elapsed;
+            }
+        }
+    }
+
+    /// Removes hover scopes whose toast stack no longer has a matching notice,
+    /// so a region that unmounted under the pointer cannot keep deadlines
+    /// paused forever.
+    fn prune_stale_hover_scopes(&mut self, now: Instant) {
+        if self.hovered.is_empty() {
+            return;
+        }
+        let stale: Vec<HoverScope> = self
+            .hovered
+            .iter()
+            .copied()
+            .filter(|scope| !self.items.iter().any(|notice| scope.matches(notice)))
+            .collect();
+        for scope in stale {
+            self.hovered.remove(&scope);
+        }
+        if self.hovered.is_empty() {
+            self.resume_pause(now);
+        }
     }
 
     #[cfg(test)]
@@ -273,17 +387,20 @@ where
     let mut body = column![
         row![
             text(notice.level.label())
-                .size(10.5)
+                .size(12)
                 .style(notice.level.text_style()),
             text(notice.title.clone())
                 .size(12)
                 .width(Fill)
                 .wrapping(Wrapping::WordOrGlyph),
-            icon_button(
-                "×",
+            icon_action_sized(
+                Icon::Close,
                 "Dismiss notice",
-                on_dismiss(notice.id),
+                Some(on_dismiss(notice.id)),
                 style::secondary_button,
+                28.0,
+                28.0,
+                13.0,
             ),
         ]
         .spacing(6)
@@ -332,19 +449,18 @@ where
         body = body.push(controls);
     }
 
-    let accent = container(text(""))
-        .width(4)
-        .height(Fill)
-        .style(style::stripe(notice.level.color()));
-    let card = row![accent, body]
-        .spacing(10)
-        .width(Fill)
-        .align_y(Alignment::Start);
-    container(card)
+    let card = container(body)
         .padding(10)
         .width(Fill)
+        .style(style::notice_card_inset);
+    container(card)
+        .padding(Padding {
+            left: 4.0,
+            ..Padding::ZERO
+        })
+        .width(Fill)
         .max_width(CARD_MAX_WIDTH)
-        .style(style::notice_card)
+        .style(style::notice_card_frame(notice.level.color()))
         .into()
 }
 
@@ -360,35 +476,43 @@ fn small_button<'a, M: Clone + 'a>(label: &'static str, on_press: Option<M>) -> 
 
 /// Builds the corner overlay for a window's toast notices. Returns `None` when
 /// there is nothing to show so callers can skip the [`iced::widget::Stack`].
-pub fn overlay<'a, M, D, T, C>(
+/// At most [`MAX_VISIBLE_TOASTS`] cards are shown; pass `on_hover` to pause
+/// countdowns while the stack is hovered.
+pub fn overlay<'a, M, D, T, C, H>(
     notices: impl IntoIterator<Item = &'a Notice>,
     on_dismiss: D,
     on_toggle: T,
     on_copy: C,
+    on_hover: H,
 ) -> Option<Element<'a, M>>
 where
     M: Clone + 'a,
     D: Fn(u64) -> M + Clone + 'a,
     T: Fn(u64) -> M + Clone + 'a,
     C: Fn(String) -> M + Clone + 'a,
+    H: Fn(bool) -> M + Clone + 'a,
 {
-    overlay_cards(notices.into_iter().map(|notice| {
-        view(
-            notice,
-            on_dismiss.clone(),
-            on_toggle.clone(),
-            on_copy.clone(),
-        )
-    }))
+    overlay_cards(
+        select_visible(notices).into_iter().map(|notice| {
+            view(
+                notice,
+                on_dismiss.clone(),
+                on_toggle.clone(),
+                on_copy.clone(),
+            )
+        }),
+        on_hover,
+    )
 }
 
 /// Builds the corner overlay with a retry resolver for notices that offer one.
-pub fn overlay_with_retry<'a, M, R, D, T, C>(
+pub fn overlay_with_retry<'a, M, R, D, T, C, H>(
     notices: impl IntoIterator<Item = &'a Notice>,
     retry: R,
     on_dismiss: D,
     on_toggle: T,
     on_copy: C,
+    on_hover: H,
 ) -> Option<Element<'a, M>>
 where
     M: Clone + 'a,
@@ -396,21 +520,50 @@ where
     D: Fn(u64) -> M + Clone + 'a,
     T: Fn(u64) -> M + Clone + 'a,
     C: Fn(String) -> M + Clone + 'a,
+    H: Fn(bool) -> M + Clone + 'a,
 {
-    overlay_cards(notices.into_iter().map(|notice| {
-        view_with_retry(
-            notice,
-            retry(notice),
-            on_dismiss.clone(),
-            on_toggle.clone(),
-            on_copy.clone(),
-        )
-    }))
+    overlay_cards(
+        select_visible(notices).into_iter().map(|notice| {
+            view_with_retry(
+                notice,
+                retry(notice),
+                on_dismiss.clone(),
+                on_toggle.clone(),
+                on_copy.clone(),
+            )
+        }),
+        on_hover,
+    )
 }
 
-fn overlay_cards<'a, M: 'a>(
+/// Bounds a toast stack to [`MAX_VISIBLE_TOASTS`], keeping errors first then
+/// sticky notices, and filling the rest with the newest notices. The selected
+/// subset is returned in original (oldest-to-newest) order.
+fn select_visible<'a>(notices: impl IntoIterator<Item = &'a Notice>) -> Vec<&'a Notice> {
+    let notices: Vec<&Notice> = notices.into_iter().collect();
+    if notices.len() <= MAX_VISIBLE_TOASTS {
+        return notices;
+    }
+    let mut ranked: Vec<usize> = (0..notices.len()).collect();
+    ranked.sort_by_key(|&index| {
+        let notice = notices[index];
+        (
+            std::cmp::Reverse((notice.level == Level::Error, notice.is_sticky(), notice.id)),
+            index,
+        )
+    });
+    ranked.truncate(MAX_VISIBLE_TOASTS);
+    ranked.sort_unstable();
+    ranked.into_iter().map(|index| notices[index]).collect()
+}
+
+fn overlay_cards<'a, M: Clone + 'a, H>(
     cards: impl IntoIterator<Item = Element<'a, M>>,
-) -> Option<Element<'a, M>> {
+    on_hover: H,
+) -> Option<Element<'a, M>>
+where
+    H: Fn(bool) -> M + Clone + 'a,
+{
     let mut stack: Column<'a, M> = column![].spacing(8).width(Length::Fixed(CARD_MAX_WIDTH));
     let mut any = false;
     for card in cards {
@@ -418,7 +571,10 @@ fn overlay_cards<'a, M: 'a>(
         stack = stack.push(card);
     }
     any.then(|| {
-        container(stack)
+        let cards = mouse_area(opaque(stack))
+            .on_enter(on_hover.clone()(true))
+            .on_exit(on_hover(false));
+        container(cards)
             .padding(16)
             .width(Fill)
             .height(Fill)
@@ -430,7 +586,7 @@ fn overlay_cards<'a, M: 'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Level, Notices, Origin, Place};
+    use super::{HoverScope, Level, MAX_VISIBLE_TOASTS, Notices, Origin, Place, select_visible};
     use std::time::{Duration, Instant};
 
     fn push(notices: &mut Notices, level: Level, origin: Origin, action: &str) {
@@ -574,6 +730,209 @@ mod tests {
         push(&mut notices, Level::Error, Origin::Main, "status");
 
         assert_eq!(notices.items().len(), 1);
+    }
+
+    #[test]
+    fn warnings_with_details_are_sticky_but_plain_warnings_expire() {
+        let mut notices = Notices::default();
+        notices.push(
+            Level::Warning,
+            Origin::Main,
+            Place::Toast,
+            "warn.detail",
+            "warn.detail",
+            Some("detail".to_string()),
+        );
+        notices.push(
+            Level::Warning,
+            Origin::Main,
+            Place::Toast,
+            "warn.plain",
+            "warn.plain",
+            None,
+        );
+
+        notices.expire(Instant::now() + Duration::from_secs(3600));
+
+        let actions: Vec<_> = notices.items().iter().map(|n| n.action.as_str()).collect();
+        assert_eq!(actions, vec!["warn.detail"]);
+        assert!(notices.items()[0].is_sticky());
+    }
+
+    #[test]
+    fn hover_pause_freezes_each_deadline_and_resume_keeps_remaining_time() {
+        let mut notices = Notices::default();
+        push(&mut notices, Level::Info, Origin::Main, "info");
+        push(&mut notices, Level::Warning, Origin::Main, "warning");
+
+        let paused = Instant::now() + Duration::from_secs(4);
+        notices.pause(HoverScope::Main, paused);
+        notices.expire(paused + Duration::from_secs(100));
+        assert_eq!(notices.items().len(), 2);
+
+        let resumed = paused + Duration::from_secs(30);
+        notices.resume(HoverScope::Main, resumed);
+        // Deadlines shift to about +35s (info) and +40s (warning).
+        notices.expire(resumed + Duration::from_secs(1));
+        let actions: Vec<_> = notices.items().iter().map(|n| n.action.as_str()).collect();
+        assert_eq!(actions, vec!["warning"]);
+
+        notices.expire(resumed + Duration::from_secs(6));
+        assert!(notices.items().is_empty());
+    }
+
+    #[test]
+    fn notices_pushed_while_paused_get_their_full_ttl_after_resume() {
+        let mut notices = Notices::default();
+        push(&mut notices, Level::Info, Origin::Main, "old");
+        let paused = Instant::now() + Duration::from_secs(2);
+        notices.pause(HoverScope::Main, paused);
+        push(&mut notices, Level::Info, Origin::Main, "new");
+        let resumed = paused + Duration::from_secs(48);
+        notices.resume(HoverScope::Main, resumed);
+
+        notices.expire(resumed + Duration::from_secs(4));
+        let actions: Vec<_> = notices.items().iter().map(|n| n.action.as_str()).collect();
+        assert_eq!(actions, vec!["new"]);
+
+        notices.expire(resumed + Duration::from_secs(5));
+        assert!(notices.items().is_empty());
+    }
+
+    #[test]
+    fn expire_clears_a_stale_hover_scope_and_resumes_deadlines() {
+        let mut notices = Notices::default();
+        let id = notices.push(
+            Level::Info,
+            Origin::Main,
+            Place::Toast,
+            "first",
+            "first",
+            None,
+        );
+        let paused = Instant::now() + Duration::from_secs(1);
+        notices.pause(HoverScope::Main, paused);
+        notices.dismiss(id);
+
+        // No matching Main toast remains, so the next tick drops the stale
+        // scope and clears the pause.
+        notices.expire(paused + Duration::from_secs(5));
+        push(&mut notices, Level::Info, Origin::Main, "later");
+
+        notices.expire(Instant::now() + Duration::from_secs(6));
+        assert!(notices.items().is_empty());
+    }
+
+    #[test]
+    fn resolve_then_push_while_hovered_keeps_the_pause_and_full_ttl() {
+        let mut notices = Notices::default();
+        notices.push(
+            Level::Error,
+            Origin::Main,
+            Place::Toast,
+            "session.start",
+            "failed",
+            None,
+        );
+        let paused = Instant::now() + Duration::from_secs(2);
+        notices.pause(HoverScope::Main, paused);
+
+        // Retry resolves the error and pushes the success notice synchronously
+        // while the stack stays hovered.
+        notices.resolve(Origin::Main, "session.start");
+        push(&mut notices, Level::Success, Origin::Main, "session.start");
+
+        notices.expire(paused + Duration::from_secs(3600));
+        assert_eq!(notices.items().len(), 1);
+
+        let resumed = paused + Duration::from_secs(100);
+        notices.resume(HoverScope::Main, resumed);
+        notices.expire(resumed + Duration::from_secs(4));
+        assert_eq!(notices.items().len(), 1);
+        notices.expire(resumed + Duration::from_secs(5));
+        assert!(notices.items().is_empty());
+    }
+
+    #[test]
+    fn multiple_hover_scopes_freeze_until_the_last_one_ends() {
+        let mut notices = Notices::default();
+        push(&mut notices, Level::Info, Origin::Main, "old");
+        let p1 = Instant::now() + Duration::from_secs(2);
+        notices.pause(HoverScope::Main, p1);
+        let p2 = p1 + Duration::from_secs(5);
+        notices.pause(HoverScope::Settings, p2);
+        push(&mut notices, Level::Info, Origin::Settings, "during.pause");
+
+        let r1 = p2 + Duration::from_secs(10);
+        notices.resume(HoverScope::Main, r1);
+        notices.expire(r1 + Duration::from_secs(3600));
+        assert_eq!(notices.items().len(), 2);
+
+        let r2 = r1 + Duration::from_secs(20);
+        notices.resume(HoverScope::Settings, r2);
+        // The notice pushed during the pause gets its full 5s TTL measured from
+        // the end of the last hovered scope.
+        notices.expire(r2 + Duration::from_secs(4));
+        let actions: Vec<_> = notices.items().iter().map(|n| n.action.as_str()).collect();
+        assert_eq!(actions, vec!["during.pause"]);
+        notices.expire(r2 + Duration::from_secs(5));
+        assert!(notices.items().is_empty());
+    }
+
+    #[test]
+    fn hover_scope_only_matches_its_own_toast_stack() {
+        let mut notices = Notices::default();
+        notices.push(
+            Level::Info,
+            Origin::Settings,
+            Place::SettingsTab(crate::settings::SettingsTab::Modes),
+            "tab",
+            "tab",
+            None,
+        );
+        let paused = Instant::now() + Duration::from_secs(1);
+        notices.pause(HoverScope::Settings, paused);
+
+        // Only a tab notice exists, not a Settings toast, so the stale hover
+        // scope is cleared on the next tick.
+        notices.expire(paused + Duration::from_secs(2));
+        push(&mut notices, Level::Info, Origin::Settings, "toast");
+        notices.expire(Instant::now() + Duration::from_secs(6));
+        assert!(notices.at(Place::Toast).next().is_none());
+        notices.expire(Instant::now() + Duration::from_secs(10));
+        assert!(notices.items().is_empty());
+    }
+
+    #[test]
+    fn visible_toasts_are_bounded_and_prioritize_errors_sticky_and_newest() {
+        let mut notices = Notices::default();
+        push(&mut notices, Level::Info, Origin::Main, "old.info");
+        push(&mut notices, Level::Error, Origin::Main, "error");
+        push(&mut notices, Level::Info, Origin::Main, "filler");
+        notices.push_sticky(
+            Level::Warning,
+            Origin::Main,
+            Place::Toast,
+            "sticky.warning",
+            "sticky.warning",
+            Some("detail".to_string()),
+        );
+        push(&mut notices, Level::Success, Origin::Main, "new.1");
+        push(&mut notices, Level::Info, Origin::Main, "new.2");
+        push(&mut notices, Level::Info, Origin::Main, "new.3");
+        push(&mut notices, Level::Info, Origin::Main, "new.4");
+
+        let visible: Vec<_> = select_visible(notices.toasts(Origin::Main))
+            .into_iter()
+            .map(|notice| notice.action.as_str())
+            .collect();
+        assert_eq!(visible.len(), MAX_VISIBLE_TOASTS);
+        assert_eq!(visible, vec!["error", "sticky.warning", "new.3", "new.4"]);
+        // Hidden notices stay queued so errors are never silently dropped.
+        assert_eq!(notices.items().len(), 8);
+
+        let short = Notices::default();
+        assert!(select_visible(short.toasts(Origin::Main)).is_empty());
     }
 
     #[test]

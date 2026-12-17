@@ -4,7 +4,7 @@ use iced::{Alignment, Element, Fill, Length, Size, Task};
 use crate::app::{self, Shared};
 use crate::client::{CallError, Ignored};
 use crate::data::{self, Binds, Instances, MonitorData, ProfileDetail};
-use crate::notice::{self, Level, Origin, Place};
+use crate::notice::{self, HoverScope, Level, Origin, Place};
 use crate::style;
 use crate::ui::{icon_button, t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
@@ -425,6 +425,7 @@ pub enum Message {
     },
     NoticeDismiss(u64),
     NoticeToggle(u64),
+    NoticeHover(HoverScope, bool),
     Copy(String),
     ConfirmCancel,
 
@@ -648,6 +649,7 @@ impl Settings {
             Message::NoticeDismiss,
             Message::NoticeToggle,
             Message::Copy,
+            move |hovered| Message::NoticeHover(HoverScope::ProjectorEditor, hovered),
         );
         let overlay: Element<'a, Message> = match toasts {
             Some(toasts) => toasts,
@@ -1171,6 +1173,15 @@ impl Settings {
                 shared.toggle_detail(id);
                 Task::none()
             }
+            Message::NoticeHover(scope, hovered) => {
+                let now = std::time::Instant::now();
+                if hovered {
+                    shared.notices.pause(scope, now);
+                } else {
+                    shared.notices.resume(scope, now);
+                }
+                Task::none()
+            }
             Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
             Message::ProfileTab(message) => {
                 self.profile_tab.update(message, &mut self.data, shared)
@@ -1357,6 +1368,7 @@ impl Settings {
             Message::NoticeDismiss,
             Message::NoticeToggle,
             Message::Copy,
+            move |hovered| Message::NoticeHover(HoverScope::Settings, hovered),
         );
         // The projector editor is a separate top-level window now; only the
         // Input tab still draws a modal over Settings.
@@ -1522,7 +1534,7 @@ mod tests {
     use crate::app::Shared;
     use crate::client::CallError;
     use crate::data::{Binds, MonitorData, ProfileDetail};
-    use crate::notice::{Level, Origin, Place};
+    use crate::notice::{HoverScope, Level, Origin, Place};
     use hyprmcsr_core::config::{Command, ModeConfig, Profile};
     use hyprmcsr_core::protocol::AudioStatusReport;
     use iced::widget::text_editor;
@@ -2706,5 +2718,79 @@ mod tests {
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts[0].level, Level::Success);
         assert_eq!(toasts[0].title, "Projector settings saved.");
+    }
+
+    #[test]
+    fn settings_hover_uses_the_settings_scope() {
+        let mut settings = Settings::default();
+        let mut shared = Shared::default();
+        shared.notify(
+            Level::Info,
+            Origin::Settings,
+            Place::Toast,
+            "settings.hover",
+            "toast",
+            None,
+        );
+        let _ = settings.update(
+            Message::NoticeHover(HoverScope::Settings, true),
+            &mut shared,
+        );
+        shared
+            .notices
+            .expire(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+        assert!(
+            shared
+                .notices
+                .items()
+                .iter()
+                .any(|notice| notice.action == "settings.hover")
+        );
+
+        let _ = settings.update(
+            Message::NoticeHover(HoverScope::Settings, false),
+            &mut shared,
+        );
+        shared
+            .notices
+            .expire(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+        assert!(shared.notices.items().is_empty());
+    }
+
+    #[test]
+    fn projector_editor_hover_uses_the_projector_editor_scope() {
+        let mut settings = Settings::default();
+        let mut shared = Shared::default();
+        shared.notify(
+            Level::Info,
+            Origin::Settings,
+            Place::ProjectorEditor,
+            "editor.hover",
+            "toast",
+            None,
+        );
+        let _ = settings.update(
+            Message::NoticeHover(HoverScope::ProjectorEditor, true),
+            &mut shared,
+        );
+        shared
+            .notices
+            .expire(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+        assert!(
+            shared
+                .notices
+                .items()
+                .iter()
+                .any(|notice| notice.action == "editor.hover")
+        );
+
+        let _ = settings.update(
+            Message::NoticeHover(HoverScope::ProjectorEditor, false),
+            &mut shared,
+        );
+        shared
+            .notices
+            .expire(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+        assert!(shared.notices.items().is_empty());
     }
 }
