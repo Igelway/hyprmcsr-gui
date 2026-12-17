@@ -661,6 +661,16 @@ fn flow_token_at_mut<'a>(
         .and_then(|tokens| tokens.get_mut(col))
 }
 
+fn flow_token_by_uid<'a>(flow: &'a ProjectorFlow, uid: &str) -> Option<&'a FlowToken> {
+    let (zone, row, col) = projector_flow::flow_token_location(flow, uid)?;
+    flow.zones.get(&zone)?.get(row)?.get(col)
+}
+
+fn flow_token_by_uid_mut<'a>(flow: &'a mut ProjectorFlow, uid: &str) -> Option<&'a mut FlowToken> {
+    let (zone, row, col) = projector_flow::flow_token_location(flow, uid)?;
+    flow_token_at_mut(flow, &zone, row, col)
+}
+
 fn pointer_distance(a: [f64; 2], b: [f64; 2]) -> f64 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
@@ -2296,6 +2306,31 @@ impl Tab {
         self.flow_layout_for_flow(data, monitors, draft, &flow)
     }
 
+    /// Map a displayed placement coordinate to its stable token UID. Layout
+    /// placements use migrated zones, which can differ from the stored flow's
+    /// raw zones after a legacy migration or an orientation switch.
+    fn flow_token_uid_at_display_position(
+        &self,
+        data: &Data,
+        monitors: &[MonitorInfo],
+        draft: &ModeDraft,
+        flow: &ProjectorFlow,
+        location: (&str, usize, usize),
+    ) -> Option<String> {
+        let (zone, row, col) = location;
+        self.flow_layout_for_flow(data, monitors, draft, flow)?
+            .placements
+            .iter()
+            .find(|placement| {
+                !placement.unplaced
+                    && placement.zone == zone
+                    && placement.row_index == row
+                    && placement.col_index == col
+            })
+            .and_then(|placement| placement.uid.clone())
+            .filter(|uid| !uid.is_empty())
+    }
+
     fn clear_flow_drag(&mut self) {
         self.flow_drag_preview = None;
         self.flow_drag_hysteresis = None;
@@ -2434,31 +2469,19 @@ impl Tab {
         &mut self,
         data: &Data,
         monitors: &[MonitorInfo],
-        zone: &str,
-        row: usize,
-        col: usize,
+        uid: &str,
     ) -> Result<(), String> {
         let draft = self
             .active_draft()
             .cloned()
             .ok_or_else(|| "No mode selected.".to_string())?;
         let mut candidate = self.ensured_effective_flow(data, monitors, &draft);
-        let kicker = candidate
-            .zones
-            .get(zone)
-            .and_then(|rows| rows.get(row))
-            .and_then(|tokens| tokens.get(col))
-            .ok_or_else(|| "Token not found.".to_string())?;
-        if kicker.kind != FlowTokenKind::Widget {
+        let Some(token) = flow_token_by_uid(&candidate, uid) else {
+            return Err("Token not found.".to_string());
+        };
+        if token.kind != FlowTokenKind::Widget {
             return Err("Position locks apply to widget tokens.".to_string());
         }
-        let uid = candidate
-            .zones
-            .get(zone)
-            .and_then(|rows| rows.get(row))
-            .and_then(|tokens| tokens.get(col))
-            .and_then(|token| token.uid.clone())
-            .ok_or_else(|| "Token has no uid.".to_string())?;
         let (geometry, game, specs) = self.preview_inputs(data, monitors, &draft);
         let capture = projector_flow::capture_lock_rect(
             &self.mode,
@@ -2467,15 +2490,16 @@ impl Tab {
             &specs,
             &candidate,
             draft.layout,
-            &uid,
+            uid,
         )
         .ok_or_else(|| "The token is not placed in the current layout.".to_string())?;
-        if let Some(token) = flow_token_at_mut(&mut candidate, zone, row, col) {
-            token.uid = Some(uid);
-            token.locks.position = true;
-            token.lock_rect = Some(capture.lock_rect);
-            token.lock_output = Some(capture.lock_output);
-        }
+        let Some(token) = flow_token_by_uid_mut(&mut candidate, uid) else {
+            return Err("Token not found.".to_string());
+        };
+        token.uid = Some(uid.to_string());
+        token.locks.position = true;
+        token.lock_rect = Some(capture.lock_rect);
+        token.lock_output = Some(capture.lock_output);
         self.edit_draft(|draft| draft.flow = Some(candidate));
         Ok(())
     }
@@ -3846,39 +3870,44 @@ impl Tab {
                 Task::none()
             }
             Message::FlowLockPosition { zone, row, col } => {
-                let effective = self
-                    .active_draft()
-                    .map(|draft| self.effective_flow(data, monitors, draft));
-                let state = effective
-                    .as_ref()
-                    .and_then(|flow| flow.zones.get(&zone))
-                    .and_then(|rows| rows.get(row))
-                    .and_then(|tokens| tokens.get(col))
-                    .map(|token| (token.kind, token.locks.position));
+                let Some(draft) = self.active_draft().cloned() else {
+                    return Task::none();
+                };
+                let mut flow = self.ensured_effective_flow(data, monitors, &draft);
+                let Some(uid) = self.flow_token_uid_at_display_position(
+                    data,
+                    monitors,
+                    &draft,
+                    &flow,
+                    (&zone, row, col),
+                ) else {
+                    self.flow_error = Some("Token not found.".to_string());
+                    return Task::none();
+                };
+                let Some(token) = flow_token_by_uid(&flow, &uid) else {
+                    self.flow_error = Some("Token not found.".to_string());
+                    return Task::none();
+                };
+                let state = (token.kind, token.locks.position);
                 match state {
-                    Some((FlowTokenKind::Widget, false)) => {
-                        match self.capture_flow_position_lock(data, monitors, &zone, row, col) {
+                    (FlowTokenKind::Widget, false) => {
+                        match self.capture_flow_position_lock(data, monitors, &uid) {
                             Ok(()) => self.flow_error = None,
                             Err(message) => self.flow_error = Some(message),
                         }
                     }
-                    Some((_, true)) => {
-                        if let Some(mut flow) = effective {
-                            if let Some(token) = flow_token_at_mut(&mut flow, &zone, row, col) {
-                                token.locks.position = false;
-                                token.lock_rect = None;
-                                token.lock_output = None;
-                            }
-                            self.edit_draft(|draft| draft.flow = Some(flow));
+                    (_, true) => {
+                        if let Some(token) = flow_token_by_uid_mut(&mut flow, &uid) {
+                            token.locks.position = false;
+                            token.lock_rect = None;
+                            token.lock_output = None;
                         }
+                        self.edit_draft(|draft| draft.flow = Some(flow));
                         self.flow_error = None;
                     }
-                    Some((FlowTokenKind::Gap, false)) => {
+                    (FlowTokenKind::Gap, false) => {
                         self.flow_error =
                             Some("Position locks apply to widget tokens.".to_string());
-                    }
-                    None => {
-                        self.flow_error = Some("Token not found.".to_string());
                     }
                 }
                 Task::none()
@@ -3887,10 +3916,22 @@ impl Tab {
                 let Some(draft) = self.active_draft().cloned() else {
                     return Task::none();
                 };
-                let mut flow = self.effective_flow(data, monitors, &draft);
-                if let Some(token) = flow_token_at_mut(&mut flow, &zone, row, col) {
-                    token.locks.size = !token.locks.size;
-                }
+                let mut flow = self.ensured_effective_flow(data, monitors, &draft);
+                let Some(uid) = self.flow_token_uid_at_display_position(
+                    data,
+                    monitors,
+                    &draft,
+                    &flow,
+                    (&zone, row, col),
+                ) else {
+                    self.flow_error = Some("Token not found.".to_string());
+                    return Task::none();
+                };
+                let Some(token) = flow_token_by_uid_mut(&mut flow, &uid) else {
+                    self.flow_error = Some("Token not found.".to_string());
+                    return Task::none();
+                };
+                token.locks.size = !token.locks.size;
                 self.edit_draft(|draft| draft.flow = Some(flow));
                 self.flow_error = None;
                 Task::none()
@@ -10893,6 +10934,233 @@ mod tests {
                 .locks
                 .size
         );
+    }
+
+    #[test]
+    fn flow_lock_handlers_follow_migrated_legacy_zones_by_uid() {
+        let legacy = ProjectorFlow {
+            zones: BTreeMap::from([
+                ("left".to_string(), vec![vec![FlowToken::widget("eyeZoom")]]),
+                (
+                    "right".to_string(),
+                    vec![
+                        vec![FlowToken::widget("cCounter")],
+                        vec![FlowToken::widget("eCounter")],
+                        vec![FlowToken::widget("coords")],
+                        vec![FlowToken::widget("pie"), FlowToken::widget("piePercent")],
+                    ],
+                ),
+            ]),
+            ..ProjectorFlow::default()
+        };
+        let mut mode = flow_boat_mode();
+        mode.projector.as_mut().unwrap().flow = Some(legacy);
+        let mut data = data_with(profile_with_modes(&[("boat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let monitors = flow_monitors();
+        let mut shared = Shared::default();
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let meta = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "coords")
+            .and_then(|widget| widget.flow.clone())
+            .expect("coords flow meta");
+        assert_eq!(meta.uid, "coords");
+        assert_eq!(
+            (meta.zone.as_str(), meta.row, meta.col),
+            ("right-middle", 1, 0)
+        );
+        let raw = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        assert!(raw.zones.contains_key("right"));
+        assert!(!raw.zones.contains_key("right-middle"));
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockPosition {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "coords").unwrap();
+        assert_eq!(zone, "right");
+        assert!(flow.zones[&zone][row][col].locks.position);
+        assert!(flow.zones[&zone][row][col].lock_rect.is_some());
+        assert!(flow.zones[&zone][row][col].lock_output.is_some());
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let meta = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "coords")
+            .and_then(|widget| widget.flow.clone())
+            .expect("locked coords flow meta");
+        assert!(meta.position_locked);
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockPosition {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "coords").unwrap();
+        assert!(!flow.zones[&zone][row][col].locks.position);
+        assert!(flow.zones[&zone][row][col].lock_rect.is_none());
+        assert!(flow.zones[&zone][row][col].lock_output.is_none());
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockSize {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "coords").unwrap();
+        assert!(flow.zones[&zone][row][col].locks.size);
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockSize {
+                zone: meta.zone,
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "coords").unwrap();
+        assert!(!flow.zones[&zone][row][col].locks.size);
+
+        for message in [
+            Message::FlowLockPosition {
+                zone: "missing".into(),
+                row: 0,
+                col: 0,
+            },
+            Message::FlowLockSize {
+                zone: "missing".into(),
+                row: 0,
+                col: 0,
+            },
+        ] {
+            let _ = update(&mut tab, message, &mut data, &mut shared);
+            assert_eq!(tab.flow_error.as_deref(), Some("Token not found."));
+        }
+    }
+
+    #[test]
+    fn flow_lock_handlers_follow_orientation_switch_by_uid() {
+        let flow = projector_flow::default_boat_flow();
+        let mut mode = flow_boat_mode();
+        mode.projector.as_mut().unwrap().flow = Some(flow);
+        let mut data = data_with(profile_with_modes(&[("boat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let monitors = flow_monitors();
+        let mut shared = Shared::default();
+        tab.session_override = Some((1920, 420));
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let meta = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "cCounter")
+            .and_then(|widget| widget.flow.clone())
+            .expect("cCounter flow meta");
+        assert_eq!(meta.uid, "cCounter");
+        assert!(matches!(
+            meta.zone.as_str(),
+            "top-left"
+                | "top-center"
+                | "top-right"
+                | "bottom-left"
+                | "bottom-center"
+                | "bottom-right"
+        ));
+        let raw = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        assert!(raw.zones.contains_key("right-top"));
+        assert!(!raw.zones.contains_key(&meta.zone));
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockPosition {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter").unwrap();
+        assert_eq!(zone, "right-top");
+        assert!(flow.zones[&zone][row][col].locks.position);
+        assert!(flow.zones[&zone][row][col].lock_rect.is_some());
+        assert!(flow.zones[&zone][row][col].lock_output.is_some());
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let meta = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "cCounter")
+            .and_then(|widget| widget.flow.clone())
+            .expect("locked cCounter flow meta");
+        assert!(meta.position_locked);
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockSize {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter").unwrap();
+        assert!(flow.zones[&zone][row][col].locks.size);
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockPosition {
+                zone: meta.zone,
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter").unwrap();
+        assert!(!flow.zones[&zone][row][col].locks.position);
+        assert!(flow.zones[&zone][row][col].lock_rect.is_none());
+        assert!(flow.zones[&zone][row][col].lock_output.is_none());
     }
 
     #[test]
