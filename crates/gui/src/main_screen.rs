@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use iced::font::Weight;
-use iced::widget::{Stack, button, column, container, row, scrollable, space, text};
+use iced::widget::{Stack, button, column, container, mouse_area, row, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Font, Length, Padding, Task};
 
 use crate::app::{self, Shared};
@@ -78,6 +78,7 @@ pub enum Message {
     DismissVersion,
     SetQuickLaunchBar(QuickLaunchBar),
     SetCompactMainWindow(bool),
+    QuickLaunchHover(bool),
 }
 
 impl Main {
@@ -106,6 +107,9 @@ impl Main {
             Message::SetQuickLaunchBar(state) => Task::done(app::Message::SetQuickLaunchBar(state)),
             Message::SetCompactMainWindow(value) => {
                 Task::done(app::Message::SetCompactMainWindow(value))
+            }
+            Message::QuickLaunchHover(hovered) => {
+                Task::done(app::Message::QuickLaunchHover(hovered))
             }
             Message::StartSession => {
                 if shared.locked() {
@@ -754,28 +758,39 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let mut children: Vec<Element<'a, Message>> =
-        vec![profile.into(), compact_divider::<Message>()];
+    let mut quick: Vec<Element<'a, Message>> = Vec::new();
     match shared.gui.quick_launch_bar {
         QuickLaunchBar::Expanded => {
-            children.push(minecraft_tile(shared, true));
+            quick.push(minecraft_tile(shared, true));
             for tool in &tools {
-                children.push(tool_tile(tool, shared, true));
+                quick.push(tool_tile(tool, shared, true));
             }
-            children.push(compact_action(
+            quick.push(compact_action(
                 Icon::ChevronLeft,
                 "Collapse quick launch",
                 Message::SetQuickLaunchBar(QuickLaunchBar::Collapsed),
             ));
         }
         QuickLaunchBar::Collapsed => {
-            children.push(minecraft_tile(shared, true));
-            children.push(compact_counter(&tools));
+            quick.push(minecraft_tile(shared, true));
+            quick.push(compact_counter(&tools));
         }
         QuickLaunchBar::Hidden => {
-            children.push(minecraft_tile(shared, true));
+            quick.push(minecraft_tile(shared, true));
         }
     }
+    let mut quick_row = row![].spacing(8).align_y(Alignment::Center);
+    for child in quick {
+        quick_row = quick_row.push(child);
+    }
+    let quick_area = mouse_area(quick_row)
+        .on_enter(Message::QuickLaunchHover(true))
+        .on_exit(Message::QuickLaunchHover(false));
+    let mut children: Vec<Element<'a, Message>> = vec![
+        profile.into(),
+        compact_divider::<Message>(),
+        quick_area.into(),
+    ];
     children.push(compact_divider::<Message>());
     children.push(stop_button(shared, "Stop", true));
     children.push(compact_action(

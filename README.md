@@ -325,10 +325,14 @@ persisted bar states that also select its fitted width (adjusted to the profile
 name): **Expanded** (all tiles), **Collapsed** (default; Minecraft plus a `+N`
 counter that reveals the tiles) and **Hidden** (only the Minecraft tile). A new
 session starts with the bar collapsed; when opened to Expanded in the compact
-window it folds back to Collapsed after 5 seconds. Hidden has no inline restore
+window it folds back to Collapsed 5 seconds after the pointer leaves the
+quick-launch bar (hovering keeps it open). Hidden has no inline restore
 control; choose another state in Settings → System (or stop the session first).
 Only one Start/Stop action is offered at a time. The full window cannot be
 resized smaller than its layout (900×400 stopped, 900×350 running-expanded).
+Layout changes keep the main window's top-left corner fixed: the compact bar
+grows and shrinks from the right, and switching to/from the full running window
+grows or shrinks down and right.
 
 The Settings window has Profile, Modes, Input, Programs, Monitors, Tools &
 Repos, Advanced and System tabs. The Advanced tab is always available and holds
