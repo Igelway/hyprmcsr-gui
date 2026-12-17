@@ -4,6 +4,7 @@ use iced::{Alignment, Element, Fill, Length, Size, Task};
 use crate::app::{self, Shared};
 use crate::client::{CallError, Ignored};
 use crate::data::{self, Binds, Instances, MonitorData, ProfileDetail};
+use crate::icons::Icon;
 use crate::notice::{self, Level, Origin, Place};
 use crate::style;
 use crate::ui::{icon_button, t_muted, t_warn};
@@ -1251,7 +1252,7 @@ impl Settings {
                 .on_press(Message::Refresh)
                 .style(style::secondary_button),
             icon_button(
-                "×",
+                Icon::Close,
                 "Close settings",
                 Message::Close,
                 style::secondary_button,
