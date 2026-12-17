@@ -4461,7 +4461,7 @@ impl Tab {
                 checkbox(self.preview_snap)
                     .label("Snap to grid and edges")
                     .on_toggle(Message::PreviewSnap),
-                "Snap dragged widgets to the 10 px grid and nearby screen edges.",
+                "Snap dragged widgets and corner resizes to the 10 px grid, nearby widget edges and guides.",
             ));
         }
         if draft.manual && self.manual_pending_off {
