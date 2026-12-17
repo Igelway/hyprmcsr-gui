@@ -467,6 +467,23 @@ A mode with no `projector` object, or with neither a widget nor a background,
 shows nothing. A mode with a background but no widgets shows just that
 background. The old bare widget list and `false` mode shapes are not read.
 
+The Projector tab's **Copy projector layout from another profile** card copies
+a one-time snapshot of another profile's projector setup (not a shared link and
+no new profile key). The source profile is loaded asynchronously from the
+profile list (the current profile is excluded) without switching profiles. For
+every target mode whose name also exists in the source profile, the copy
+replaces `projector.widgets`, `projector.custom`, `projector.background`,
+`projector.flow`, `projector.extra`, `projectorLayout` and `virtualOutput`;
+game widgets are normalized against the target profile's default virtual
+output and only changed drafts are marked dirty. Target mode fields outside the
+projector setup (size, sensitivity, onEnter/onExit, hotkeys), modes missing
+from the source, other modes, and the target profile's monitors, Minecraft,
+binds, programs, metadata and global `projector` output (enabled, monitor, FPS)
+stay untouched. Missing modes are reported in the summary notice; if no other
+profile or no matching mode exists, or the profile request fails, a projector
+notice explains why. Nothing is written until **Save projector settings** is
+pressed.
+
 The GUI Projector tab edits one mode at a time: choose the mode, then its
 widget preset, widget selection and virtual output. The selected-mode card's
 **Share layout** section copies that mode's layout to one chosen target mode or

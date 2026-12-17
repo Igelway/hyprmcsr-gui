@@ -13,7 +13,10 @@ use iced::{Alignment, Element, Length, Point, Size, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
+use crate::client::CallError;
+use crate::data::{ProfileDetail, ProfileEntry};
 use crate::icons::Icon;
+use crate::notice::{Level, Origin, Place};
 use crate::projector_editor::{
     self, FlowCanvasInfo, FlowConflictOverlay, FlowDragPreview, FlowGuidesOverlay, FlowTokenMeta,
     FlowZoneOverlay, ProjectorEditor, SizeAxis, WidgetBox,
@@ -32,7 +35,7 @@ use hyprmcsr_core::config::{
 use hyprmcsr_core::projector::{self, ClientOptions, Geometry, SourceAnchor};
 use hyprmcsr_core::projector_flow;
 use hyprmcsr_core::projector_process::{self, GAME_MONITOR, OTHER_MONITOR};
-use hyprmcsr_core::protocol::MonitorInfo;
+use hyprmcsr_core::protocol::{MonitorInfo, Request};
 
 /// The one built-in reference capture: a 1920×1080 Minecraft screenshot at GUI
 /// scale 3 with the F3 profiler visible. The region picker always draws it as
@@ -658,6 +661,16 @@ fn flow_token_at_mut<'a>(
         .and_then(|tokens| tokens.get_mut(col))
 }
 
+fn flow_token_by_uid<'a>(flow: &'a ProjectorFlow, uid: &str) -> Option<&'a FlowToken> {
+    let (zone, row, col) = projector_flow::flow_token_location(flow, uid)?;
+    flow.zones.get(&zone)?.get(row)?.get(col)
+}
+
+fn flow_token_by_uid_mut<'a>(flow: &'a mut ProjectorFlow, uid: &str) -> Option<&'a mut FlowToken> {
+    let (zone, row, col) = projector_flow::flow_token_location(flow, uid)?;
+    flow_token_at_mut(flow, &zone, row, col)
+}
+
 fn pointer_distance(a: [f64; 2], b: [f64; 2]) -> f64 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
@@ -1171,6 +1184,79 @@ fn draft_matches_persisted_mode(profile: &Profile, name: &str, draft: &ModeDraft
         && mode.virtual_output == draft.virtual_output
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CopySummary {
+    imported: Vec<String>,
+    skipped: Vec<String>,
+}
+
+fn copy_source_options(profiles: &[ProfileEntry], current: &str) -> Vec<String> {
+    profiles
+        .iter()
+        .filter(|entry| entry.name != current)
+        .map(|entry| entry.name.clone())
+        .collect()
+}
+
+/// Copies each matching mode's complete projector setup from `source` into the
+/// target drafts. Mode names missing from the source are skipped and reported;
+/// non-projector mode fields and global profile settings are not touched.
+fn apply_projector_copy(
+    drafts: &mut BTreeMap<String, ModeDraft>,
+    source: &Profile,
+    default_virtual_output: bool,
+) -> CopySummary {
+    let mut summary = CopySummary::default();
+    for (name, draft) in drafts.iter_mut() {
+        let Some(source_mode) = source.mode_switch.modes.get(name) else {
+            summary.skipped.push(name.clone());
+            continue;
+        };
+        let before = draft.clone();
+        let (widgets, custom, background, flow, extra) = match source_mode.projector.as_ref() {
+            Some(setup) => (
+                setup.widgets.clone(),
+                setup.custom.clone(),
+                setup.background.clone().unwrap_or_default(),
+                setup.flow.clone(),
+                setup.extra.clone(),
+            ),
+            None => (Vec::new(), Vec::new(), String::new(), None, BTreeMap::new()),
+        };
+        let virtual_output = source_mode.virtual_output;
+        let mut widgets = widgets;
+        normalize_game_widgets(
+            &mut widgets,
+            effective_virtual_output(virtual_output, Some(default_virtual_output)),
+        );
+        let manual = extra
+            .get(MANUAL_MODE_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        draft.widgets = widgets;
+        draft.custom = custom;
+        draft.background = background;
+        draft.layout = source_mode.projector_layout.unwrap_or_default();
+        draft.flow = flow;
+        draft.manual = manual;
+        draft.virtual_output = virtual_output;
+        draft.extra = extra;
+        let changed = draft.widgets != before.widgets
+            || draft.custom != before.custom
+            || draft.background != before.background
+            || draft.layout != before.layout
+            || draft.flow != before.flow
+            || draft.manual != before.manual
+            || draft.virtual_output != before.virtual_output
+            || draft.extra != before.extra;
+        if changed {
+            draft.dirty = true;
+        }
+        summary.imported.push(name.clone());
+    }
+    summary
+}
+
 /// One placed widget from the core, reduced to what the preview canvas needs.
 #[derive(Debug, Clone, Copy)]
 struct PlacedWidget {
@@ -1248,6 +1334,8 @@ pub struct Tab {
     flow_drag_hysteresis: Option<FlowDragHysteresis>,
     pub(crate) flow_drag_cancel_epoch: u64,
     pub(crate) flow_shift: bool,
+    copy_source: Option<String>,
+    copy_request: Option<(String, String)>,
 }
 
 impl Default for Tab {
@@ -1295,6 +1383,8 @@ impl Default for Tab {
             flow_drag_hysteresis: None,
             flow_drag_cancel_epoch: 0,
             flow_shift: false,
+            copy_source: None,
+            copy_request: None,
         }
     }
 }
@@ -1312,6 +1402,13 @@ pub enum Message {
     PickerHome,
     PickerCancel,
     BackgroundPicked(Result<Option<PathBuf>, String>),
+    CopySourceSelected(String),
+    CopyProfileLayout,
+    SourceProfileLoaded {
+        profile: String,
+        source: String,
+        result: Result<Box<ProfileDetail>, CallError>,
+    },
     ModeSelected(String),
     CopyTargetSelected(CopyTarget),
     CopyLayout,
@@ -1493,6 +1590,7 @@ impl Tab {
             .unwrap_or_default();
         self.global_extra = settings.extra.clone();
         self.picker = None;
+        self.copy_request = None;
         self.reset_flow_interaction();
         self.preview_selected = None;
         self.default_virtual_output = profile.mode_switch.default.virtual_output.unwrap_or(false);
@@ -2062,7 +2160,7 @@ impl Tab {
             .map(ModeDraft::widget_names)
             .unwrap_or_default();
         if self.detail_widget.is_empty() || !names.contains(&self.detail_widget) {
-            self.detail_widget = names.first().cloned().unwrap_or_default();
+            self.select_first_widget();
         }
         if self
             .preview_selected
@@ -2208,6 +2306,31 @@ impl Tab {
         self.flow_layout_for_flow(data, monitors, draft, &flow)
     }
 
+    /// Map a displayed placement coordinate to its stable token UID. Layout
+    /// placements use migrated zones, which can differ from the stored flow's
+    /// raw zones after a legacy migration or an orientation switch.
+    fn flow_token_uid_at_display_position(
+        &self,
+        data: &Data,
+        monitors: &[MonitorInfo],
+        draft: &ModeDraft,
+        flow: &ProjectorFlow,
+        location: (&str, usize, usize),
+    ) -> Option<String> {
+        let (zone, row, col) = location;
+        self.flow_layout_for_flow(data, monitors, draft, flow)?
+            .placements
+            .iter()
+            .find(|placement| {
+                !placement.unplaced
+                    && placement.zone == zone
+                    && placement.row_index == row
+                    && placement.col_index == col
+            })
+            .and_then(|placement| placement.uid.clone())
+            .filter(|uid| !uid.is_empty())
+    }
+
     fn clear_flow_drag(&mut self) {
         self.flow_drag_preview = None;
         self.flow_drag_hysteresis = None;
@@ -2346,31 +2469,19 @@ impl Tab {
         &mut self,
         data: &Data,
         monitors: &[MonitorInfo],
-        zone: &str,
-        row: usize,
-        col: usize,
+        uid: &str,
     ) -> Result<(), String> {
         let draft = self
             .active_draft()
             .cloned()
             .ok_or_else(|| "No mode selected.".to_string())?;
         let mut candidate = self.ensured_effective_flow(data, monitors, &draft);
-        let kicker = candidate
-            .zones
-            .get(zone)
-            .and_then(|rows| rows.get(row))
-            .and_then(|tokens| tokens.get(col))
-            .ok_or_else(|| "Token not found.".to_string())?;
-        if kicker.kind != FlowTokenKind::Widget {
+        let Some(token) = flow_token_by_uid(&candidate, uid) else {
+            return Err("Token not found.".to_string());
+        };
+        if token.kind != FlowTokenKind::Widget {
             return Err("Position locks apply to widget tokens.".to_string());
         }
-        let uid = candidate
-            .zones
-            .get(zone)
-            .and_then(|rows| rows.get(row))
-            .and_then(|tokens| tokens.get(col))
-            .and_then(|token| token.uid.clone())
-            .ok_or_else(|| "Token has no uid.".to_string())?;
         let (geometry, game, specs) = self.preview_inputs(data, monitors, &draft);
         let capture = projector_flow::capture_lock_rect(
             &self.mode,
@@ -2379,15 +2490,16 @@ impl Tab {
             &specs,
             &candidate,
             draft.layout,
-            &uid,
+            uid,
         )
         .ok_or_else(|| "The token is not placed in the current layout.".to_string())?;
-        if let Some(token) = flow_token_at_mut(&mut candidate, zone, row, col) {
-            token.uid = Some(uid);
-            token.locks.position = true;
-            token.lock_rect = Some(capture.lock_rect);
-            token.lock_output = Some(capture.lock_output);
-        }
+        let Some(token) = flow_token_by_uid_mut(&mut candidate, uid) else {
+            return Err("Token not found.".to_string());
+        };
+        token.uid = Some(uid.to_string());
+        token.locks.position = true;
+        token.lock_rect = Some(capture.lock_rect);
+        token.lock_output = Some(capture.lock_output);
         self.edit_draft(|draft| draft.flow = Some(candidate));
         Ok(())
     }
@@ -3119,6 +3231,27 @@ impl Tab {
         self.revert_to_persisted(data);
     }
 
+    fn apply_source_profile(&mut self, source: &Profile) -> CopySummary {
+        let before_history = self.history_snapshot();
+        let summary =
+            apply_projector_copy(&mut self.mode_drafts, source, self.default_virtual_output);
+        if summary.imported.is_empty() {
+            return summary;
+        }
+        let enabled = self.enabled;
+        let default_virtual = self.default_virtual_output;
+        for name in &summary.imported {
+            if let Some(draft) = self.mode_drafts.get_mut(name) {
+                let virtual_output = enabled
+                    && effective_virtual_output(draft.virtual_output, Some(default_virtual));
+                draft.base_preset = preset_matches(draft, virtual_output).map(str::to_string);
+            }
+        }
+        self.finish_history_edit(before_history);
+        self.history_restored();
+        summary
+    }
+
     pub fn update(
         &mut self,
         message: Message,
@@ -3217,6 +3350,123 @@ impl Tab {
             }
             Message::PickerCancel => {
                 self.picker = None;
+                Task::none()
+            }
+            Message::CopySourceSelected(name) => {
+                self.copy_request = None;
+                self.copy_source = (name != shared.profile).then_some(name);
+                Task::none()
+            }
+            Message::CopyProfileLayout => {
+                let options = copy_source_options(&shared.profiles, &shared.profile);
+                let Some(source) = self
+                    .copy_source
+                    .clone()
+                    .filter(|name| options.iter().any(|option| option == name))
+                else {
+                    return shared.fail_projector(
+                        self.editor_open,
+                        "projector.copy",
+                        "Choose another profile to copy the projector layout from.",
+                    );
+                };
+                if data.config.is_none() {
+                    return shared.fail_projector(
+                        self.editor_open,
+                        "projector.copy",
+                        "Profile is not loaded yet.",
+                    );
+                }
+                let profile = shared.profile.clone();
+                self.copy_request = Some((profile.clone(), source.clone()));
+                let requested_source = source.clone();
+                app::rpc_task(
+                    None,
+                    Request::ProfilesGet { name: source },
+                    move |result: Result<Box<ProfileDetail>, CallError>| {
+                        app_message(Message::SourceProfileLoaded {
+                            profile: profile.clone(),
+                            source: requested_source.clone(),
+                            result,
+                        })
+                    },
+                )
+            }
+            Message::SourceProfileLoaded {
+                profile,
+                source,
+                result,
+            } => {
+                let Some(expected) = self.copy_request.clone() else {
+                    return Task::none();
+                };
+                if profile != shared.profile
+                    || expected != (profile.clone(), source.clone())
+                    || self.copy_source.as_deref() != Some(source.as_str())
+                {
+                    return Task::none();
+                }
+                self.copy_request = None;
+                let detail = match result {
+                    Ok(detail) => detail,
+                    Err(err) => {
+                        return shared.fail_projector_with(
+                            self.editor_open,
+                            "projector.copy",
+                            format!("Could not load profile “{source}”."),
+                            Some(err.details()),
+                        );
+                    }
+                };
+                if data.config.is_none() {
+                    return shared.fail_projector(
+                        self.editor_open,
+                        "projector.copy",
+                        "Profile is not loaded yet.",
+                    );
+                }
+                let summary = self.apply_source_profile(&detail.config);
+                if summary.imported.is_empty() {
+                    let message = if self.mode_drafts.is_empty() {
+                        "No modes configured in this profile; nothing was copied.".to_string()
+                    } else {
+                        format!(
+                            "No matching modes between this profile and “{source}”; nothing was copied."
+                        )
+                    };
+                    return shared.fail_projector(self.editor_open, "projector.copy", message);
+                }
+                self.refresh_editor_size_fields(data, monitors);
+                let place = if self.editor_open {
+                    Place::ProjectorEditor
+                } else {
+                    Place::SettingsTab(SettingsTab::Projector)
+                };
+                let count = summary.imported.len();
+                let title = if summary.skipped.is_empty() {
+                    format!(
+                        "Copied projector layout from “{source}” for {count} mode(s). Press Save projector settings to keep it."
+                    )
+                } else {
+                    format!(
+                        "Copied projector layout from “{source}” for {count} mode(s); skipped {} mode(s) not in source: {}. Press Save projector settings to keep it.",
+                        summary.skipped.len(),
+                        summary.skipped.join(", ")
+                    )
+                };
+                let level = if summary.skipped.is_empty() {
+                    Level::Success
+                } else {
+                    Level::Warning
+                };
+                shared.notify(
+                    level,
+                    Origin::Settings,
+                    place,
+                    "projector.copy",
+                    title,
+                    None,
+                );
                 Task::none()
             }
             Message::ModeSelected(name) => {
@@ -3620,39 +3870,44 @@ impl Tab {
                 Task::none()
             }
             Message::FlowLockPosition { zone, row, col } => {
-                let effective = self
-                    .active_draft()
-                    .map(|draft| self.effective_flow(data, monitors, draft));
-                let state = effective
-                    .as_ref()
-                    .and_then(|flow| flow.zones.get(&zone))
-                    .and_then(|rows| rows.get(row))
-                    .and_then(|tokens| tokens.get(col))
-                    .map(|token| (token.kind, token.locks.position));
+                let Some(draft) = self.active_draft().cloned() else {
+                    return Task::none();
+                };
+                let mut flow = self.ensured_effective_flow(data, monitors, &draft);
+                let Some(uid) = self.flow_token_uid_at_display_position(
+                    data,
+                    monitors,
+                    &draft,
+                    &flow,
+                    (&zone, row, col),
+                ) else {
+                    self.flow_error = Some("Token not found.".to_string());
+                    return Task::none();
+                };
+                let Some(token) = flow_token_by_uid(&flow, &uid) else {
+                    self.flow_error = Some("Token not found.".to_string());
+                    return Task::none();
+                };
+                let state = (token.kind, token.locks.position);
                 match state {
-                    Some((FlowTokenKind::Widget, false)) => {
-                        match self.capture_flow_position_lock(data, monitors, &zone, row, col) {
+                    (FlowTokenKind::Widget, false) => {
+                        match self.capture_flow_position_lock(data, monitors, &uid) {
                             Ok(()) => self.flow_error = None,
                             Err(message) => self.flow_error = Some(message),
                         }
                     }
-                    Some((_, true)) => {
-                        if let Some(mut flow) = effective {
-                            if let Some(token) = flow_token_at_mut(&mut flow, &zone, row, col) {
-                                token.locks.position = false;
-                                token.lock_rect = None;
-                                token.lock_output = None;
-                            }
-                            self.edit_draft(|draft| draft.flow = Some(flow));
+                    (_, true) => {
+                        if let Some(token) = flow_token_by_uid_mut(&mut flow, &uid) {
+                            token.locks.position = false;
+                            token.lock_rect = None;
+                            token.lock_output = None;
                         }
+                        self.edit_draft(|draft| draft.flow = Some(flow));
                         self.flow_error = None;
                     }
-                    Some((FlowTokenKind::Gap, false)) => {
+                    (FlowTokenKind::Gap, false) => {
                         self.flow_error =
                             Some("Position locks apply to widget tokens.".to_string());
-                    }
-                    None => {
-                        self.flow_error = Some("Token not found.".to_string());
                     }
                 }
                 Task::none()
@@ -3661,10 +3916,22 @@ impl Tab {
                 let Some(draft) = self.active_draft().cloned() else {
                     return Task::none();
                 };
-                let mut flow = self.effective_flow(data, monitors, &draft);
-                if let Some(token) = flow_token_at_mut(&mut flow, &zone, row, col) {
-                    token.locks.size = !token.locks.size;
-                }
+                let mut flow = self.ensured_effective_flow(data, monitors, &draft);
+                let Some(uid) = self.flow_token_uid_at_display_position(
+                    data,
+                    monitors,
+                    &draft,
+                    &flow,
+                    (&zone, row, col),
+                ) else {
+                    self.flow_error = Some("Token not found.".to_string());
+                    return Task::none();
+                };
+                let Some(token) = flow_token_by_uid_mut(&mut flow, &uid) else {
+                    self.flow_error = Some("Token not found.".to_string());
+                    return Task::none();
+                };
+                token.locks.size = !token.locks.size;
                 self.edit_draft(|draft| draft.flow = Some(flow));
                 self.flow_error = None;
                 Task::none()
@@ -4683,7 +4950,7 @@ impl Tab {
     pub fn view(
         &self,
         data: &Data,
-        _shared: &Shared,
+        shared: &Shared,
         monitors: &[MonitorInfo],
     ) -> Element<'_, Message> {
         let mut master = column![row![
@@ -4705,6 +4972,7 @@ impl Tab {
                 master.push(t_warn("Unsaved on/off change - press Save to apply it.").size(11));
         }
         let master_card = card(master);
+        let copy_card = self.copy_layout_card(shared);
         let save_row = self.save_footer(data);
 
         if !self.enabled {
@@ -4715,6 +4983,7 @@ impl Tab {
                         card(t_muted(
                             "The projector is off in this profile. Turn it on to edit modes."
                         )),
+                        copy_card,
                     ]
                     .spacing(14),
                 )
@@ -4744,7 +5013,7 @@ impl Tab {
         .width(Length::Fill);
         let pair = row![global, selected].spacing(14);
 
-        let page = column![master_card, pair, self.editor_card()].spacing(14);
+        let page = column![master_card, pair, copy_card, self.editor_card()].spacing(14);
         let content = scrollable(page)
             .height(Length::Fill)
             .width(Length::Fill)
@@ -5678,6 +5947,47 @@ impl Tab {
         self.preview_selected = Some(copy_name);
     }
 
+    fn copy_layout_card(&self, shared: &Shared) -> Element<'_, Message> {
+        let options = copy_source_options(&shared.profiles, &shared.profile);
+        let selected = self
+            .copy_source
+            .clone()
+            .filter(|name| options.iter().any(|option| option == name));
+        let loading = self.copy_request.is_some();
+        let mut controls = row![].spacing(8).align_y(Alignment::Center);
+        if options.is_empty() {
+            controls = controls.push(t_muted("No other profiles available.").size(11));
+        } else {
+            controls = controls.push(tip(
+                pick_list(options, selected.clone(), Message::CopySourceSelected)
+                    .width(Length::Fixed(240.0))
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                "Choose the profile to copy the projector layout from. The current profile is excluded.",
+            ));
+        }
+        let mut action = button(text(if loading { "Loading..." } else { "Copy layout" }))
+            .style(style::primary_button);
+        if selected.is_some() && !loading {
+            action = action.on_press(Message::CopyProfileLayout);
+        }
+        controls = controls.push(tip(
+            action,
+            "Copy the matching modes' projector setup from the chosen profile into this profile's drafts. Nothing is saved until you press Save projector settings.",
+        ));
+        card(
+            column![
+                text("Copy projector layout from another profile").size(15),
+                t_muted(
+                    "One-time copy, not a link: copies widgets, custom widgets, background, flow, layout and virtual output for modes with the same name. Mode sizes, hotkeys and global output stay unchanged; modes missing in the source are skipped."
+                )
+                .size(11),
+                controls,
+            ]
+            .spacing(6),
+        )
+    }
+
     /// The tab's entry points into the two separate editor windows: the
     /// projector editor (preview, place, resize) and the region picker (source
     /// crop and placement, the custom-widget editor).
@@ -5924,7 +6234,7 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyprmcsr_core::config::{ModeConfig, ModeSwitch};
+    use hyprmcsr_core::config::{Command, ModeConfig, ModeSwitch, Monitors, Sensitivity};
 
     #[test]
     fn the_reference_handle_is_stable_across_calls() {
@@ -10627,6 +10937,233 @@ mod tests {
     }
 
     #[test]
+    fn flow_lock_handlers_follow_migrated_legacy_zones_by_uid() {
+        let legacy = ProjectorFlow {
+            zones: BTreeMap::from([
+                ("left".to_string(), vec![vec![FlowToken::widget("eyeZoom")]]),
+                (
+                    "right".to_string(),
+                    vec![
+                        vec![FlowToken::widget("cCounter")],
+                        vec![FlowToken::widget("eCounter")],
+                        vec![FlowToken::widget("coords")],
+                        vec![FlowToken::widget("pie"), FlowToken::widget("piePercent")],
+                    ],
+                ),
+            ]),
+            ..ProjectorFlow::default()
+        };
+        let mut mode = flow_boat_mode();
+        mode.projector.as_mut().unwrap().flow = Some(legacy);
+        let mut data = data_with(profile_with_modes(&[("boat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let monitors = flow_monitors();
+        let mut shared = Shared::default();
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let meta = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "coords")
+            .and_then(|widget| widget.flow.clone())
+            .expect("coords flow meta");
+        assert_eq!(meta.uid, "coords");
+        assert_eq!(
+            (meta.zone.as_str(), meta.row, meta.col),
+            ("right-middle", 1, 0)
+        );
+        let raw = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        assert!(raw.zones.contains_key("right"));
+        assert!(!raw.zones.contains_key("right-middle"));
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockPosition {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "coords").unwrap();
+        assert_eq!(zone, "right");
+        assert!(flow.zones[&zone][row][col].locks.position);
+        assert!(flow.zones[&zone][row][col].lock_rect.is_some());
+        assert!(flow.zones[&zone][row][col].lock_output.is_some());
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let meta = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "coords")
+            .and_then(|widget| widget.flow.clone())
+            .expect("locked coords flow meta");
+        assert!(meta.position_locked);
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockPosition {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "coords").unwrap();
+        assert!(!flow.zones[&zone][row][col].locks.position);
+        assert!(flow.zones[&zone][row][col].lock_rect.is_none());
+        assert!(flow.zones[&zone][row][col].lock_output.is_none());
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockSize {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "coords").unwrap();
+        assert!(flow.zones[&zone][row][col].locks.size);
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockSize {
+                zone: meta.zone,
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "coords").unwrap();
+        assert!(!flow.zones[&zone][row][col].locks.size);
+
+        for message in [
+            Message::FlowLockPosition {
+                zone: "missing".into(),
+                row: 0,
+                col: 0,
+            },
+            Message::FlowLockSize {
+                zone: "missing".into(),
+                row: 0,
+                col: 0,
+            },
+        ] {
+            let _ = update(&mut tab, message, &mut data, &mut shared);
+            assert_eq!(tab.flow_error.as_deref(), Some("Token not found."));
+        }
+    }
+
+    #[test]
+    fn flow_lock_handlers_follow_orientation_switch_by_uid() {
+        let flow = projector_flow::default_boat_flow();
+        let mut mode = flow_boat_mode();
+        mode.projector.as_mut().unwrap().flow = Some(flow);
+        let mut data = data_with(profile_with_modes(&[("boat", mode)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let monitors = flow_monitors();
+        let mut shared = Shared::default();
+        tab.session_override = Some((1920, 420));
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let meta = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "cCounter")
+            .and_then(|widget| widget.flow.clone())
+            .expect("cCounter flow meta");
+        assert_eq!(meta.uid, "cCounter");
+        assert!(matches!(
+            meta.zone.as_str(),
+            "top-left"
+                | "top-center"
+                | "top-right"
+                | "bottom-left"
+                | "bottom-center"
+                | "bottom-right"
+        ));
+        let raw = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        assert!(raw.zones.contains_key("right-top"));
+        assert!(!raw.zones.contains_key(&meta.zone));
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockPosition {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter").unwrap();
+        assert_eq!(zone, "right-top");
+        assert!(flow.zones[&zone][row][col].locks.position);
+        assert!(flow.zones[&zone][row][col].lock_rect.is_some());
+        assert!(flow.zones[&zone][row][col].lock_output.is_some());
+
+        let editor = tab.preview_editor(&data, &monitors);
+        let meta = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "cCounter")
+            .and_then(|widget| widget.flow.clone())
+            .expect("locked cCounter flow meta");
+        assert!(meta.position_locked);
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockSize {
+                zone: meta.zone.clone(),
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter").unwrap();
+        assert!(flow.zones[&zone][row][col].locks.size);
+
+        let _ = update(
+            &mut tab,
+            Message::FlowLockPosition {
+                zone: meta.zone,
+                row: meta.row,
+                col: meta.col,
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.flow_error.is_none());
+        let flow = tab.mode_drafts["boat"].flow.as_ref().unwrap();
+        let (zone, row, col) = projector_flow::flow_token_location(flow, "cCounter").unwrap();
+        assert!(!flow.zones[&zone][row][col].locks.position);
+        assert!(flow.zones[&zone][row][col].lock_rect.is_none());
+        assert!(flow.zones[&zone][row][col].lock_output.is_none());
+    }
+
+    #[test]
     fn flow_gap_toggle_and_checklist_preserve_token_fields() {
         let mut data = data_with(profile_with_modes(&[("boat", flow_boat_mode())]));
         let mut tab = Tab::default();
@@ -14472,5 +15009,520 @@ mod tests {
         let _ = update(&mut tab, Message::Redo, &mut data, &mut shared);
         assert_eq!(tab.mode_drafts["tall"].layout, ProjectorLayout::AboveBelow);
         assert!(tab.mode_drafts["tall"].dirty);
+    }
+
+    fn profile_entry(name: &str) -> ProfileEntry {
+        ProfileEntry {
+            name: name.to_string(),
+            valid: true,
+            ..ProfileEntry::default()
+        }
+    }
+
+    fn source_copy_flow() -> ProjectorFlow {
+        ProjectorFlow {
+            left_x: 0.25,
+            right_x: 0.75,
+            center_y: 0.5,
+            zones: BTreeMap::from([(
+                "left-top".to_string(),
+                vec![vec![FlowToken {
+                    kind: FlowTokenKind::Widget,
+                    widget: "pie".to_string(),
+                    uid: Some("pie-source".to_string()),
+                    locks: projector_flow::FlowLocks {
+                        position: true,
+                        size: true,
+                    },
+                    lock_rect: None,
+                    lock_output: None,
+                    size: Some(projector_flow::FlowSize { w: 12.0, h: 34.0 }),
+                }]],
+            )]),
+        }
+    }
+
+    fn copy_source_profile() -> Profile {
+        Profile {
+            projector: Some(ProjectorConfig {
+                monitor: Some("SOURCE".into()),
+                fps: Some(30),
+                ..ProjectorConfig::default()
+            }),
+            monitors: Some(Monitors {
+                enabled: Some(true),
+                game_monitor: Some("SRC".into()),
+                ..Monitors::defaults()
+            }),
+            mode_switch: ModeSwitch {
+                modes: BTreeMap::from([
+                    (
+                        "boat".to_string(),
+                        ModeConfig {
+                            size: Some("999x999".into()),
+                            sensitivity: Some(Sensitivity::Text("-0.5".into())),
+                            on_enter: vec![Command::Simple("source enter".into())],
+                            on_exit: vec![Command::Simple("source exit".into())],
+                            virtual_output: Some(true),
+                            projector_layout: Some(ProjectorLayout::AboveBelow),
+                            projector: Some(ModeProjector {
+                                widgets: vec![
+                                    ProjectorWidget {
+                                        name: "pie".into(),
+                                        zoom: Some([2, 2]),
+                                        anchor: Some(ProjectorAnchor::TopLeft),
+                                        offset: Some([1, 2]),
+                                        ..ProjectorWidget::default()
+                                    },
+                                    ProjectorWidget {
+                                        name: "clock".into(),
+                                        reference: Some([1, 2, 3, 4]),
+                                        reference_mapping: Some(RegionMapping::Centred),
+                                        ..ProjectorWidget::default()
+                                    },
+                                ],
+                                custom: vec![custom_widget("clock")],
+                                background: Some("/source/bg.png".into()),
+                                flow: Some(source_copy_flow()),
+                                extra: BTreeMap::from([
+                                    (MANUAL_MODE_KEY.to_string(), Value::Bool(false)),
+                                    ("sourceKey".to_string(), serde_json::json!(true)),
+                                ]),
+                            }),
+                            extra: BTreeMap::from([(
+                                "sourceModeKey".to_string(),
+                                serde_json::json!("source"),
+                            )]),
+                        },
+                    ),
+                    (
+                        "same".to_string(),
+                        ModeConfig {
+                            size: Some("111x222".into()),
+                            ..ModeConfig::default()
+                        },
+                    ),
+                    (
+                        "only-source".to_string(),
+                        ModeConfig {
+                            size: Some("333x444".into()),
+                            ..ModeConfig::default()
+                        },
+                    ),
+                ]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        }
+    }
+
+    fn copy_target_profile() -> Profile {
+        Profile {
+            projector: Some(ProjectorConfig {
+                monitor: Some("DP-2".into()),
+                fps: Some(144),
+                ..ProjectorConfig::default()
+            }),
+            monitors: Some(Monitors {
+                enabled: Some(false),
+                game_monitor: Some("DP-1".into()),
+                ..Monitors::defaults()
+            }),
+            mode_switch: ModeSwitch {
+                modes: BTreeMap::from([
+                    (
+                        "boat".to_string(),
+                        ModeConfig {
+                            size: Some("384x16384".into()),
+                            sensitivity: Some(Sensitivity::Text("-0.9375".into())),
+                            on_enter: vec![Command::Simple("target enter".into())],
+                            on_exit: vec![Command::Simple("target exit".into())],
+                            virtual_output: Some(false),
+                            projector_layout: Some(ProjectorLayout::LeftRight),
+                            projector: Some(ModeProjector {
+                                widgets: vec![super::widget("old")],
+                                ..ModeProjector::default()
+                            }),
+                            extra: BTreeMap::from([(
+                                "targetModeKey".to_string(),
+                                serde_json::json!("keep"),
+                            )]),
+                        },
+                    ),
+                    (
+                        "missing".to_string(),
+                        ModeConfig {
+                            size: Some("800x600".into()),
+                            projector: Some(ModeProjector {
+                                widgets: vec![super::widget("old")],
+                                ..ModeProjector::default()
+                            }),
+                            ..ModeConfig::default()
+                        },
+                    ),
+                    (
+                        "same".to_string(),
+                        ModeConfig {
+                            size: Some("100x100".into()),
+                            ..ModeConfig::default()
+                        },
+                    ),
+                ]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        }
+    }
+
+    fn source_detail(source: Profile) -> Result<Box<ProfileDetail>, CallError> {
+        Ok(Box::new(ProfileDetail {
+            name: "source".into(),
+            path: String::new(),
+            config: source,
+            warnings: Vec::new(),
+        }))
+    }
+
+    #[test]
+    fn copy_projector_layout_copies_matching_modes_and_preserves_everything_else() {
+        use crate::notice::{Level, Place};
+
+        let source = copy_source_profile();
+        let source_json = serde_json::to_value(&source).unwrap();
+        let target = copy_target_profile();
+        let target_projector = target.projector.clone();
+        let target_monitors = target.monitors.clone();
+        let mut data = data_with(target);
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        tab.detail_widget = "old".into();
+        tab.preview_selected = Some("old".into());
+        let mut shared = Shared {
+            profile: "main".into(),
+            profiles: vec![profile_entry("main"), profile_entry("source")],
+            ..Shared::default()
+        };
+        tab.copy_source = Some("source".into());
+        tab.copy_request = Some(("main".into(), "source".into()));
+
+        let _ = update(
+            &mut tab,
+            Message::SourceProfileLoaded {
+                profile: "main".into(),
+                source: "source".into(),
+                result: source_detail(source.clone()),
+            },
+            &mut data,
+            &mut shared,
+        );
+
+        assert_eq!(shared.profile, "main");
+        let notice: Vec<_> = shared
+            .notices
+            .at(Place::SettingsTab(SettingsTab::Projector))
+            .collect();
+        assert_eq!(notice.len(), 1);
+        assert_eq!(notice[0].level, Level::Warning);
+        assert_eq!(notice[0].action, "projector.copy");
+        assert!(notice[0].title.contains("for 2 mode(s)"));
+        assert!(notice[0].title.contains("skipped 1 mode(s)"));
+        assert!(notice[0].title.contains("missing"));
+        assert!(notice[0].title.contains("Press Save"));
+
+        let copied_widgets = vec![
+            super::widget("game"),
+            ProjectorWidget {
+                name: "pie".into(),
+                zoom: Some([2, 2]),
+                anchor: Some(ProjectorAnchor::TopLeft),
+                offset: Some([1, 2]),
+                ..ProjectorWidget::default()
+            },
+            ProjectorWidget {
+                name: "clock".into(),
+                reference: Some([1, 2, 3, 4]),
+                reference_mapping: Some(RegionMapping::Centred),
+                ..ProjectorWidget::default()
+            },
+        ];
+        let boat = &tab.mode_drafts["boat"];
+        assert!(boat.dirty);
+        assert_eq!(boat.widgets, copied_widgets);
+        assert_eq!(boat.custom, vec![custom_widget("clock")]);
+        assert_eq!(boat.background, "/source/bg.png");
+        assert_eq!(boat.flow, Some(source_copy_flow()));
+        assert_eq!(boat.extra.get("sourceKey"), Some(&serde_json::json!(true)));
+        assert_eq!(boat.layout, ProjectorLayout::AboveBelow);
+        assert_eq!(boat.virtual_output, Some(true));
+        assert!(!boat.manual);
+        assert!(!tab.mode_drafts["same"].dirty);
+        assert!(!tab.mode_drafts["missing"].dirty);
+        assert_eq!(tab.mode_drafts["missing"].widget_names(), ["old"]);
+        assert_eq!(tab.detail_widget, "pie");
+        assert!(tab.preview_selected.is_none());
+        assert_eq!(serde_json::to_value(&source).unwrap(), source_json);
+
+        let saved = save(&mut tab, &mut data);
+        assert!(saved.busy, "{}", saved.error_text());
+        let profile = data.config.as_ref().unwrap();
+        let persisted = &profile.mode_switch.modes["boat"];
+        assert_eq!(persisted.size.as_deref(), Some("384x16384"));
+        assert_eq!(
+            persisted
+                .sensitivity
+                .as_ref()
+                .map(Sensitivity::as_hypr_value),
+            Some("-0.9375".to_string())
+        );
+        assert_eq!(persisted.on_enter.len(), 1);
+        assert_eq!(persisted.on_enter[0].exec(), "target enter");
+        assert_eq!(persisted.on_exit.len(), 1);
+        assert_eq!(persisted.on_exit[0].exec(), "target exit");
+        assert_eq!(
+            persisted.extra.get("targetModeKey"),
+            Some(&serde_json::json!("keep"))
+        );
+        let setup = persisted.projector.as_ref().unwrap();
+        assert_eq!(setup.widgets, copied_widgets);
+        assert_eq!(setup.custom, vec![custom_widget("clock")]);
+        assert_eq!(setup.background.as_deref(), Some("/source/bg.png"));
+        assert_eq!(setup.flow, Some(source_copy_flow()));
+        assert_eq!(setup.extra.get("sourceKey"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            persisted.projector_layout,
+            Some(ProjectorLayout::AboveBelow)
+        );
+        assert_eq!(persisted.virtual_output, Some(true));
+        assert_eq!(profile.projector, target_projector);
+        assert_eq!(profile.monitors, target_monitors);
+        assert_eq!(
+            profile.mode_switch.modes["missing"]
+                .projector
+                .as_ref()
+                .unwrap()
+                .widget_names(),
+            ["old"]
+        );
+    }
+
+    #[test]
+    fn copy_layout_success_notice_routes_to_editor_and_loads_undo_history() {
+        use crate::notice::{Level, Place};
+
+        let source = Profile {
+            mode_switch: ModeSwitch {
+                modes: BTreeMap::from([(
+                    "boat".to_string(),
+                    ModeConfig {
+                        virtual_output: Some(false),
+                        projector: Some(ModeProjector {
+                            widgets: vec![super::widget("pie")],
+                            ..ModeProjector::default()
+                        }),
+                        ..ModeConfig::default()
+                    },
+                )]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        };
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                projector: Some(ModeProjector {
+                    widgets: vec![super::widget("old")],
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared {
+            profile: "main".into(),
+            ..Shared::default()
+        };
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+        tab.copy_source = Some("source".into());
+        tab.copy_request = Some(("main".into(), "source".into()));
+
+        let _ = update(
+            &mut tab,
+            Message::SourceProfileLoaded {
+                profile: "main".into(),
+                source: "source".into(),
+                result: source_detail(source),
+            },
+            &mut data,
+            &mut shared,
+        );
+
+        let notice: Vec<_> = shared.notices.at(Place::ProjectorEditor).collect();
+        assert_eq!(notice.len(), 1);
+        assert_eq!(notice[0].level, Level::Success);
+        assert_eq!(notice[0].action, "projector.copy");
+        assert!(notice[0].title.contains("for 1 mode(s)"));
+        assert!(!notice[0].title.contains("skipped"));
+        assert_eq!(tab.mode_drafts["boat"].widget_names(), ["pie"]);
+        assert!(tab.can_undo());
+
+        let _ = update(&mut tab, Message::Undo, &mut data, &mut shared);
+        assert_eq!(tab.mode_drafts["boat"].widget_names(), ["old"]);
+        assert!(!tab.mode_drafts["boat"].dirty);
+    }
+
+    #[test]
+    fn copy_projector_layout_no_other_profile_no_matching_modes_and_rpc_errors_are_safe() {
+        use crate::notice::{Level, Place};
+
+        let mut data = data_with(profile_with_modes(&[(
+            "boat",
+            ModeConfig {
+                projector: Some(ModeProjector {
+                    widgets: vec![super::widget("old")],
+                    ..ModeProjector::default()
+                }),
+                ..ModeConfig::default()
+            },
+        )]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared {
+            profile: "main".into(),
+            profiles: vec![profile_entry("main")],
+            ..Shared::default()
+        };
+        tab.copy_source = Some("source".into());
+        let _ = update(&mut tab, Message::CopyProfileLayout, &mut data, &mut shared);
+        assert!(shared.error_text().contains("Choose another profile"));
+        assert_eq!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Projector))
+                .next()
+                .map(|notice| notice.action.as_str()),
+            Some("projector.copy")
+        );
+        assert_eq!(tab.mode_drafts["boat"].widget_names(), ["old"]);
+        assert!(!tab.mode_drafts["boat"].dirty);
+
+        let no_matching = Profile {
+            mode_switch: ModeSwitch {
+                modes: BTreeMap::from([("other".to_string(), ModeConfig::default())]),
+                ..ModeSwitch::default()
+            },
+            ..Profile::default()
+        };
+        shared.profiles = vec![profile_entry("main"), profile_entry("source")];
+        tab.copy_request = Some(("main".into(), "source".into()));
+        let _ = update(
+            &mut tab,
+            Message::SourceProfileLoaded {
+                profile: "main".into(),
+                source: "source".into(),
+                result: source_detail(no_matching),
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert!(shared.error_text().contains("No matching modes"));
+        assert_eq!(tab.mode_drafts["boat"].widget_names(), ["old"]);
+        assert!(!tab.mode_drafts["boat"].dirty);
+
+        tab.copy_request = Some(("main".into(), "source".into()));
+        let _ = update(
+            &mut tab,
+            Message::SourceProfileLoaded {
+                profile: "main".into(),
+                source: "source".into(),
+                result: Err(CallError {
+                    message: "boom".into(),
+                    method: Some("profiles.get".into()),
+                    code: Some(-32000),
+                    kind: None,
+                }),
+            },
+            &mut data,
+            &mut shared,
+        );
+        let failed = shared
+            .notices
+            .at(Place::SettingsTab(SettingsTab::Projector))
+            .find(|notice| notice.action == "projector.copy")
+            .expect("copy error notice");
+        assert_eq!(failed.level, Level::Error);
+        assert!(failed.title.contains("Could not load profile"));
+        assert!(
+            failed
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("boom"))
+        );
+        assert!(!tab.mode_drafts["boat"].dirty);
+    }
+
+    #[test]
+    fn stale_copy_results_are_ignored_when_profile_or_source_changes() {
+        let source = copy_source_profile();
+        let mut data = data_with(copy_target_profile());
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared {
+            profile: "main".into(),
+            profiles: vec![profile_entry("main"), profile_entry("source")],
+            ..Shared::default()
+        };
+        tab.copy_source = Some("source".into());
+        tab.copy_request = Some(("main".into(), "source".into()));
+        let _ = update(
+            &mut tab,
+            Message::CopySourceSelected("other".into()),
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.copy_request.is_none());
+        let _ = update(
+            &mut tab,
+            Message::SourceProfileLoaded {
+                profile: "main".into(),
+                source: "source".into(),
+                result: source_detail(source.clone()),
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.mode_drafts["boat"].widget_names(), ["old"]);
+        assert!(!tab.mode_drafts["boat"].dirty);
+        assert!(shared.notices.items().is_empty());
+
+        tab.copy_source = Some("source".into());
+        tab.copy_request = Some(("main".into(), "source".into()));
+        shared.profile = "different".into();
+        let _ = update(
+            &mut tab,
+            Message::SourceProfileLoaded {
+                profile: "main".into(),
+                source: "source".into(),
+                result: source_detail(source),
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.mode_drafts["boat"].widget_names(), ["old"]);
+        assert!(!tab.mode_drafts["boat"].dirty);
+        assert!(shared.notices.items().is_empty());
+    }
+
+    #[test]
+    fn copy_source_options_exclude_the_current_profile() {
+        let profiles = vec![
+            profile_entry("main"),
+            profile_entry("source"),
+            profile_entry("other"),
+        ];
+        assert_eq!(
+            copy_source_options(&profiles, "main"),
+            vec!["source".to_string(), "other".to_string()]
+        );
     }
 }
