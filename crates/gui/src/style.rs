@@ -248,13 +248,14 @@ pub fn banner_error(_theme: &Theme) -> container::Style {
     }
 }
 
-pub fn banner_notice(_theme: &Theme) -> container::Style {
+/// Unified compact notice card: dark panel with a subtle outline.
+pub fn notice_card(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgb8(0x1d, 0x33, 0x28))),
+        background: Some(Background::Color(panel())),
         border: Border {
-            color: Color::from_rgb8(0x2b, 0x6b, 0x4b),
+            color: border(),
             width: 1.0,
-            radius: 9.0.into(),
+            radius: 10.0.into(),
         },
         text_color: Some(text_color()),
         ..container::Style::default()

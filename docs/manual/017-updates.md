@@ -11,7 +11,7 @@ hyprmcsr update                    # apply, according to the install kind
 ```
 
 The GUI has a **Check for updates** button on the main window. When a newer
-release exists it shows an **Update available** banner; applying an update is
+release exists it shows a sticky **Update available** toast card; applying an update is
 still done with the CLI so the install kind and consent are explicit.
 
 ## What the check reports

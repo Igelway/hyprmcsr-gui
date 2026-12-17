@@ -30,14 +30,11 @@ pub struct Shared {
     pub minecraft_starting: Option<Instant>,
     pub notices: Notices,
     pub update_checking: bool,
-    pub update_report: Option<hyprmcsr_core::update::CheckReport>,
-    pub update_dismissed: bool,
     /// Watches this GUI's own executable so a rebuild on disk is noticed.
     /// Created once at startup; `None` when the binary cannot be stamped.
     pub binary_watch: Option<BinaryWatch>,
     /// Set once the watched binary was replaced; never reset.
     pub gui_outdated: bool,
-    pub version_dismissed: bool,
 }
 
 fn projector_place(editor_open: bool) -> Place {
@@ -69,6 +66,33 @@ impl Shared {
     ) -> u64 {
         self.notices
             .push(level, origin, place, action, title, detail)
+    }
+
+    pub fn notify_sticky(
+        &mut self,
+        level: Level,
+        origin: Origin,
+        place: Place,
+        action: impl Into<String>,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> u64 {
+        self.notices
+            .push_sticky(level, origin, place, action, title, detail)
+    }
+
+    pub fn notify_gui_outdated(&mut self) -> u64 {
+        self.notify_sticky(
+            Level::Info,
+            Origin::Main,
+            Place::Toast,
+            "version.outdated",
+            "hyprmcsr was updated on disk",
+            Some(
+                "Restart this window to use the new build; the daemon restarts itself when no session is running."
+                    .to_string(),
+            ),
+        )
     }
 
     pub fn resolve(&mut self, origin: Origin, action: &str) {
@@ -793,8 +817,14 @@ impl App {
                     self.shared.minecraft_starting = None;
                 }
                 if !self.shared.gui_outdated {
-                    if let Some(watch) = self.shared.binary_watch.as_mut() {
-                        self.shared.gui_outdated = watch.poll(now);
+                    let outdated = self
+                        .shared
+                        .binary_watch
+                        .as_mut()
+                        .is_some_and(|watch| watch.poll(now));
+                    if outdated {
+                        self.shared.gui_outdated = true;
+                        self.shared.notify_gui_outdated();
                     }
                 }
                 if self.shared.busy {
@@ -1524,5 +1554,27 @@ mod tests {
             full.compact_expand_generation,
         ));
         assert_eq!(full.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
+    }
+
+    #[test]
+    fn gui_outdated_notice_is_a_sticky_toast() {
+        let mut shared = Shared::default();
+        shared.notify_gui_outdated();
+        shared.notify_gui_outdated();
+
+        shared
+            .notices
+            .expire(Instant::now() + Duration::from_secs(3600));
+
+        let notices: Vec<_> = shared.notices.toasts(Origin::Main).collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].action, "version.outdated");
+        assert!(notices[0].title.contains("updated on disk"));
+        assert!(
+            notices[0]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("Restart this window"))
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! Typed, per-window notices replacing the old global error/notice strings.
 //!
 //! A notice is bound to the window that triggered it and, optionally, to a
-//! concrete place inside that window (the main session card or a Settings tab).
+//! concrete place inside that window (a Settings tab or a corner toast).
 //! The action key lets a later success of the same action resolve exactly that
 //! notice without touching notices from unrelated actions.
 
@@ -9,11 +9,14 @@ use std::time::{Duration, Instant};
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, column, container, row, text};
-use iced::{Alignment, Element, Fill, Length};
+use iced::{Alignment, Color, Element, Fill, Length, Theme};
 
 use crate::settings::SettingsTab;
 use crate::style;
-use crate::ui::icon_button;
+use crate::ui::{icon_button, tip};
+
+/// Maximum width of a compact notice card.
+pub const CARD_MAX_WIDTH: f32 = 340.0;
 
 /// How a notice is shown and how long it lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +42,8 @@ impl Level {
         }
     }
 
-    /// Errors stay until dismissed; everything else expires.
+    /// Errors stay until dismissed; everything else expires unless pushed as
+    /// sticky.
     fn is_sticky(self) -> bool {
         matches!(self, Level::Error)
     }
@@ -52,20 +56,21 @@ impl Level {
         }
     }
 
-    fn text_style(self) -> fn(&iced::Theme) -> iced::widget::text::Style {
+    pub fn color(self) -> Color {
+        match self {
+            Level::Info => style::accent(),
+            Level::Success => style::ok(),
+            Level::Warning => style::warn(),
+            Level::Error => style::danger(),
+        }
+    }
+
+    fn text_style(self) -> fn(&Theme) -> iced::widget::text::Style {
         match self {
             Level::Info => style::accent_text,
             Level::Success => style::ok_text,
             Level::Warning => style::warn_text,
             Level::Error => style::danger_text,
-        }
-    }
-
-    fn banner_style(self) -> fn(&iced::Theme) -> iced::widget::container::Style {
-        match self {
-            Level::Info | Level::Success => style::banner_notice,
-            Level::Warning => style::banner_lock,
-            Level::Error => style::banner_error,
         }
     }
 }
@@ -83,8 +88,6 @@ pub enum Origin {
 pub enum Place {
     /// Corner overlay for feedback without a natural inline place.
     Toast,
-    /// Inside the main window's session card.
-    MainSession,
     /// Above the body of a specific Settings tab.
     SettingsTab(SettingsTab),
     /// Corner overlay of the separate Projector editor window.
@@ -110,6 +113,13 @@ impl Notice {
     fn is_expired(&self, now: Instant) -> bool {
         self.expires_at.is_some_and(|deadline| now >= deadline)
     }
+}
+
+/// Optional retry action carried inline by a notice card.
+#[derive(Debug, Clone)]
+pub struct NoticeRetry<M> {
+    pub message: M,
+    pub enabled: bool,
 }
 
 /// The notice list held by [`crate::app::Shared`].
@@ -149,6 +159,24 @@ impl Notices {
             expanded: false,
             expires_at,
         });
+        id
+    }
+
+    /// Adds a notice that stays until explicitly dismissed, even for levels
+    /// that normally expire.
+    pub fn push_sticky(
+        &mut self,
+        level: Level,
+        origin: Origin,
+        place: Place,
+        action: impl Into<String>,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> u64 {
+        let id = self.push(level, origin, place, action, title, detail);
+        if let Some(notice) = self.items.iter_mut().find(|notice| notice.id == id) {
+            notice.expires_at = None;
+        }
         id
     }
 
@@ -193,13 +221,45 @@ impl Notices {
         self.in_window(origin)
             .filter(|notice| notice.place == Place::Toast)
     }
+
+    /// The newest notice in a window, used by the single-line compact row.
+    pub fn latest_in_window(&self, origin: Origin) -> Option<&Notice> {
+        self.items
+            .iter()
+            .rev()
+            .find(|notice| notice.origin == origin)
+    }
 }
 
-/// Renders one notice as a full-width banner with a dismiss action, an optional
-/// expand affordance for the raw technical text and a "Copy" action so errors
-/// can be pasted into a bug report.
+/// Text copied to the clipboard for a notice: the title plus details.
+pub fn copy_payload(notice: &Notice) -> String {
+    match &notice.detail {
+        Some(detail) => format!("{}\n{detail}", notice.title),
+        None => notice.title.clone(),
+    }
+}
+
+/// Renders one notice as a compact card with a coloured left accent, dismiss
+/// action, optional detail disclosure, copy action and optional retry.
 pub fn view<'a, M, D, T, C>(
     notice: &'a Notice,
+    on_dismiss: D,
+    on_toggle: T,
+    on_copy: C,
+) -> Element<'a, M>
+where
+    M: Clone + 'a,
+    D: Fn(u64) -> M + 'a,
+    T: Fn(u64) -> M + 'a,
+    C: Fn(String) -> M + 'a,
+{
+    view_with_retry(notice, None, on_dismiss, on_toggle, on_copy)
+}
+
+/// Compact notice card with an optional inline retry action.
+pub fn view_with_retry<'a, M, D, T, C>(
+    notice: &'a Notice,
+    retry: Option<NoticeRetry<M>>,
     on_dismiss: D,
     on_toggle: T,
     on_copy: C,
@@ -213,7 +273,7 @@ where
     let mut body = column![
         row![
             text(notice.level.label())
-                .size(11)
+                .size(10.5)
                 .style(notice.level.text_style()),
             text(notice.title.clone())
                 .size(12)
@@ -244,7 +304,8 @@ where
         }
     }
 
-    let has_controls = notice.detail.is_some() || notice.level == Level::Error;
+    let has_copy = notice.detail.is_some() || notice.level == Level::Error;
+    let has_controls = notice.detail.is_some() || has_copy || retry.is_some();
     if has_controls {
         let mut controls = row![].spacing(6).align_y(Alignment::Center);
         if notice.detail.is_some() {
@@ -260,25 +321,41 @@ where
                 style::tab_button,
             ));
         }
-        if notice.detail.is_some() || notice.level == Level::Error {
-            let payload = match &notice.detail {
-                Some(detail) => format!("{}\n{detail}", notice.title),
-                None => notice.title.clone(),
-            };
-            controls = controls.push(
-                button(text("Copy"))
-                    .on_press(on_copy(payload))
-                    .style(style::secondary_button),
-            );
+        if has_copy {
+            controls = controls.push(small_button("Copy", Some(on_copy(copy_payload(notice)))));
+        }
+        if let Some(retry) = retry {
+            let enabled = retry.enabled;
+            let retry_button = small_button("Retry", enabled.then_some(retry.message));
+            controls = controls.push(tip(retry_button, "Retry the last failed action."));
         }
         body = body.push(controls);
     }
 
-    container(body)
+    let accent = container(text(""))
+        .width(4)
+        .height(Fill)
+        .style(style::stripe(notice.level.color()));
+    let card = row![accent, body]
+        .spacing(10)
+        .width(Fill)
+        .align_y(Alignment::Start);
+    container(card)
         .padding(10)
         .width(Fill)
-        .style(notice.level.banner_style())
+        .max_width(CARD_MAX_WIDTH)
+        .style(style::notice_card)
         .into()
+}
+
+fn small_button<'a, M: Clone + 'a>(label: &'static str, on_press: Option<M>) -> Element<'a, M> {
+    let button = button(text(label).size(10.5))
+        .padding([3, 6])
+        .style(style::secondary_button);
+    match on_press {
+        Some(message) => button.on_press(message).into(),
+        None => button.into(),
+    }
 }
 
 /// Builds the corner overlay for a window's toast notices. Returns `None` when
@@ -295,16 +372,50 @@ where
     T: Fn(u64) -> M + Clone + 'a,
     C: Fn(String) -> M + Clone + 'a,
 {
-    let mut stack: Column<'a, M> = column![].spacing(8).width(Length::Fixed(360.0));
-    let mut any = false;
-    for notice in notices {
-        any = true;
-        stack = stack.push(view(
+    overlay_cards(notices.into_iter().map(|notice| {
+        view(
             notice,
             on_dismiss.clone(),
             on_toggle.clone(),
             on_copy.clone(),
-        ));
+        )
+    }))
+}
+
+/// Builds the corner overlay with a retry resolver for notices that offer one.
+pub fn overlay_with_retry<'a, M, R, D, T, C>(
+    notices: impl IntoIterator<Item = &'a Notice>,
+    retry: R,
+    on_dismiss: D,
+    on_toggle: T,
+    on_copy: C,
+) -> Option<Element<'a, M>>
+where
+    M: Clone + 'a,
+    R: Fn(&Notice) -> Option<NoticeRetry<M>> + Clone + 'a,
+    D: Fn(u64) -> M + Clone + 'a,
+    T: Fn(u64) -> M + Clone + 'a,
+    C: Fn(String) -> M + Clone + 'a,
+{
+    overlay_cards(notices.into_iter().map(|notice| {
+        view_with_retry(
+            notice,
+            retry(notice),
+            on_dismiss.clone(),
+            on_toggle.clone(),
+            on_copy.clone(),
+        )
+    }))
+}
+
+fn overlay_cards<'a, M: 'a>(
+    cards: impl IntoIterator<Item = Element<'a, M>>,
+) -> Option<Element<'a, M>> {
+    let mut stack: Column<'a, M> = column![].spacing(8).width(Length::Fixed(CARD_MAX_WIDTH));
+    let mut any = false;
+    for card in cards {
+        any = true;
+        stack = stack.push(card);
     }
     any.then(|| {
         container(stack)
@@ -340,6 +451,24 @@ mod tests {
     }
 
     #[test]
+    fn sticky_notice_survives_expiry() {
+        let mut notices = Notices::default();
+        notices.push_sticky(
+            Level::Info,
+            Origin::Main,
+            Place::Toast,
+            "update.check",
+            "Update available",
+            None,
+        );
+
+        notices.expire(Instant::now() + Duration::from_secs(3600));
+
+        assert_eq!(notices.items().len(), 1);
+        assert_eq!(notices.items()[0].action, "update.check");
+    }
+
+    #[test]
     fn dismiss_removes_only_the_selected_notice() {
         let mut notices = Notices::default();
         let first = notices.push(
@@ -363,6 +492,42 @@ mod tests {
 
         let actions: Vec<_> = notices.items().iter().map(|n| n.action.as_str()).collect();
         assert_eq!(actions, vec!["second"]);
+    }
+
+    #[test]
+    fn latest_in_window_prefers_newest_and_dismiss_reveals_previous() {
+        let mut notices = Notices::default();
+        notices.push(
+            Level::Info,
+            Origin::Main,
+            Place::Toast,
+            "older",
+            "older",
+            None,
+        );
+        let newest = notices.push(
+            Level::Info,
+            Origin::Main,
+            Place::Toast,
+            "newer",
+            "newer",
+            None,
+        );
+
+        assert_eq!(
+            notices
+                .latest_in_window(Origin::Main)
+                .map(|n| n.action.as_str()),
+            Some("newer")
+        );
+
+        notices.dismiss(newest);
+        assert_eq!(
+            notices
+                .latest_in_window(Origin::Main)
+                .map(|n| n.action.as_str()),
+            Some("older")
+        );
     }
 
     #[test]
