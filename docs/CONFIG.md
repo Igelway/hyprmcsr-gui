@@ -468,7 +468,19 @@ shows nothing. A mode with a background but no widgets shows just that
 background. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
-widget preset, widget selection and virtual output. The tab's **Placement
+widget preset, widget selection and virtual output. The selected-mode card's
+**Share layout** section copies that mode's layout to one chosen target mode or
+to all other modes at once. It copies widget membership/order and placement
+(`anchor`, `offset`, `zoom`, `size`, and placement-related widget extra such as
+the manual aspect lock), the token `flow` with its zones, token sizes and locks,
+`layout`, the manual-mode flag and template provenance. It does not copy a
+target widget's `src`, `reference`, `reference_mapping`, `cursor`,
+`overlay_width`, a mode's `background` or `virtual_output`, or other mode-level
+extra fields. Missing custom widget definitions referenced by the copied layout
+are copied from the source mode, and `game` is normalized against the target
+mode's virtual output. Only changed target drafts become dirty; the copy stays
+unsaved until **Save**, and editor Undo/Redo covers it while the projector
+editor is open. The tab's **Placement
 editors** card holds the only two entry points, **Open editor** and **Open
 region picker**. They open two real, separate top-level windows (not a modal
 overlay over Settings): the projector editor for placement/output size and the
@@ -565,8 +577,21 @@ Outside manual mode resizing keeps the widget's current width:height ratio; in
 manual mode it does so while **Lock aspect ratio** is checked and resizes both
 axes independently otherwise. It never edits `src` (the crop); it only changes the output
 size, which is stored as an explicit `size` in 1-pixel steps (the viewer can
-draw fractional magnification). `game` is shown as a fixed, centred widget and
-cannot be moved or resized; its size follows the mode geometry. Every other
+draw fractional magnification). Corner resizes in both manual and tile/flow
+mode snap the dragged edge and/or resulting width/height within a small
+threshold of 10 px at 1080p (scaled with the projector monitor height) to other
+widgets' edges, centres, widths and heights, the monitor edges and centre, and
+the flow shared guides (`left_x`, `right_x`, `center_y`). Snapping uses the
+existing **Snap to grid and edges** toggle and needs no modifier key; a nearby
+widget or guide candidate wins over the manual grid/monitor-edge fallback, and
+outside the threshold resizing stays free. While snapped, an accent guide line
+is drawn across the canvas at the snapped coordinate and clears on release,
+Escape/cancel or leaving the canvas. Aspect-locked manual resizes and uniform
+flow resizes derive the other axis from the snapped axis and keep the opposite
+corner fixed, respecting minimum, maximum and monitor bounds; the snapped size
+is what the preview publishes and the flow commit stores on release. `game` is
+shown as a fixed, centred widget and cannot be moved or resized; its size
+follows the mode geometry. Every other
 widget can be resized, `eyeZoom` included: its computed compressed panel is the
 starting size, and a resize is stored as an explicit `size`/`zoom` that the core
 honours over the computed panel (the panel is not squared off by the resize).

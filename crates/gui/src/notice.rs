@@ -426,13 +426,13 @@ where
     if has_controls {
         let mut controls = row![].spacing(6).align_y(Alignment::Center);
         if notice.detail.is_some() {
-            let (glyph, label) = if notice.expanded {
-                ("▾", "Hide details")
+            let (icon, label) = if notice.expanded {
+                (Icon::ChevronDown, "Hide details")
             } else {
-                ("▸", "Show details")
+                (Icon::ChevronRight, "Show details")
             };
             controls = controls.push(icon_button(
-                glyph,
+                icon,
                 label,
                 on_toggle(notice.id),
                 style::tab_button,

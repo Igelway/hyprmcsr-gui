@@ -5,17 +5,18 @@ use iced::{Background, Border, Element, Fill, Length, Theme};
 use crate::icons::{self, Icon};
 use crate::style;
 
-/// A compact glyph button with a supplemental tooltip. The glyph stays visible
+/// A compact icon button with a supplemental tooltip. The icon stays visible
 /// as the button label; the tooltip names the action for keyboard and pointer
 /// users without replacing the text.
 pub fn icon_button<'a, M: Clone + 'a>(
-    glyph: &'static str,
+    icon: Icon,
     tooltip_text: &'static str,
     on_press: M,
     style_fn: fn(&Theme, button::Status) -> button::Style,
 ) -> Element<'a, M> {
     tooltip(
-        button(text(glyph).size(15))
+        button(icons::image::<M>(icon, 16.0, 1.0))
+            .padding(4)
             .on_press(on_press)
             .style(style_fn),
         text(tooltip_text).size(11),
@@ -26,30 +27,25 @@ pub fn icon_button<'a, M: Clone + 'a>(
     .into()
 }
 
-/// Pencil glyph used for edit actions. Text presentation keeps the button's
-/// foreground colour instead of forcing a coloured emoji.
-pub const EDIT_GLYPH: &str = "\u{270e}";
-/// Duplicate glyph (two joined squares). A text-presentation math symbol keeps
-/// the button's foreground colour instead of forcing a coloured emoji.
-pub const DUPLICATE_GLYPH: &str = "\u{29c9}";
-/// Trash glyph used for delete/remove actions. The text variation selector asks
-/// for the monochrome form so the danger button's red colour applies.
-pub const DELETE_GLYPH: &str = "\u{1f5d1}\u{fe0e}";
-
 /// Compact, consistent edit action. The tooltip keeps the action named.
 pub fn edit_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
-    icon_button(EDIT_GLYPH, hint, on_press, style::secondary_button)
+    icon_button(Icon::Edit, hint, on_press, style::secondary_button)
 }
 
 /// Compact, consistent duplicate action. The tooltip keeps the action named.
 pub fn duplicate_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
-    icon_button(DUPLICATE_GLYPH, hint, on_press, style::secondary_button)
+    icon_button(Icon::Duplicate, hint, on_press, style::secondary_button)
 }
 
-/// Compact, consistent delete/remove action. Keeps the trash glyph red on a
+/// Compact, consistent delete/remove action. Keeps the trash icon red on a
 /// neutral-outline danger button; the tooltip keeps the action named.
 pub fn delete_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
-    icon_button(DELETE_GLYPH, hint, on_press, style::danger_button)
+    icon_button(
+        icons::delete_icon(true),
+        hint,
+        on_press,
+        style::danger_button,
+    )
 }
 
 /// Sized variant used by the compact window's 36×42 icon-only buttons.
