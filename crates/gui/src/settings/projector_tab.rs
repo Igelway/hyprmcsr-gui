@@ -13,6 +13,7 @@ use iced::{Alignment, Element, Length, Point, Size, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
+use crate::icons::Icon;
 use crate::projector_editor::{
     self, FlowCanvasInfo, FlowConflictOverlay, FlowDragPreview, FlowGuidesOverlay, FlowTokenMeta,
     FlowZoneOverlay, ProjectorEditor, SizeAxis, WidgetBox,
@@ -4040,7 +4041,7 @@ impl Tab {
             column![
                 t_muted(" "),
                 icon_button(
-                    "+",
+                    Icon::Plus,
                     "New custom widget",
                     Message::RegionNew,
                     style::primary_button,

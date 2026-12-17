@@ -11,6 +11,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, column, container, row, text};
 use iced::{Alignment, Element, Fill, Length};
 
+use crate::icons::Icon;
 use crate::settings::SettingsTab;
 use crate::style;
 use crate::ui::icon_button;
@@ -220,7 +221,7 @@ where
                 .width(Fill)
                 .wrapping(Wrapping::WordOrGlyph),
             icon_button(
-                "×",
+                Icon::Close,
                 "Dismiss notice",
                 on_dismiss(notice.id),
                 style::secondary_button,
@@ -248,13 +249,13 @@ where
     if has_controls {
         let mut controls = row![].spacing(6).align_y(Alignment::Center);
         if notice.detail.is_some() {
-            let (glyph, label) = if notice.expanded {
-                ("▾", "Hide details")
+            let (icon, label) = if notice.expanded {
+                (Icon::ChevronDown, "Hide details")
             } else {
-                ("▸", "Show details")
+                (Icon::ChevronRight, "Show details")
             };
             controls = controls.push(icon_button(
-                glyph,
+                icon,
                 label,
                 on_toggle(notice.id),
                 style::tab_button,

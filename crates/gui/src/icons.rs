@@ -17,6 +17,11 @@ pub enum Icon {
     ChevronUp,
     ChevronDown,
     Close,
+    Edit,
+    Duplicate,
+    Delete,
+    DeleteDanger,
+    Plus,
 }
 
 macro_rules! handle {
@@ -38,6 +43,11 @@ handle!(chevron_right, "../assets/icons/chevron_right.png");
 handle!(chevron_up, "../assets/icons/chevron_up.png");
 handle!(chevron_down, "../assets/icons/chevron_down.png");
 handle!(close, "../assets/icons/close.png");
+handle!(edit, "../assets/icons/edit.png");
+handle!(duplicate, "../assets/icons/duplicate.png");
+handle!(delete, "../assets/icons/trash.png");
+handle!(delete_danger, "../assets/icons/trash_danger.png");
+handle!(plus, "../assets/icons/plus.png");
 
 fn handle(icon: Icon) -> Handle {
     match icon {
@@ -50,6 +60,20 @@ fn handle(icon: Icon) -> Handle {
         Icon::ChevronUp => chevron_up(),
         Icon::ChevronDown => chevron_down(),
         Icon::Close => close(),
+        Icon::Edit => edit(),
+        Icon::Duplicate => duplicate(),
+        Icon::Delete => delete(),
+        Icon::DeleteDanger => delete_danger(),
+        Icon::Plus => plus(),
+    }
+}
+
+/// Picks the light or danger-coloured trash icon for a delete action.
+pub fn delete_icon(danger: bool) -> Icon {
+    if danger {
+        Icon::DeleteDanger
+    } else {
+        Icon::Delete
     }
 }
 
@@ -61,4 +85,60 @@ pub fn image<'a, M: 'a>(icon: Icon, size: f32, opacity: f32) -> Element<'a, M> {
         .height(Length::Fixed(size))
         .opacity(opacity)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(icon: Icon) -> &'static [u8] {
+        match icon {
+            Icon::Gear => include_bytes!("../assets/icons/gear.png"),
+            Icon::Update => include_bytes!("../assets/icons/update.png"),
+            Icon::Play => include_bytes!("../assets/icons/play.png"),
+            Icon::Minecraft => include_bytes!("../assets/icons/minecraft.png"),
+            Icon::ChevronLeft => include_bytes!("../assets/icons/chevron_left.png"),
+            Icon::ChevronRight => include_bytes!("../assets/icons/chevron_right.png"),
+            Icon::ChevronUp => include_bytes!("../assets/icons/chevron_up.png"),
+            Icon::ChevronDown => include_bytes!("../assets/icons/chevron_down.png"),
+            Icon::Close => include_bytes!("../assets/icons/close.png"),
+            Icon::Edit => include_bytes!("../assets/icons/edit.png"),
+            Icon::Duplicate => include_bytes!("../assets/icons/duplicate.png"),
+            Icon::Delete => include_bytes!("../assets/icons/trash.png"),
+            Icon::DeleteDanger => include_bytes!("../assets/icons/trash_danger.png"),
+            Icon::Plus => include_bytes!("../assets/icons/plus.png"),
+        }
+    }
+
+    fn all_icons() -> [Icon; 14] {
+        [
+            Icon::Gear,
+            Icon::Update,
+            Icon::Play,
+            Icon::Minecraft,
+            Icon::ChevronLeft,
+            Icon::ChevronRight,
+            Icon::ChevronUp,
+            Icon::ChevronDown,
+            Icon::Close,
+            Icon::Edit,
+            Icon::Duplicate,
+            Icon::Delete,
+            Icon::DeleteDanger,
+            Icon::Plus,
+        ]
+    }
+
+    #[test]
+    fn every_bundled_icon_is_a_64px_rgba_png() {
+        for icon in all_icons() {
+            let bytes = bytes(icon);
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{icon:?}");
+            let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+            assert_eq!((width, height), (64, 64), "{icon:?}");
+            assert_eq!(bytes[25], 6, "expected RGBA colour type for {icon:?}");
+            let _ = handle(icon);
+        }
+    }
 }
