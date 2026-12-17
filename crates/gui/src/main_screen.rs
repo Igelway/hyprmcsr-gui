@@ -1,13 +1,16 @@
 use std::time::{Duration, Instant};
 
 use iced::font::Weight;
-use iced::widget::{Stack, button, column, container, mouse_area, row, scrollable, space, text};
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    Stack, button, column, container, mouse_area, opaque, row, scrollable, space, text,
+};
 use iced::{Alignment, Element, Fill, Font, Length, Padding, Task};
 
 use crate::app::{self, Shared};
 use crate::client::CallError;
 use crate::icons::{self, Icon};
-use crate::notice::{self, Level, Origin, Place};
+use crate::notice::{self, HoverScope, Level, Origin, Place};
 use crate::quick_launch::{self, QuickLaunchBar, QuickTool};
 use crate::style;
 use crate::ui::{icon_action_sized, status_dot, t_muted, tip, v_divider};
@@ -71,11 +74,10 @@ pub enum Message {
     },
     NoticeDismiss(u64),
     NoticeToggle(u64),
+    NoticeHover(HoverScope, bool),
     Copy(String),
     CheckUpdates,
     UpdateChecked(Result<hyprmcsr_core::update::CheckReport, String>),
-    DismissUpdate,
-    DismissVersion,
     SetQuickLaunchBar(QuickLaunchBar),
     SetCompactMainWindow(bool),
     QuickLaunchHover(bool),
@@ -252,7 +254,7 @@ impl Main {
                         app::core_tasks(&shared.profile)
                     }
                     Err(err) => shared.fail_main(
-                        Place::MainSession,
+                        Place::Toast,
                         action,
                         format!(
                             "{}: {}",
@@ -313,6 +315,15 @@ impl Main {
                 shared.toggle_detail(id);
                 Task::none()
             }
+            Message::NoticeHover(scope, hovered) => {
+                let now = Instant::now();
+                if hovered {
+                    shared.notices.pause(scope, now);
+                } else {
+                    shared.notices.resume(scope, now);
+                }
+                Task::none()
+            }
             Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
             Message::CheckUpdates => {
                 if shared.locked() {
@@ -327,7 +338,6 @@ impl Main {
                     return Task::none();
                 }
                 shared.update_checking = true;
-                shared.update_dismissed = false;
                 Task::perform(
                     async {
                         tokio::task::spawn_blocking(|| {
@@ -345,17 +355,28 @@ impl Main {
                 shared.update_checking = false;
                 match result {
                     Ok(report) => {
-                        let available = report.available;
-                        let latest = report.latest.clone();
-                        shared.update_report = Some(report);
-                        if available {
-                            shared.notify(
+                        if report.available {
+                            let mut lines = Vec::new();
+                            if !report.recommendation.trim().is_empty() {
+                                lines.push(report.recommendation.clone());
+                            }
+                            if let Some(note) = &report.note {
+                                lines.push(note.clone());
+                            }
+                            if let Some(url) = &report.release_url {
+                                lines.push(url.clone());
+                            }
+                            let detail = (!lines.is_empty()).then(|| lines.join("\n"));
+                            shared.notify_sticky(
                                 Level::Info,
                                 Origin::Main,
                                 Place::Toast,
                                 "update.check",
-                                format!("hyprmcsr {latest} is available."),
-                                None,
+                                format!(
+                                    "Update available: hyprmcsr {} (current {}).",
+                                    report.latest, report.current
+                                ),
+                                detail,
                             );
                         } else {
                             shared.notify(
@@ -363,13 +384,12 @@ impl Main {
                                 Origin::Main,
                                 Place::Toast,
                                 "update.check",
-                                format!("hyprmcsr is up to date ({latest})."),
+                                format!("hyprmcsr is up to date ({}).", report.latest),
                                 None,
                             );
                         }
                     }
                     Err(error) => {
-                        shared.update_report = None;
                         shared.notify(
                             Level::Warning,
                             Origin::Main,
@@ -382,16 +402,26 @@ impl Main {
                 }
                 Task::none()
             }
-            Message::DismissUpdate => {
-                shared.update_dismissed = true;
-                Task::none()
-            }
-            Message::DismissVersion => {
-                shared.version_dismissed = true;
-                Task::none()
-            }
         }
     }
+}
+
+fn session_retry(notice: &notice::Notice) -> Option<Message> {
+    if notice.level != Level::Error {
+        return None;
+    }
+    match notice.action.as_str() {
+        "session.start" => Some(Message::StartSession),
+        "session.stop" => Some(Message::StopSession),
+        _ => None,
+    }
+}
+
+fn notice_retry(notice: &notice::Notice, busy: bool) -> Option<notice::NoticeRetry<Message>> {
+    session_retry(notice).map(|message| notice::NoticeRetry {
+        message,
+        enabled: !busy,
+    })
 }
 
 fn profile_color(shared: &Shared) -> Option<style::ProfileColor> {
@@ -758,39 +788,57 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let notice = shared.notices.latest_in_window(Origin::Main);
     let mut quick: Vec<Element<'a, Message>> = Vec::new();
-    match shared.gui.quick_launch_bar {
-        QuickLaunchBar::Expanded => {
-            quick.push(minecraft_tile(shared, true));
-            for tool in &tools {
-                quick.push(tool_tile(tool, shared, true));
+    if let Some(notice) = notice {
+        quick.push(
+            mouse_area(compact_notice(notice, shared))
+                .on_enter(Message::NoticeHover(HoverScope::Main, true))
+                .on_exit(Message::NoticeHover(HoverScope::Main, false))
+                .into(),
+        );
+    } else {
+        match shared.gui.quick_launch_bar {
+            QuickLaunchBar::Expanded => {
+                quick.push(minecraft_tile(shared, true));
+                for tool in &tools {
+                    quick.push(tool_tile(tool, shared, true));
+                }
+                quick.push(compact_action(
+                    Icon::ChevronLeft,
+                    "Collapse quick launch",
+                    Message::SetQuickLaunchBar(QuickLaunchBar::Collapsed),
+                ));
             }
-            quick.push(compact_action(
-                Icon::ChevronLeft,
-                "Collapse quick launch",
-                Message::SetQuickLaunchBar(QuickLaunchBar::Collapsed),
-            ));
-        }
-        QuickLaunchBar::Collapsed => {
-            quick.push(minecraft_tile(shared, true));
-            quick.push(compact_counter(&tools));
-        }
-        QuickLaunchBar::Hidden => {
-            quick.push(minecraft_tile(shared, true));
+            QuickLaunchBar::Collapsed => {
+                quick.push(minecraft_tile(shared, true));
+                quick.push(compact_counter(&tools));
+            }
+            QuickLaunchBar::Hidden => {
+                quick.push(minecraft_tile(shared, true));
+            }
         }
     }
+    let notice_shown = notice.is_some();
     let mut quick_row = row![].spacing(8).align_y(Alignment::Center);
+    if notice_shown {
+        quick_row = quick_row.width(Fill);
+    }
     for child in quick {
         quick_row = quick_row.push(child);
     }
-    let quick_area = mouse_area(quick_row)
-        .on_enter(Message::QuickLaunchHover(true))
-        .on_exit(Message::QuickLaunchHover(false));
-    let mut children: Vec<Element<'a, Message>> = vec![
-        profile.into(),
-        compact_divider::<Message>(),
-        quick_area.into(),
-    ];
+    // Notice hover must not drive quick-launch auto-collapse, so the
+    // QuickLaunchHover wrapper only exists when the quick-launch row is shown.
+    let quick_area: Element<'a, Message> = if notice_shown {
+        quick_row.into()
+    } else {
+        mouse_area(quick_row)
+            .on_enter(Message::QuickLaunchHover(true))
+            .on_exit(Message::QuickLaunchHover(false))
+            .into()
+    };
+    let mut children: Vec<Element<'a, Message>> =
+        vec![profile.into(), compact_divider::<Message>(), quick_area];
     children.push(compact_divider::<Message>());
     children.push(stop_button(shared, "Stop", true));
     children.push(compact_action(
@@ -799,7 +847,7 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
         Message::SetCompactMainWindow(false),
     ));
 
-    let mut crow = row![].spacing(8).align_y(Alignment::Center);
+    let mut crow = row![].spacing(8).align_y(Alignment::Center).width(Fill);
     for child in children {
         crow = crow.push(child);
     }
@@ -808,7 +856,7 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
         .height(32)
         .style(style::stripe(color));
     let content = row![stripe, crow].spacing(13).align_y(Alignment::Center);
-    let base: Element<'a, Message> = container(content)
+    container(content)
         .padding(Padding {
             top: 11.0,
             right: 13.0,
@@ -818,20 +866,86 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
         .width(Fill)
         .height(Fill)
         .style(style::compact_window)
-        .into();
+        .into()
+}
 
-    match notice::overlay(
-        shared.notices.in_window(Origin::Main),
-        Message::NoticeDismiss,
-        Message::NoticeToggle,
-        Message::Copy,
-    ) {
-        Some(layer) => Stack::with_children([base, layer])
-            .width(Fill)
-            .height(Fill)
-            .into(),
-        None => base,
+fn compact_notice_title(notice: &notice::Notice) -> String {
+    if notice.level != Level::Warning {
+        return notice.title.clone();
     }
+    let Some(detail) = notice.detail.as_deref() else {
+        return notice.title.clone();
+    };
+    let mut lines = detail
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return notice.title.clone();
+    };
+    let more = lines.count();
+    if more > 0 {
+        format!("{first} (+{more} more)")
+    } else {
+        first.to_string()
+    }
+}
+
+fn compact_notice<'a>(notice: &'a notice::Notice, shared: &'a Shared) -> Element<'a, Message> {
+    let mut line = row![
+        container(text(""))
+            .width(3)
+            .height(24)
+            .style(style::stripe(notice.level.color())),
+        text(compact_notice_title(notice))
+            .size(12.0)
+            .width(Fill)
+            .wrapping(Wrapping::WordOrGlyph),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let retry = notice_retry(notice, shared.busy);
+    let has_copy = notice.detail.is_some() || notice.level == Level::Error;
+    let show_copy = has_copy && shared.gui.quick_launch_bar == QuickLaunchBar::Expanded;
+    if show_copy {
+        let copy = button(text("Copy").size(10.5))
+            .padding([3, 6])
+            .style(style::secondary_button)
+            .on_press(Message::Copy(notice::copy_payload(notice)));
+        line = line.push(copy);
+    }
+    if let Some(retry) = retry {
+        let retry_button = button(text("Retry").size(10.5))
+            .padding([3, 6])
+            .style(style::secondary_button);
+        let retry_button = if retry.enabled {
+            retry_button.on_press(retry.message)
+        } else {
+            retry_button
+        };
+        line = line.push(tip(retry_button, "Retry the last failed action."));
+    }
+    let dismiss = icon_action_sized(
+        Icon::Close,
+        "Dismiss notice",
+        Some(Message::NoticeDismiss(notice.id)),
+        style::secondary_button,
+        30.0,
+        30.0,
+        13.0,
+    );
+    line = line.push(dismiss);
+
+    opaque(
+        container(line)
+            .padding([0, 8])
+            .height(Length::Fixed(42.0))
+            .width(Fill)
+            .clip(true)
+            .align_y(Alignment::Center)
+            .style(style::notice_card),
+    )
 }
 
 fn quick_card<'a>(shared: &'a Shared, running: bool) -> Element<'a, Message> {
@@ -929,37 +1043,12 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         SessionAction::Start => start_button(shared, color),
         SessionAction::Stop => stop_button(shared, "Stop session", false),
     };
-    let mut hero_column = column![
+    let hero_column = column![
         row![hero_main, space::horizontal(), action]
             .spacing(16)
             .align_y(Alignment::Center)
     ]
     .spacing(10);
-
-    for notice in shared.notices.at(Place::MainSession) {
-        let retry = match notice.action.as_str() {
-            "session.start" => Some(Message::StartSession),
-            "session.stop" => Some(Message::StopSession),
-            _ => None,
-        };
-        let mut block = column![notice::view(
-            notice,
-            Message::NoticeDismiss,
-            Message::NoticeToggle,
-            Message::Copy
-        )]
-        .spacing(6);
-        if let Some(message) = retry {
-            let retry_button = button(text("Retry")).style(style::secondary_button);
-            let retry_button = if shared.busy {
-                retry_button
-            } else {
-                retry_button.on_press(message)
-            };
-            block = block.push(tip(retry_button, "Retry the last failed action."));
-        }
-        hero_column = hero_column.push(block);
-    }
 
     let hero: Element<'_, Message> = container(hero_column)
         .padding(Padding {
@@ -973,96 +1062,28 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         .into();
 
     let mut stack: iced::widget::Column<'_, Message> = column![header(shared, running)].spacing(14);
-    let mut has_extra = false;
-
-    if shared.gui_outdated && !shared.version_dismissed {
-        has_extra = true;
-        stack = stack.push(
-            container(
-                column![
-                    row![
-                        text("hyprmcsr was updated on disk").size(16),
-                        space::horizontal(),
-                        ui_dismiss("Dismiss this build notice", Message::DismissVersion),
-                    ]
-                    .align_y(Alignment::Center),
-                    text(
-                        "Restart this window to use the new build; the daemon restarts itself when no session is running."
-                    )
-                    .size(13),
-                ]
-                .spacing(6),
-            )
-            .padding(12)
-            .width(Fill)
-            .style(style::banner_notice),
-        );
-    }
-
-    if !shared.update_dismissed {
-        if let Some(report) = &shared.update_report {
-            if report.available {
-                has_extra = true;
-                stack = stack.push(
-                    container(
-                        column![
-                            row![
-                                text("Update available").size(16),
-                                space::horizontal(),
-                                ui_dismiss("Dismiss this update notice", Message::DismissUpdate),
-                            ]
-                            .align_y(Alignment::Center),
-                            text(format!(
-                                "hyprmcsr {} is available (current {}).",
-                                report.latest, report.current
-                            ))
-                            .size(13),
-                            t_muted(report.recommendation.clone()).size(12),
-                        ]
-                        .spacing(6),
-                    )
-                    .padding(12)
-                    .width(Fill)
-                    .style(style::banner_notice),
-                );
-            }
-        }
-    }
-
-    if shared.notices.at(Place::MainSession).next().is_some() {
-        has_extra = true;
-    }
 
     stack = stack.push(hero).push(quick_card(shared, running));
     if !running {
-        stack = stack.push(
-            row![t_muted("Modes switch with Hyprland hotkeys.").size(12)]
-                .align_y(Alignment::Center),
-        );
+        stack = stack.push(row![t_muted("hyprmcsr").size(12)].align_y(Alignment::Center));
     }
     stack = stack.height(Fill);
 
-    let content: Element<'_, Message> = if has_extra {
-        scrollable(stack).height(Fill).width(Fill).into()
-    } else {
-        stack.into()
-    };
-    let base: Element<'_, Message> = container(content)
+    let base: Element<'_, Message> = container(stack)
         .padding(20)
         .width(Fill)
         .height(Fill)
         .style(style::window)
         .into();
 
-    let toasts = shared
-        .notices
-        .in_window(Origin::Main)
-        .filter(|notice| notice.place == Place::Toast);
-    match notice::overlay(
-        toasts,
+    let busy = shared.busy;
+    match notice::overlay_with_retry(
+        shared.notices.toasts(Origin::Main),
+        move |notice| notice_retry(notice, busy),
         Message::NoticeDismiss,
         Message::NoticeToggle,
         Message::Copy,
+        move |hovered| Message::NoticeHover(HoverScope::Main, hovered),
     ) {
         Some(layer) => Stack::with_children([base, layer])
             .width(Fill)
@@ -1070,18 +1091,6 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
             .into(),
         None => base,
     }
-}
-
-fn ui_dismiss<'a>(hint: &'static str, on_press: Message) -> Element<'a, Message> {
-    icon_action_sized(
-        Icon::Close,
-        hint,
-        Some(on_press),
-        style::icon_button,
-        32.0,
-        32.0,
-        14.0,
-    )
 }
 
 #[cfg(test)]
@@ -1134,10 +1143,35 @@ mod tests {
 
         let notice = stop_notice(&shared);
         assert_eq!(notice.level, Level::Warning);
+        assert!(notice.is_sticky());
         assert_eq!(notice.title, "Session stopped with warnings.");
         assert_eq!(
             notice.detail.as_deref(),
             Some("could not restore the monitor layout")
+        );
+    }
+
+    #[test]
+    fn successful_session_warning_shows_detail_without_a_retry() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let warnings = vec![
+            "virtual output: record with obs-vkcapture".to_string(),
+            "could not restore the monitor layout".to_string(),
+        ];
+        let _ = main.update(session_done(true, warnings), &mut shared);
+
+        let notice = shared
+            .notices
+            .toasts(Origin::Main)
+            .find(|notice| notice.action == "session.start")
+            .expect("start warning toast");
+        assert_eq!(notice.level, Level::Warning);
+        assert!(notice.is_sticky());
+        assert!(session_retry(notice).is_none());
+        assert_eq!(
+            compact_notice_title(notice),
+            "virtual output: record with obs-vkcapture (+1 more)"
         );
     }
 
@@ -1188,5 +1222,178 @@ mod tests {
         let _ = main.update(Message::StartSession, &mut shared);
         assert!(!shared.busy);
         assert_eq!(shared.error_text(), "A session is already running.");
+    }
+
+    #[test]
+    fn session_failures_are_toasts_with_a_retry_action() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let _ = main.update(
+            Message::SessionDone {
+                start: true,
+                result: Err(CallError::message("daemon refused")),
+            },
+            &mut shared,
+        );
+
+        let notice = shared
+            .notices
+            .toasts(Origin::Main)
+            .find(|notice| notice.action == "session.start")
+            .expect("start failure toast");
+        assert_eq!(notice.level, Level::Error);
+        assert_eq!(notice.place, Place::Toast);
+        assert!(notice.title.contains("Could not start the session"));
+        assert!(matches!(session_retry(notice), Some(Message::StartSession)));
+        assert!(!shared.busy);
+
+        let mut shared = Shared::default();
+        let _ = main.update(
+            Message::SessionDone {
+                start: false,
+                result: Err(CallError::message("plain stop failed")),
+            },
+            &mut shared,
+        );
+        let notice = shared
+            .notices
+            .toasts(Origin::Main)
+            .find(|notice| notice.action == "session.stop")
+            .expect("stop failure toast");
+        assert!(matches!(session_retry(notice), Some(Message::StopSession)));
+    }
+
+    fn update_report(available: bool) -> hyprmcsr_core::update::CheckReport {
+        hyprmcsr_core::update::CheckReport {
+            current: "0.4.0".to_string(),
+            latest: "0.5.0".to_string(),
+            available,
+            prerelease: false,
+            install_kind: hyprmcsr_core::update::InstallKindReport {
+                kind: "git".to_string(),
+                path: "/tmp/hyprmcsr".to_string(),
+                package: None,
+            },
+            asset: None,
+            checksum_asset: false,
+            release_url: Some("https://example.test/release".to_string()),
+            note: None,
+            recommendation: "Run `hyprmcsr update`.".to_string(),
+        }
+    }
+
+    #[test]
+    fn available_update_is_a_sticky_toast_with_details() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let _ = main.update(Message::UpdateChecked(Ok(update_report(true))), &mut shared);
+
+        let notice = shared
+            .notices
+            .toasts(Origin::Main)
+            .find(|notice| notice.action == "update.check")
+            .expect("update toast");
+        assert_eq!(notice.level, Level::Info);
+        assert!(notice.title.contains("Update available"));
+        assert!(
+            notice
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("hyprmcsr update"))
+        );
+
+        shared
+            .notices
+            .expire(Instant::now() + Duration::from_secs(3600));
+        assert!(
+            shared
+                .notices
+                .toasts(Origin::Main)
+                .any(|notice| notice.action == "update.check")
+        );
+    }
+
+    #[test]
+    fn up_to_date_check_stays_a_normal_expiring_toast() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let _ = main.update(
+            Message::UpdateChecked(Ok(update_report(false))),
+            &mut shared,
+        );
+
+        let notice = shared
+            .notices
+            .toasts(Origin::Main)
+            .find(|notice| notice.action == "update.check")
+            .expect("up-to-date toast");
+        assert_eq!(notice.level, Level::Success);
+        assert_eq!(notice.detail, None);
+
+        shared
+            .notices
+            .expire(Instant::now() + Duration::from_secs(3600));
+        assert!(
+            !shared
+                .notices
+                .toasts(Origin::Main)
+                .any(|notice| notice.action == "update.check")
+        );
+    }
+
+    #[test]
+    fn hovering_a_toast_pauses_its_countdown_until_the_pointer_leaves() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let _ = main.update(session_done(false, Vec::new()), &mut shared);
+        assert!(!shared.notices.items().is_empty());
+
+        let _ = main.update(Message::NoticeHover(HoverScope::Main, true), &mut shared);
+        shared
+            .notices
+            .expire(Instant::now() + Duration::from_secs(3600));
+        assert!(!shared.notices.items().is_empty());
+
+        let _ = main.update(Message::NoticeHover(HoverScope::Main, false), &mut shared);
+        shared
+            .notices
+            .expire(Instant::now() + Duration::from_secs(3600));
+        assert!(shared.notices.items().is_empty());
+    }
+
+    #[test]
+    fn retry_resolve_then_push_while_hovered_keeps_the_new_toast_paused() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let _ = main.update(
+            Message::SessionDone {
+                start: true,
+                result: Err(CallError::message("daemon refused")),
+            },
+            &mut shared,
+        );
+        let _ = main.update(Message::NoticeHover(HoverScope::Main, true), &mut shared);
+
+        let _ = main.update(session_done(true, Vec::new()), &mut shared);
+        shared
+            .notices
+            .expire(Instant::now() + Duration::from_secs(3600));
+        let notice = shared
+            .notices
+            .toasts(Origin::Main)
+            .find(|notice| notice.action == "session.start")
+            .expect("success toast");
+        assert_eq!(notice.level, Level::Success);
+
+        let _ = main.update(Message::NoticeHover(HoverScope::Main, false), &mut shared);
+        shared
+            .notices
+            .expire(Instant::now() + Duration::from_secs(6));
+        assert!(
+            !shared
+                .notices
+                .toasts(Origin::Main)
+                .any(|notice| notice.action == "session.start")
+        );
     }
 }

@@ -30,14 +30,11 @@ pub struct Shared {
     pub minecraft_starting: Option<Instant>,
     pub notices: Notices,
     pub update_checking: bool,
-    pub update_report: Option<hyprmcsr_core::update::CheckReport>,
-    pub update_dismissed: bool,
     /// Watches this GUI's own executable so a rebuild on disk is noticed.
     /// Created once at startup; `None` when the binary cannot be stamped.
     pub binary_watch: Option<BinaryWatch>,
     /// Set once the watched binary was replaced; never reset.
     pub gui_outdated: bool,
-    pub version_dismissed: bool,
 }
 
 fn projector_place(editor_open: bool) -> Place {
@@ -69,6 +66,33 @@ impl Shared {
     ) -> u64 {
         self.notices
             .push(level, origin, place, action, title, detail)
+    }
+
+    pub fn notify_sticky(
+        &mut self,
+        level: Level,
+        origin: Origin,
+        place: Place,
+        action: impl Into<String>,
+        title: impl Into<String>,
+        detail: Option<String>,
+    ) -> u64 {
+        self.notices
+            .push_sticky(level, origin, place, action, title, detail)
+    }
+
+    pub fn notify_gui_outdated(&mut self) -> u64 {
+        self.notify_sticky(
+            Level::Info,
+            Origin::Main,
+            Place::Toast,
+            "version.outdated",
+            "hyprmcsr was updated on disk",
+            Some(
+                "Restart this window to use the new build; the daemon restarts itself when no session is running."
+                    .to_string(),
+            ),
+        )
     }
 
     pub fn resolve(&mut self, origin: Origin, action: &str) {
@@ -296,6 +320,7 @@ pub enum MainWindowLayout {
     Compact {
         bar: QuickLaunchBar,
         profile_chars: usize,
+        notice: bool,
     },
     ExpandedRunning,
 }
@@ -315,6 +340,10 @@ pub const COMPACT_LAUNCH_AUTO_COLLAPSE: Duration = Duration::from_secs(5);
 pub const COMPACT_EXPANDED_BASE_WIDTH: f32 = 605.0;
 pub const COMPACT_COLLAPSED_BASE_WIDTH: f32 = 373.0;
 pub const COMPACT_HIDDEN_BASE_WIDTH: f32 = 310.0;
+/// Extra width while a toast replaces the quick-launch row, so its dismiss
+/// button and the expand control keep their full size even in the narrowest
+/// compact mode.
+pub const COMPACT_NOTICE_EXTRA_WIDTH: f32 = 64.0;
 
 pub fn compact_main_size(bar: QuickLaunchBar, profile_chars: usize) -> Size {
     let profile_extra = profile_chars as f32 - 5.0;
@@ -326,17 +355,33 @@ pub fn compact_main_size(bar: QuickLaunchBar, profile_chars: usize) -> Size {
     Size::new(width.ceil(), COMPACT_HEIGHT)
 }
 
+pub fn compact_layout_size(bar: QuickLaunchBar, profile_chars: usize, notice: bool) -> Size {
+    let size = compact_main_size(bar, profile_chars);
+    if !notice {
+        return size;
+    }
+    Size::new(
+        (size.width + COMPACT_NOTICE_EXTRA_WIDTH).ceil(),
+        COMPACT_HEIGHT,
+    )
+}
+
 pub fn main_window_layout(
     running: bool,
     compact: bool,
     bar: QuickLaunchBar,
     profile_chars: usize,
+    notice: bool,
 ) -> MainWindowLayout {
     if !running {
         return MainWindowLayout::Stopped;
     }
     if compact {
-        MainWindowLayout::Compact { bar, profile_chars }
+        MainWindowLayout::Compact {
+            bar,
+            profile_chars,
+            notice,
+        }
     } else {
         MainWindowLayout::ExpandedRunning
     }
@@ -354,9 +399,13 @@ fn main_window_geometry(
     float_window: bool,
 ) -> (bool, Option<(u32, u32)>) {
     match layout {
-        MainWindowLayout::Compact { bar, profile_chars } => (
+        MainWindowLayout::Compact {
+            bar,
+            profile_chars,
+            notice,
+        } => (
             true,
-            Some(size_pixels(compact_main_size(bar, profile_chars))),
+            Some(size_pixels(compact_layout_size(bar, profile_chars, notice))),
         ),
         MainWindowLayout::ExpandedRunning => (true, Some(size_pixels(FULL_RUNNING_SIZE))),
         MainWindowLayout::Stopped => (
@@ -371,8 +420,12 @@ fn main_window_geometry(
 /// 350 running-expanded); compact stays fixed at its fitted size.
 fn main_window_constraints(layout: MainWindowLayout) -> (Size, Size, Option<Size>) {
     match layout {
-        MainWindowLayout::Compact { bar, profile_chars } => {
-            let size = compact_main_size(bar, profile_chars);
+        MainWindowLayout::Compact {
+            bar,
+            profile_chars,
+            notice,
+        } => {
+            let size = compact_layout_size(bar, profile_chars, notice);
             (size, size, Some(size))
         }
         MainWindowLayout::ExpandedRunning => (FULL_RUNNING_SIZE, FULL_RUNNING_SIZE, None),
@@ -503,6 +556,7 @@ impl App {
             self.shared.gui.compact_main_window,
             self.shared.gui.quick_launch_bar,
             self.shared.profile.chars().count(),
+            self.shared.notices.latest_in_window(Origin::Main).is_some(),
         )
     }
 
@@ -688,6 +742,11 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_inner(message);
+        Task::batch([task, self.sync_main_window_layout()])
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::WindowOpened(id) => {
                 let ours = Some(id) == self.main_id
@@ -793,8 +852,14 @@ impl App {
                     self.shared.minecraft_starting = None;
                 }
                 if !self.shared.gui_outdated {
-                    if let Some(watch) = self.shared.binary_watch.as_mut() {
-                        self.shared.gui_outdated = watch.poll(now);
+                    let outdated = self
+                        .shared
+                        .binary_watch
+                        .as_mut()
+                        .is_some_and(|watch| watch.poll(now));
+                    if outdated {
+                        self.shared.gui_outdated = true;
+                        self.shared.notify_gui_outdated();
                     }
                 }
                 if self.shared.busy {
@@ -855,7 +920,7 @@ impl App {
                         self.shared.gui.quick_launch_bar = QuickLaunchBar::Collapsed;
                         self.shared.gui.save();
                     }
-                    self.sync_main_window_layout()
+                    Task::none()
                 }
                 Err(err) => self.shared.fail_main(
                     Place::Toast,
@@ -928,12 +993,12 @@ impl App {
             Message::SetQuickLaunchBar(state) => {
                 self.shared.gui.quick_launch_bar = state;
                 self.shared.gui.save();
-                self.sync_main_window_layout()
+                Task::none()
             }
             Message::SetCompactMainWindow(value) => {
                 self.shared.gui.compact_main_window = value;
                 self.shared.gui.save();
-                self.sync_main_window_layout()
+                Task::none()
             }
             Message::QuickLaunchHover(hovered) => {
                 if self.compact_launch_hovered == hovered {
@@ -957,7 +1022,7 @@ impl App {
                 {
                     self.shared.gui.quick_launch_bar = QuickLaunchBar::Collapsed;
                     self.shared.gui.save();
-                    return self.sync_main_window_layout();
+                    return Task::none();
                 }
                 Task::none()
             }
@@ -1337,25 +1402,27 @@ mod tests {
     #[test]
     fn main_window_layout_tracks_session_and_compact_state() {
         assert_eq!(
-            main_window_layout(false, true, QuickLaunchBar::Expanded, 5),
+            main_window_layout(false, true, QuickLaunchBar::Expanded, 5, false),
             MainWindowLayout::Stopped
         );
         assert_eq!(
-            main_window_layout(true, true, QuickLaunchBar::Expanded, 5),
+            main_window_layout(true, true, QuickLaunchBar::Expanded, 5, false),
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Expanded,
                 profile_chars: 5,
+                notice: false,
             }
         );
         assert_eq!(
-            main_window_layout(true, true, QuickLaunchBar::Collapsed, 5),
+            main_window_layout(true, true, QuickLaunchBar::Collapsed, 5, false),
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Collapsed,
                 profile_chars: 5,
+                notice: false,
             }
         );
         assert_eq!(
-            main_window_layout(true, false, QuickLaunchBar::Expanded, 5),
+            main_window_layout(true, false, QuickLaunchBar::Expanded, 5, false),
             MainWindowLayout::ExpandedRunning
         );
     }
@@ -1381,7 +1448,7 @@ mod tests {
         assert!(widths[1] > widths[2]);
         let full = size_pixels(FULL_STOPPED_SIZE);
         for bar in QuickLaunchBar::ALL {
-            let layout = main_window_layout(true, true, bar, 5);
+            let layout = main_window_layout(true, true, bar, 5, false);
             let (floating, size) = main_window_geometry(layout, false);
             assert!(floating);
             let expected = size_pixels(compact_main_size(bar, 5));
@@ -1392,11 +1459,31 @@ mod tests {
     }
 
     #[test]
+    fn compact_notice_widens_the_window_for_toast_controls() {
+        let hidden = compact_main_size(QuickLaunchBar::Hidden, 4);
+        let widened = compact_layout_size(QuickLaunchBar::Hidden, 4, true);
+        assert_eq!(widened.width, hidden.width + COMPACT_NOTICE_EXTRA_WIDTH);
+        let layout = main_window_layout(true, true, QuickLaunchBar::Hidden, 4, true);
+        assert_eq!(
+            layout,
+            MainWindowLayout::Compact {
+                bar: QuickLaunchBar::Hidden,
+                profile_chars: 4,
+                notice: true,
+            }
+        );
+        let (floating, size) = main_window_geometry(layout, false);
+        assert!(floating);
+        assert_eq!(size, Some(size_pixels(widened)));
+    }
+
+    #[test]
     fn compact_mode_floats_the_window_and_restores_the_configured_state() {
         let (floating, size) = main_window_geometry(
             MainWindowLayout::Compact {
                 bar: QuickLaunchBar::Expanded,
                 profile_chars: 5,
+                notice: false,
             },
             false,
         );
@@ -1431,6 +1518,7 @@ mod tests {
         let compact = MainWindowLayout::Compact {
             bar: QuickLaunchBar::Collapsed,
             profile_chars: 5,
+            notice: false,
         };
         let size = compact_main_size(QuickLaunchBar::Collapsed, 5);
         assert_eq!(main_window_constraints(compact), (size, size, Some(size)));
@@ -1449,6 +1537,7 @@ mod tests {
         app.main_window_layout = Some(MainWindowLayout::Compact {
             bar,
             profile_chars: app.shared.profile.chars().count(),
+            notice: false,
         });
         app
     }
@@ -1524,5 +1613,54 @@ mod tests {
             full.compact_expand_generation,
         ));
         assert_eq!(full.shared.gui.quick_launch_bar, QuickLaunchBar::Expanded);
+    }
+
+    #[test]
+    fn gui_outdated_notice_is_a_sticky_toast() {
+        let mut shared = Shared::default();
+        shared.notify_gui_outdated();
+        shared.notify_gui_outdated();
+
+        shared
+            .notices
+            .expire(Instant::now() + Duration::from_secs(3600));
+
+        let notices: Vec<_> = shared.notices.toasts(Origin::Main).collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].action, "version.outdated");
+        assert!(notices[0].title.contains("updated on disk"));
+        assert!(
+            notices[0]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("Restart this window"))
+        );
+    }
+
+    #[test]
+    fn app_level_main_notices_sync_the_compact_layout_immediately() {
+        let mut app = running_compact_app(QuickLaunchBar::Hidden);
+        let profile_chars = app.shared.profile.chars().count();
+        assert_eq!(
+            app.main_window_layout,
+            Some(MainWindowLayout::Compact {
+                bar: QuickLaunchBar::Hidden,
+                profile_chars,
+                notice: false,
+            })
+        );
+
+        // Opening Settings while locked fails on the app level and pushes a
+        // Main toast; the compact layout must widen without waiting for Tick.
+        let _ = app.update(Message::OpenSettings);
+
+        assert_eq!(
+            app.main_window_layout,
+            Some(MainWindowLayout::Compact {
+                bar: QuickLaunchBar::Hidden,
+                profile_chars,
+                notice: true,
+            })
+        );
     }
 }

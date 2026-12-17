@@ -184,7 +184,8 @@ hold only view state and never parse shell output. It is split into two windows:
   floating form (height 66, fitted width by bar state and profile name) shows
   the profile colour stripe, status dot/name, Stop, the compact quick-launch
   bar (hidden keeps only the Minecraft tile; restore it in Settings → System),
-  and an expand control; opening Settings, checking updates
+  and an expand control; an active notice temporarily replaces the quick-launch
+  bar with a single-line notice row; opening Settings, checking updates
   and switching profiles are rejected while running, and the expanded running
   view shows those controls disabled with the mockup's locked tooltips.
 - **Settings window** — a separate OS window with tabs: Profile, Modes, Input,
@@ -206,13 +207,14 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
      quick-launch tile maps to `minecraft.launch` (and is enabled only while a
      session is running, Minecraft is not detected and the profile has launcher
      configuration); the other tiles map to `jars.run`.
-   - Shows state, world, screen, mode, binds and observer, plus error/notice
-     banners. Profile editing stays locked while `session.status == "running"`.
+   - Shows state, world, screen, mode, binds and observer; notices appear as
+     compact toast cards instead of full-width banners. Profile editing stays
+     locked while `session.status == "running"`.
    - Watches its own executable on disk (`binary_watch`) on every two-second
-     tick. When a rebuild or update replaced it, a dismissible **hyprmcsr was
-     updated on disk** banner asks to restart the window; it stays visible
-     across profile switches. The daemon restarts itself, so no daemon version
-     is compared.
+     tick. When a rebuild or update replaced it, a dismissible sticky
+     **hyprmcsr was updated on disk** toast asks to restart the window; it stays
+     visible across profile switches. The daemon restarts itself, so no daemon
+     version is compared.
 2. **Profile tab**
    - Profile list with select, create (name field), duplicate, set default and
      delete. Delete asks for confirmation.
