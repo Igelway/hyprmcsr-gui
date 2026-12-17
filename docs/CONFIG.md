@@ -468,7 +468,19 @@ shows nothing. A mode with a background but no widgets shows just that
 background. The old bare widget list and `false` mode shapes are not read.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
-widget preset, widget selection and virtual output. The tab's **Placement
+widget preset, widget selection and virtual output. The selected-mode card's
+**Share layout** section copies that mode's layout to one chosen target mode or
+to all other modes at once. It copies widget membership/order and placement
+(`anchor`, `offset`, `zoom`, `size`, and placement-related widget extra such as
+the manual aspect lock), the token `flow` with its zones, token sizes and locks,
+`layout`, the manual-mode flag and template provenance. It does not copy a
+target widget's `src`, `reference`, `reference_mapping`, `cursor`,
+`overlay_width`, a mode's `background` or `virtual_output`, or other mode-level
+extra fields. Missing custom widget definitions referenced by the copied layout
+are copied from the source mode, and `game` is normalized against the target
+mode's virtual output. Only changed target drafts become dirty; the copy stays
+unsaved until **Save**, and editor Undo/Redo covers it while the projector
+editor is open. The tab's **Placement
 editors** card holds the only two entry points, **Open editor** and **Open
 region picker**. They open two real, separate top-level windows (not a modal
 overlay over Settings): the projector editor for placement/output size and the
