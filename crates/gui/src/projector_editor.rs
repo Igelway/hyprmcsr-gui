@@ -34,6 +34,9 @@ const FLOW_HANDLE_PX: f64 = 10.0;
 const GRID_1080: f64 = 10.0;
 /// Distance in 1080p pixels within which a box snaps to a monitor edge.
 const EDGE_SNAP_1080: f64 = 24.0;
+/// Distance in 1080p pixels within which a resized edge or size snaps to a
+/// nearby widget edge, size, monitor edge or flow guide.
+const ALIGN_SNAP_1080: f64 = 10.0;
 
 /// Compact lock chrome thresholds in output pixels (independent of canvas scale).
 pub const LOCK_TINY_WIDTH: f64 = 140.0;
@@ -99,6 +102,14 @@ pub struct FlowGuidesOverlay {
     pub left_x: f64,
     pub right_x: f64,
     pub center_y: f64,
+}
+
+/// Alignment guide coordinates in projector-monitor pixels while a resize is
+/// snapped. `x` draws a vertical guide, `y` a horizontal guide.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AlignmentGuides {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
 }
 
 /// One core conflict rect and its message.
@@ -282,6 +293,7 @@ pub struct EditorState {
     flow_drag: Option<FlowDragState>,
     flow_resize: Option<FlowResizeState>,
     flow_cancel_epoch_seen: u64,
+    alignment_guides: AlignmentGuides,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -299,6 +311,7 @@ impl EditorState {
         self.flow_drag = None;
         self.flow_resize = None;
         self.hovered = None;
+        self.alignment_guides = AlignmentGuides::default();
         true
     }
 }
@@ -345,7 +358,7 @@ enum DragKind {
     Resize(Corner),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DragState {
     name: String,
     kind: DragKind,
@@ -716,6 +729,34 @@ impl ProjectorEditor {
         })
     }
 
+    fn resize_snap_candidates(&self, active: &str) -> ResizeSnapCandidates {
+        let mut candidates = ResizeSnapCandidates {
+            x_edges: vec![0.0, self.monitor.0 / 2.0, self.monitor.0],
+            y_edges: vec![0.0, self.monitor.1 / 2.0, self.monitor.1],
+            widths: Vec::new(),
+            heights: Vec::new(),
+        };
+        if let Some(guides) = self.flow.as_ref().and_then(|flow| flow.guides) {
+            candidates.x_edges.extend([guides.left_x, guides.right_x]);
+            candidates.y_edges.push(guides.center_y);
+        }
+        for widget in self.widgets.iter().filter(|widget| widget.name != active) {
+            let right = widget.dst[0] + widget.size[0];
+            let bottom = widget.dst[1] + widget.size[1];
+            candidates
+                .x_edges
+                .extend([widget.dst[0], right, widget.dst[0] + widget.size[0] / 2.0]);
+            candidates.y_edges.extend([
+                widget.dst[1],
+                bottom,
+                widget.dst[1] + widget.size[1] / 2.0,
+            ]);
+            candidates.widths.push(widget.size[0]);
+            candidates.heights.push(widget.size[1]);
+        }
+        candidates
+    }
+
     /// The resize handle under the pointer, if any. `threshold` is in
     /// projector-monitor pixels (convert from [`HANDLE_PX`] with the mapping).
     fn handle_at(&self, x: f64, y: f64, threshold: f64) -> Option<(&WidgetBox, Corner)> {
@@ -834,6 +875,7 @@ impl ProjectorEditor {
                     state.drag = None;
                     state.flow_drag = None;
                     state.hovered = Some(uid.clone());
+                    state.alignment_guides = AlignmentGuides::default();
                     state.flow_resize = Some(FlowResizeState {
                         uid,
                         widget_name,
@@ -894,6 +936,7 @@ impl ProjectorEditor {
                 state.drag = None;
                 state.flow_resize = None;
                 state.hovered = Some(flow.uid.clone());
+                state.alignment_guides = AlignmentGuides::default();
                 state.flow_drag = Some(FlowDragState {
                     uid: flow.uid.clone(),
                     widget_name: widget_name.clone(),
@@ -911,30 +954,41 @@ impl ProjectorEditor {
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some(resize) = state.flow_resize.as_mut() {
+                if state.flow_resize.is_some() {
                     let Some(local) = cursor.position_in(bounds) else {
+                        state.alignment_guides = AlignmentGuides::default();
                         return Some(Action::request_redraw().and_capture());
                     };
+                    let candidates = state
+                        .flow_resize
+                        .as_ref()
+                        .map(|resize| self.resize_snap_candidates(&resize.widget_name))
+                        .unwrap_or_default();
+                    let resize = state.flow_resize.as_mut()?;
                     let (world_x, world_y) = resize.mapping.unproject(local);
-                    let (preview_dst, preview_size) = compute_flow_resize_preview(
+                    let preview = compute_flow_resize_preview_snapped(
                         resize.orig_dst,
                         resize.orig_size,
                         resize.corner,
                         [world_x, world_y],
                         self.monitor,
+                        self.snap,
+                        &candidates,
                     );
-                    resize.preview_dst = preview_dst;
-                    resize.preview_size = preview_size;
+                    resize.preview_dst = preview.dst;
+                    resize.preview_size = preview.size;
                     resize.last_pointer = [world_x, world_y];
                     if !resize.activated && drag_threshold_exceeded(resize.start_local, local) {
                         resize.activated = true;
                     }
+                    state.alignment_guides = preview.guides;
                     return Some(Action::request_redraw().and_capture());
                 }
                 if state.flow_drag.is_some() {
                     let Some(local) = cursor.position_in(bounds) else {
                         state.flow_drag = None;
                         state.hovered = None;
+                        state.alignment_guides = AlignmentGuides::default();
                         return Some(Action::publish(Message::FlowDragCancel).and_capture());
                     };
                     let (world_x, world_y) = mapping.unproject(local);
@@ -969,6 +1023,7 @@ impl ProjectorEditor {
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if let Some(resize) = state.flow_resize.take() {
+                    state.alignment_guides = AlignmentGuides::default();
                     if cursor.position_in(bounds).is_none() {
                         return Some(Action::request_redraw().and_capture());
                     }
@@ -986,6 +1041,7 @@ impl ProjectorEditor {
                     return Some(Action::request_redraw().and_capture());
                 }
                 let drag = state.flow_drag.take()?;
+                state.alignment_guides = AlignmentGuides::default();
                 if cursor.position_in(bounds).is_none() {
                     return Some(Action::publish(Message::FlowDragCancel).and_capture());
                 }
@@ -1009,6 +1065,7 @@ impl ProjectorEditor {
             }) => {
                 if state.flow_drag.take().is_some() || state.flow_resize.take().is_some() {
                     state.hovered = None;
+                    state.alignment_guides = AlignmentGuides::default();
                     Some(Action::publish(Message::FlowDragCancel).and_capture())
                 } else {
                     None
@@ -1134,6 +1191,7 @@ impl canvas::Program<Message> for ProjectorEditor {
                 let threshold = (HANDLE_PX / mapping.scale.max(0.001) as f64).max(1.0);
                 if let Some((widget, corner)) = self.handle_at(world_x, world_y, threshold) {
                     let name = widget.name.clone();
+                    state.alignment_guides = AlignmentGuides::default();
                     state.drag = Some(DragState {
                         name: name.clone(),
                         kind: DragKind::Resize(corner),
@@ -1151,6 +1209,7 @@ impl canvas::Program<Message> for ProjectorEditor {
                 let hit = self.hit(world_x, world_y)?;
                 let name = hit.name.clone();
                 if hit.movable {
+                    state.alignment_guides = AlignmentGuides::default();
                     state.drag = Some(DragState {
                         name: name.clone(),
                         kind: DragKind::Move,
@@ -1169,15 +1228,15 @@ impl canvas::Program<Message> for ProjectorEditor {
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let Some(drag) = &state.drag else {
-                    return None;
-                };
+                let drag = state.drag.clone()?;
                 let Some(local) = cursor.position_in(bounds) else {
+                    state.alignment_guides = AlignmentGuides::default();
                     return Some(Action::capture());
                 };
                 let (world_x, world_y) = drag.mapping.unproject(local);
                 match drag.kind {
                     DragKind::Move => {
+                        state.alignment_guides = AlignmentGuides::default();
                         let raw = [
                             drag.orig_dst[0] + (world_x - drag.start.0),
                             drag.orig_dst[1] + (world_y - drag.start.1),
@@ -1202,7 +1261,8 @@ impl canvas::Program<Message> for ProjectorEditor {
                     DragKind::Resize(corner) => {
                         let target =
                             resize_target(corner, drag.orig_dst, drag.size, [world_x, world_y]);
-                        let size = resize_manual_size(
+                        let candidates = self.resize_snap_candidates(&drag.name);
+                        let result = resize_manual_size_snapped(
                             drag.orig_dst,
                             drag.size,
                             corner,
@@ -1211,7 +1271,10 @@ impl canvas::Program<Message> for ProjectorEditor {
                             drag.aspect_ratio,
                             self.monitor,
                             self.snap,
+                            &candidates,
                         );
+                        let size = result.size;
+                        state.alignment_guides = result.guides;
                         let dst = resize_dst(
                             corner,
                             drag.orig_dst,
@@ -1245,7 +1308,19 @@ impl canvas::Program<Message> for ProjectorEditor {
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if state.drag.take().is_some() {
-                    Some(Action::capture())
+                    state.alignment_guides = AlignmentGuides::default();
+                    Some(Action::request_redraw().and_capture())
+                } else {
+                    None
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) => {
+                if state.drag.take().is_some() {
+                    state.alignment_guides = AlignmentGuides::default();
+                    Some(Action::request_redraw().and_capture())
                 } else {
                     None
                 }
@@ -1548,6 +1623,13 @@ impl canvas::Program<Message> for ProjectorEditor {
                 draw_flow_resize_preview(&mut frame, resize, &mapping, bounds);
             }
         }
+
+        let guides = if flow_info.is_some() && !epoch_matches {
+            AlignmentGuides::default()
+        } else {
+            state.alignment_guides
+        };
+        draw_alignment_guides(&mut frame, &mapping, self.monitor, guides);
 
         // Widgets the core dropped are shown as a muted list, not as boxes:
         // there is no real dst/size to draw, and drawing one would invent
@@ -2364,6 +2446,36 @@ fn draw_flow_resize_preview(
     });
 }
 
+fn draw_alignment_guides(
+    frame: &mut Frame,
+    mapping: &Mapping,
+    monitor: (f64, f64),
+    guides: AlignmentGuides,
+) {
+    let origin = mapping.project(0.0, 0.0);
+    let span = mapping.size(monitor.0, monitor.1);
+    if let Some(x) = guides.x {
+        let line_x = mapping.project(x, 0.0).x;
+        if line_x >= origin.x && line_x <= origin.x + span.width {
+            frame.fill_rectangle(
+                Point::new(line_x - 0.75, origin.y),
+                Size::new(1.5, span.height),
+                style::accent_strong(),
+            );
+        }
+    }
+    if let Some(y) = guides.y {
+        let line_y = mapping.project(0.0, y).y;
+        if line_y >= origin.y && line_y <= origin.y + span.height {
+            frame.fill_rectangle(
+                Point::new(origin.x, line_y - 0.75),
+                Size::new(span.width, 1.5),
+                style::accent_strong(),
+            );
+        }
+    }
+}
+
 fn draw_flow_ghost(
     frame: &mut Frame,
     state: &EditorState,
@@ -2540,10 +2652,230 @@ pub enum SizeAxis {
     Height,
 }
 
-/// Computes the new size for a manual-mode corner resize. With the aspect lock
-/// the stored exact ratio derives the other axis from the driver axis; snapping
-/// snaps that driver axis before deriving. Without the lock both axes follow
-/// the pointer and snap independently.
+/// Snap candidates for one resize drag, in projector-monitor pixels.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResizeSnapCandidates {
+    /// Vertical guide coordinates (x) for the moving vertical edge.
+    pub x_edges: Vec<f64>,
+    /// Horizontal guide coordinates (y) for the moving horizontal edge.
+    pub y_edges: Vec<f64>,
+    /// Other widget widths to match.
+    pub widths: Vec<f64>,
+    /// Other widget heights to match.
+    pub heights: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AxisSnap {
+    size: f64,
+    guide: f64,
+}
+
+/// A manual resize result plus the alignment guides active while snapped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ManualResizeResult {
+    pub size: [u32; 2],
+    pub guides: AlignmentGuides,
+}
+
+/// A flow resize preview plus the alignment guides active while snapped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlowResizeOutput {
+    pub dst: [f64; 2],
+    pub size: [f64; 2],
+    pub guides: AlignmentGuides,
+}
+
+fn align_snap_threshold(monitor_h: f64) -> f64 {
+    (ALIGN_SNAP_1080 * monitor_h / 1080.0).max(4.0)
+}
+
+fn corner_directions(corner: Corner) -> [f64; 2] {
+    match corner {
+        Corner::TopLeft => [-1.0, -1.0],
+        Corner::TopRight => [1.0, -1.0],
+        Corner::BottomLeft => [-1.0, 1.0],
+        Corner::BottomRight => [1.0, 1.0],
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_axis_snap(
+    raw: f64,
+    fixed: f64,
+    dir: f64,
+    min_size: f64,
+    max_size: f64,
+    edge_candidates: &[f64],
+    size_candidates: &[f64],
+    threshold: f64,
+) -> Option<AxisSnap> {
+    let min = min_size.max(0.0001);
+    let max = max_size.max(min);
+    let raw = raw.clamp(min, max);
+    let mut best: Option<(f64, f64, f64)> = None;
+    for &edge in edge_candidates {
+        let size = (edge - fixed) * dir;
+        if size.is_finite() && size >= min - 1e-6 && size <= max + 1e-6 {
+            let distance = (size - raw).abs();
+            if distance <= threshold + 1e-9
+                && best.is_none_or(|(best_distance, _, _)| distance < best_distance)
+            {
+                best = Some((distance, size, edge));
+            }
+        }
+    }
+    for &candidate_size in size_candidates {
+        if candidate_size.is_finite()
+            && candidate_size >= min - 1e-6
+            && candidate_size <= max + 1e-6
+        {
+            let distance = (candidate_size - raw).abs();
+            if distance <= threshold + 1e-9
+                && best.is_none_or(|(best_distance, _, _)| distance < best_distance)
+            {
+                best = Some((distance, candidate_size, fixed + dir * candidate_size));
+            }
+        }
+    }
+    best.map(|(_, size, guide)| AxisSnap { size, guide })
+}
+
+/// Computes the new size and alignment guides for a manual-mode corner resize.
+/// With the aspect lock the stored exact ratio derives the other axis from the
+/// driver axis; snapping snaps that driver axis before deriving. Without the
+/// lock both axes follow the pointer and snap independently.
+#[allow(clippy::too_many_arguments)]
+pub fn resize_manual_size_snapped(
+    orig_dst: [f64; 2],
+    orig_size: [f64; 2],
+    corner: Corner,
+    target: [f64; 2],
+    aspect_locked: bool,
+    aspect_ratio: Option<[f64; 2]>,
+    monitor: (f64, f64),
+    snap: bool,
+    candidates: &ResizeSnapCandidates,
+) -> ManualResizeResult {
+    let fixed = opposite_corner(corner, orig_dst, orig_size);
+    let directions = corner_directions(corner);
+    let max = resize_max_axis(corner, fixed, monitor);
+    let (grid, threshold) = snap_metrics(monitor.1);
+    let align_threshold = align_snap_threshold(monitor.1);
+    if !aspect_locked {
+        let mut size = [0_u32; 2];
+        let mut guides = AlignmentGuides::default();
+        for axis in 0..2 {
+            let limit = max[axis].max(1.0);
+            let raw = target[axis].clamp(1.0, limit);
+            let snapped = if snap {
+                let edges = if axis == 0 {
+                    &candidates.x_edges
+                } else {
+                    &candidates.y_edges
+                };
+                let sizes = if axis == 0 {
+                    &candidates.widths
+                } else {
+                    &candidates.heights
+                };
+                resolve_axis_snap(
+                    raw,
+                    fixed[axis],
+                    directions[axis],
+                    1.0,
+                    limit,
+                    edges,
+                    sizes,
+                    align_threshold,
+                )
+            } else {
+                None
+            };
+            let value = match snapped {
+                Some(hit) => hit.size.round().max(1.0),
+                None => snap_size_axis(raw, max[axis], grid, threshold, snap),
+            };
+            size[axis] = value as u32;
+            if let Some(hit) = snapped {
+                if axis == 0 {
+                    guides.x = Some(hit.guide);
+                } else {
+                    guides.y = Some(hit.guide);
+                }
+            }
+        }
+        return ManualResizeResult { size, guides };
+    }
+    let ratio = aspect_ratio
+        .filter(|ratio| ratio[0] > 0.0 && ratio[1] > 0.0)
+        .unwrap_or(orig_size);
+    let (ratio_w, ratio_h) = (ratio[0].max(0.0001), ratio[1].max(0.0001));
+    let driver = aspect_locked_axis(orig_size, target);
+    let (axis, max_axis) = match driver {
+        SizeAxis::Width => (0, max[0].min(max[1] * ratio_w / ratio_h).max(1.0)),
+        SizeAxis::Height => (1, max[1].min(max[0] * ratio_h / ratio_w).max(1.0)),
+    };
+    let raw = target[axis].clamp(1.0, max_axis);
+    let snapped = if snap {
+        let edges = if axis == 0 {
+            &candidates.x_edges
+        } else {
+            &candidates.y_edges
+        };
+        let sizes = if axis == 0 {
+            &candidates.widths
+        } else {
+            &candidates.heights
+        };
+        resolve_axis_snap(
+            raw,
+            fixed[axis],
+            directions[axis],
+            1.0,
+            max_axis,
+            edges,
+            sizes,
+            align_threshold,
+        )
+    } else {
+        None
+    };
+    let driven = match snapped {
+        Some(hit) => hit.size.round().max(1.0),
+        None => snap_size_axis(raw, max_axis, grid, threshold, snap),
+    };
+    let (width, height) = match driver {
+        SizeAxis::Width => (
+            driven,
+            (driven * ratio_h / ratio_w).round().clamp(1.0, 4096.0),
+        ),
+        SizeAxis::Height => (
+            (driven * ratio_w / ratio_h).round().clamp(1.0, 4096.0),
+            driven,
+        ),
+    };
+    let guides = match snapped {
+        Some(hit) => match driver {
+            SizeAxis::Width => AlignmentGuides {
+                x: Some(hit.guide),
+                y: None,
+            },
+            SizeAxis::Height => AlignmentGuides {
+                x: None,
+                y: Some(hit.guide),
+            },
+        },
+        None => AlignmentGuides::default(),
+    };
+    ManualResizeResult {
+        size: [width as u32, height as u32],
+        guides,
+    }
+}
+
+/// Computes the new size for a manual-mode corner resize.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn resize_manual_size(
     orig_dst: [f64; 2],
@@ -2555,49 +2887,42 @@ pub fn resize_manual_size(
     monitor: (f64, f64),
     snap: bool,
 ) -> [u32; 2] {
-    let fixed = opposite_corner(corner, orig_dst, orig_size);
-    let max = resize_max_axis(corner, fixed, monitor);
-    let (grid, threshold) = snap_metrics(monitor.1);
-    if !aspect_locked {
-        return [
-            snap_size_axis(target[0], max[0], grid, threshold, snap) as u32,
-            snap_size_axis(target[1], max[1], grid, threshold, snap) as u32,
-        ];
-    }
-    let ratio = aspect_ratio
-        .filter(|ratio| ratio[0] > 0.0 && ratio[1] > 0.0)
-        .unwrap_or(orig_size);
-    let (ratio_w, ratio_h) = (ratio[0].max(0.0001), ratio[1].max(0.0001));
-    match aspect_locked_axis(orig_size, target) {
-        SizeAxis::Width => {
-            let max_width = max[0].min(max[1] * ratio_w / ratio_h).max(1.0);
-            let width = snap_size_axis(target[0], max_width, grid, threshold, snap);
-            let height = (width * ratio_h / ratio_w).round().clamp(1.0, 4096.0);
-            [width as u32, height as u32]
-        }
-        SizeAxis::Height => {
-            let max_height = max[1].min(max[0] * ratio_h / ratio_w).max(1.0);
-            let height = snap_size_axis(target[1], max_height, grid, threshold, snap);
-            let width = (height * ratio_w / ratio_h).round().clamp(1.0, 4096.0);
-            [width as u32, height as u32]
-        }
-    }
+    resize_manual_size_snapped(
+        orig_dst,
+        orig_size,
+        corner,
+        target,
+        aspect_locked,
+        aspect_ratio,
+        monitor,
+        snap,
+        &ResizeSnapCandidates::default(),
+    )
+    .size
 }
 
 /// Computes the deferred flow-resize preview in output pixels. The dragged
 /// axis with the larger relative change drives one uniform scale so the
 /// current aspect ratio is kept, both dimensions stay at least
 /// [`MIN_FLOW_TOKEN_OUTPUT_PX`], and the largest fitting monitor dimension is
-/// never exceeded. The opposite corner stays fixed through [`resize_dst`].
-pub fn compute_flow_resize_preview(
+/// never exceeded. When snapping is enabled, the moving edge or matched size
+/// snaps within the alignment threshold and the other axis follows the same
+/// uniform scale. The opposite corner stays fixed through [`resize_dst`].
+pub fn compute_flow_resize_preview_snapped(
     orig_dst: [f64; 2],
     orig_size: [f64; 2],
     corner: Corner,
     pointer: [f64; 2],
     monitor: (f64, f64),
-) -> ([f64; 2], [f64; 2]) {
+    snap: bool,
+    candidates: &ResizeSnapCandidates,
+) -> FlowResizeOutput {
     if orig_size[0] <= 0.0 || orig_size[1] <= 0.0 {
-        return (orig_dst, orig_size);
+        return FlowResizeOutput {
+            dst: orig_dst,
+            size: orig_size,
+            guides: AlignmentGuides::default(),
+        };
     }
     let target = resize_target(corner, orig_dst, orig_size, pointer);
     let raw_scale = resize_scale(orig_size, target);
@@ -2614,9 +2939,86 @@ pub fn compute_flow_resize_preview(
         f64::INFINITY
     };
     let factor = raw_scale.max(min_scale).min(max_scale);
-    let preview_size = [orig_size[0] * factor, orig_size[1] * factor];
+    let raw_size = [orig_size[0] * factor, orig_size[1] * factor];
+    let fixed = opposite_corner(corner, orig_dst, orig_size);
+    let directions = corner_directions(corner);
+    let mut guides = AlignmentGuides::default();
+    let mut snapped_size = None;
+    if snap && max_scale >= min_scale {
+        let threshold = align_snap_threshold(monitor.1);
+        let width_snap = resolve_axis_snap(
+            raw_size[0],
+            fixed[0],
+            directions[0],
+            orig_size[0] * min_scale,
+            orig_size[0] * max_scale,
+            &candidates.x_edges,
+            &candidates.widths,
+            threshold,
+        );
+        let height_snap = resolve_axis_snap(
+            raw_size[1],
+            fixed[1],
+            directions[1],
+            orig_size[1] * min_scale,
+            orig_size[1] * max_scale,
+            &candidates.y_edges,
+            &candidates.heights,
+            threshold,
+        );
+        let mut best: Option<(f64, usize, AxisSnap)> = None;
+        for (axis, candidate) in [(0, width_snap), (1, height_snap)] {
+            let Some(hit) = candidate else {
+                continue;
+            };
+            let distance = (hit.size - raw_size[axis]).abs();
+            if best.is_none_or(|(best_distance, _, _)| distance < best_distance) {
+                best = Some((distance, axis, hit));
+            }
+        }
+        if let Some((_, axis, hit)) = best {
+            let candidate_factor = (hit.size / orig_size[axis]).clamp(min_scale, max_scale);
+            let size = [
+                orig_size[0] * candidate_factor,
+                orig_size[1] * candidate_factor,
+            ];
+            if axis == 0 {
+                guides.x = Some(hit.guide);
+            } else {
+                guides.y = Some(hit.guide);
+            }
+            snapped_size = Some(size);
+        }
+    }
+    let preview_size = snapped_size.unwrap_or(raw_size);
     let preview_dst = resize_dst(corner, orig_dst, orig_size, preview_size);
-    (preview_dst, preview_size)
+    FlowResizeOutput {
+        dst: preview_dst,
+        size: preview_size,
+        guides,
+    }
+}
+
+/// Computes the deferred flow-resize preview in output pixels without
+/// alignment snapping.
+#[cfg(test)]
+pub fn compute_flow_resize_preview(
+    orig_dst: [f64; 2],
+    orig_size: [f64; 2],
+    corner: Corner,
+    pointer: [f64; 2],
+    monitor: (f64, f64),
+) -> ([f64; 2], [f64; 2]) {
+    let output = compute_flow_resize_preview_snapped(
+        orig_dst,
+        orig_size,
+        corner,
+        pointer,
+        monitor,
+        false,
+        &ResizeSnapCandidates::default(),
+    );
+    (output.dst, output.size)
 }
 
 /// The four 10x10 screen-pixel resize handle squares centered on a screen
@@ -4633,5 +5035,401 @@ mod tests {
             two.size(monitor.0, monitor.1).width,
             one.size(monitor.0, monitor.1).width * 2.0
         ));
+    }
+
+    #[test]
+    fn resize_snap_threshold_scales_with_the_monitor_height() {
+        assert_eq!(align_snap_threshold(1080.0), 10.0);
+        assert_eq!(align_snap_threshold(2160.0), 20.0);
+        assert_eq!(align_snap_threshold(100.0), 4.0);
+
+        let inside = resolve_axis_snap(205.0, 100.0, 1.0, 1.0, 1000.0, &[310.0], &[], 10.0)
+            .expect("5 px from the edge snaps");
+        assert_eq!(
+            inside,
+            AxisSnap {
+                size: 210.0,
+                guide: 310.0
+            }
+        );
+        assert!(
+            resolve_axis_snap(195.0, 100.0, 1.0, 1.0, 1000.0, &[310.0], &[], 10.0).is_none(),
+            "15 px from the edge stays free"
+        );
+    }
+
+    #[test]
+    fn edge_and_size_candidates_pick_the_nearest_and_report_the_guide() {
+        let size_match =
+            resolve_axis_snap(203.0, 100.0, 1.0, 1.0, 1000.0, &[310.0], &[200.0], 10.0)
+                .expect("size candidate is nearer than the edge");
+        assert_eq!(
+            size_match,
+            AxisSnap {
+                size: 200.0,
+                guide: 300.0
+            }
+        );
+
+        let edge_match =
+            resolve_axis_snap(203.0, 100.0, 1.0, 1.0, 1000.0, &[305.0], &[200.0], 10.0)
+                .expect("edge candidate is nearer than the size");
+        assert_eq!(
+            edge_match,
+            AxisSnap {
+                size: 205.0,
+                guide: 305.0
+            }
+        );
+
+        // A top-left resize moves the left/top edges in the negative direction.
+        let left_edge = resolve_axis_snap(203.0, 500.0, -1.0, 1.0, 1000.0, &[298.0], &[], 10.0)
+            .expect("left edge snaps");
+        assert_eq!(
+            left_edge,
+            AxisSnap {
+                size: 202.0,
+                guide: 298.0
+            }
+        );
+    }
+
+    #[test]
+    fn manual_snap_respects_aspect_lock_and_derives_the_other_axis() {
+        let monitor = (1920.0, 1080.0);
+        let dst = [100.0, 100.0];
+        let size = [200.0, 100.0];
+        let ratio = Some([200.0, 100.0]);
+
+        let wider = resize_manual_size_snapped(
+            dst,
+            size,
+            Corner::BottomRight,
+            [297.0, 100.0],
+            true,
+            ratio,
+            monitor,
+            true,
+            &ResizeSnapCandidates {
+                widths: vec![300.0],
+                ..ResizeSnapCandidates::default()
+            },
+        );
+        assert_eq!(wider.size, [300, 150]);
+        assert_eq!(wider.guides.x, Some(400.0));
+        assert_eq!(wider.guides.y, None);
+        let wider_dst = resize_dst(
+            Corner::BottomRight,
+            dst,
+            size,
+            [wider.size[0] as f64, wider.size[1] as f64],
+        );
+        assert_eq!(
+            opposite_corner(Corner::BottomRight, wider_dst, [300.0, 150.0]),
+            opposite_corner(Corner::BottomRight, dst, size)
+        );
+
+        let taller = resize_manual_size_snapped(
+            dst,
+            size,
+            Corner::BottomRight,
+            [200.0, 297.0],
+            true,
+            ratio,
+            monitor,
+            true,
+            &ResizeSnapCandidates {
+                heights: vec![300.0],
+                ..ResizeSnapCandidates::default()
+            },
+        );
+        assert_eq!(taller.size, [600, 300]);
+        assert_eq!(taller.guides.x, None);
+        assert_eq!(taller.guides.y, Some(400.0));
+    }
+
+    #[test]
+    fn flow_snap_keeps_uniform_scale_and_the_opposite_corner() {
+        let monitor = (1920.0, 1080.0);
+        let dst = [100.0, 100.0];
+        let size = [200.0, 100.0];
+
+        let width_snap = compute_flow_resize_preview_snapped(
+            dst,
+            size,
+            Corner::BottomRight,
+            [497.0, 198.0],
+            monitor,
+            true,
+            &ResizeSnapCandidates {
+                widths: vec![400.0],
+                ..ResizeSnapCandidates::default()
+            },
+        );
+        assert!((width_snap.size[0] - 400.0).abs() < 1e-6);
+        assert!((width_snap.size[1] - 200.0).abs() < 1e-6);
+        assert_eq!(width_snap.dst, [100.0, 100.0]);
+        assert_eq!(width_snap.guides.x, Some(500.0));
+        assert_eq!(width_snap.guides.y, None);
+        assert_eq!(
+            opposite_corner(Corner::BottomRight, width_snap.dst, width_snap.size),
+            opposite_corner(Corner::BottomRight, dst, size)
+        );
+
+        let height_snap = compute_flow_resize_preview_snapped(
+            dst,
+            size,
+            Corner::BottomRight,
+            [497.0, 208.0],
+            monitor,
+            true,
+            &ResizeSnapCandidates {
+                heights: vec![205.0],
+                ..ResizeSnapCandidates::default()
+            },
+        );
+        assert!((height_snap.size[0] - 410.0).abs() < 1e-6);
+        assert!((height_snap.size[1] - 205.0).abs() < 1e-6);
+        assert_eq!(height_snap.guides.x, None);
+        assert_eq!(height_snap.guides.y, Some(305.0));
+        assert_eq!(
+            opposite_corner(Corner::BottomRight, height_snap.dst, height_snap.size),
+            opposite_corner(Corner::BottomRight, dst, size)
+        );
+    }
+
+    #[test]
+    fn snap_disabled_and_no_candidates_keep_existing_resize_behavior() {
+        let monitor = (1920.0, 1080.0);
+        let dst = [100.0, 100.0];
+        let size = [300.0, 200.0];
+        let target = [417.3, 256.7];
+        let candidates = ResizeSnapCandidates {
+            widths: vec![417.0],
+            ..ResizeSnapCandidates::default()
+        };
+
+        let disabled = resize_manual_size_snapped(
+            dst,
+            size,
+            Corner::BottomRight,
+            target,
+            false,
+            None,
+            monitor,
+            false,
+            &candidates,
+        );
+        assert_eq!(disabled.size, [417, 257]);
+        assert_eq!(disabled.guides, AlignmentGuides::default());
+
+        let no_candidates = resize_manual_size_snapped(
+            dst,
+            size,
+            Corner::BottomRight,
+            target,
+            false,
+            None,
+            monitor,
+            true,
+            &ResizeSnapCandidates::default(),
+        );
+        assert_eq!(no_candidates.size, [420, 260]);
+        assert_eq!(no_candidates.guides, AlignmentGuides::default());
+    }
+
+    #[test]
+    fn snapping_uses_the_scaled_output_resolution() {
+        let monitor = (3840.0, 2160.0);
+        let dst = [200.0, 200.0];
+        let size = [600.0, 400.0];
+        let candidates = ResizeSnapCandidates {
+            widths: vec![800.0],
+            ..ResizeSnapCandidates::default()
+        };
+        let snapped = resize_manual_size_snapped(
+            dst,
+            size,
+            Corner::BottomRight,
+            [782.0, 400.0],
+            false,
+            None,
+            monitor,
+            true,
+            &candidates,
+        );
+        assert_eq!(snapped.size, [800, 400]);
+        assert_eq!(snapped.guides.x, Some(1000.0));
+
+        let free = resize_manual_size_snapped(
+            dst,
+            size,
+            Corner::BottomRight,
+            [778.0, 400.0],
+            false,
+            None,
+            monitor,
+            true,
+            &candidates,
+        );
+        assert_eq!(free.size, [780, 400]);
+        assert_eq!(free.guides, AlignmentGuides::default());
+    }
+
+    #[test]
+    fn resize_snap_candidates_include_flow_guides_and_other_widgets() {
+        let mut editor = manual_editor(manual_box([200.0, 100.0], false, None), true);
+        editor.widgets[0].dst = [100.0, 100.0];
+        editor.widgets.push(WidgetBox {
+            name: "coords".into(),
+            dst: [500.0, 400.0],
+            size: [120.0, 40.0],
+            source_size: [120.0, 40.0],
+            anchor: None,
+            movable: true,
+            resizable: true,
+            aspect_locked: false,
+            aspect_ratio: None,
+            flow: None,
+        });
+        editor.flow = Some(FlowCanvasInfo {
+            guides: Some(FlowGuidesOverlay {
+                left_x: 300.0,
+                right_x: 1620.0,
+                center_y: 520.0,
+            }),
+            ..FlowCanvasInfo::default()
+        });
+        let candidates = editor.resize_snap_candidates("pie");
+        for expected in [0.0, 300.0, 500.0, 560.0, 620.0, 960.0, 1620.0, 1920.0] {
+            assert!(
+                candidates
+                    .x_edges
+                    .iter()
+                    .any(|value| (value - expected).abs() < 1e-9),
+                "missing x candidate {expected}: {:?}",
+                candidates.x_edges
+            );
+        }
+        for expected in [0.0, 400.0, 420.0, 440.0, 520.0, 540.0, 1080.0] {
+            assert!(
+                candidates
+                    .y_edges
+                    .iter()
+                    .any(|value| (value - expected).abs() < 1e-9),
+                "missing y candidate {expected}: {:?}",
+                candidates.y_edges
+            );
+        }
+        assert!(candidates.widths.contains(&120.0));
+        assert!(candidates.heights.contains(&40.0));
+    }
+
+    #[test]
+    fn manual_canvas_resize_snaps_to_other_widgets_and_clears_the_guide() {
+        let mut editor = manual_editor(manual_box([300.0, 200.0], false, None), true);
+        editor.widgets.push(WidgetBox {
+            name: "coords".into(),
+            dst: [800.0, 400.0],
+            size: [120.0, 40.0],
+            source_size: [120.0, 40.0],
+            anchor: None,
+            movable: true,
+            resizable: true,
+            aspect_locked: false,
+            aspect_ratio: None,
+            flow: None,
+        });
+        let press = Point::new(400.0, 300.0);
+        let moved = Point::new(797.0, 357.0);
+        let mut state = EditorState::default();
+        let _ = update_at(&editor, &mut state, &press_left(), press).unwrap();
+        let action = update_at(&editor, &mut state, &move_cursor(moved), moved).unwrap();
+        let (message, _, _) = action.into_inner();
+        match message {
+            Some(Message::PreviewResizePlaced { size, .. }) => assert_eq!(size, [700, 260]),
+            other => panic!("expected snapped resize message, got {other:?}"),
+        }
+        assert_eq!(state.alignment_guides.x, Some(800.0));
+        assert_eq!(state.alignment_guides.y, None);
+
+        let action = update_at(&editor, &mut state, &release_left(), moved).unwrap();
+        let _ = action.into_inner();
+        assert_eq!(state.alignment_guides, AlignmentGuides::default());
+        assert!(state.drag.is_none());
+
+        let mut state = EditorState::default();
+        let _ = update_at(&editor, &mut state, &press_left(), press).unwrap();
+        let _ = update_at(&editor, &mut state, &move_cursor(moved), moved).unwrap();
+        let _ = update_at(&editor, &mut state, &escape_event(), moved)
+            .expect("escape clears the manual drag")
+            .into_inner();
+        assert_eq!(state.alignment_guides, AlignmentGuides::default());
+        assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn manual_canvas_resize_without_snap_ignores_widget_candidates() {
+        let mut editor = manual_editor(manual_box([300.0, 200.0], false, None), false);
+        editor.widgets.push(WidgetBox {
+            name: "coords".into(),
+            dst: [800.0, 400.0],
+            size: [120.0, 40.0],
+            source_size: [120.0, 40.0],
+            anchor: None,
+            movable: true,
+            resizable: true,
+            aspect_locked: false,
+            aspect_ratio: None,
+            flow: None,
+        });
+        let press = Point::new(400.0, 300.0);
+        let moved = Point::new(797.0, 357.0);
+        let mut state = EditorState::default();
+        let _ = update_at(&editor, &mut state, &press_left(), press).unwrap();
+        let action = update_at(&editor, &mut state, &move_cursor(moved), moved).unwrap();
+        let (message, _, _) = action.into_inner();
+        match message {
+            Some(Message::PreviewResizePlaced { size, .. }) => assert_eq!(size, [697, 257]),
+            other => panic!("expected free resize message, got {other:?}"),
+        }
+        assert_eq!(state.alignment_guides, AlignmentGuides::default());
+    }
+
+    #[test]
+    fn flow_resize_snaps_preview_and_commit_with_a_guide() {
+        let mut editor = resize_test_editor(Some("cCounter"), [376.0, 120.0]);
+        editor.snap = true;
+        editor
+            .widgets
+            .push(flow_widget("pie", "left", 0, [50.0, 50.0], [470.0, 80.0]));
+        let corner = Point::new(1697.0, 260.0);
+        let moved = Point::new(1787.0, 231.0);
+        let mut state = EditorState::default();
+
+        let _ = update_at(&editor, &mut state, &press_left(), corner).unwrap();
+        let action = update_at(&editor, &mut state, &move_cursor(moved), moved).unwrap();
+        let (message, _, _) = action.into_inner();
+        assert!(message.is_none());
+        let resize = state.flow_resize.as_ref().expect("resize state");
+        assert!((resize.preview_size[0] - 470.0).abs() < 1e-6);
+        assert!((resize.preview_size[1] - 150.0).abs() < 1e-6);
+        assert!((resize.preview_dst[0] - 1321.0).abs() < 1e-6);
+        assert!((resize.preview_dst[1] - 230.0).abs() < 1e-6);
+        assert_eq!(state.alignment_guides.x, Some(1791.0));
+        assert_eq!(state.alignment_guides.y, None);
+
+        let action = update_at(&editor, &mut state, &release_left(), moved).unwrap();
+        let (message, _, _) = action.into_inner();
+        match message {
+            Some(Message::FlowResizeCommit { uid, size }) => {
+                assert_eq!(uid, "cCounter");
+                assert!((size[0] - 470.0).abs() < 1e-6);
+                assert!((size[1] - 150.0).abs() < 1e-6);
+            }
+            other => panic!("expected snapped flow resize commit, got {other:?}"),
+        }
+        assert_eq!(state.alignment_guides, AlignmentGuides::default());
+        assert!(state.flow_resize.is_none());
     }
 }
