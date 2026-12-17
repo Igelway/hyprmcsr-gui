@@ -1,6 +1,7 @@
 use iced::widget::{button, column, container, row, text, text_editor};
 use iced::{Alignment, Element, Fill};
 
+use crate::icons::Icon;
 use crate::style;
 use crate::ui::{icon_button, t_muted};
 
@@ -27,7 +28,12 @@ pub fn expanded<'a, M: Clone + 'a>(
         column![text(title).size(18), t_muted(hint).size(12)]
             .spacing(3)
             .width(Fill),
-        icon_button("×", "Close editor", on_close, style::secondary_button),
+        icon_button(
+            Icon::Close,
+            "Close editor",
+            on_close,
+            style::secondary_button
+        ),
     ]
     .spacing(12)
     .width(Fill)

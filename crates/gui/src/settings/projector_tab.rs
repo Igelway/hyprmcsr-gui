@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::app::{self, Shared};
 use crate::client::CallError;
 use crate::data::{ProfileDetail, ProfileEntry};
+use crate::icons::Icon;
 use crate::notice::{Level, Origin, Place};
 use crate::projector_editor::{
     self, FlowCanvasInfo, FlowConflictOverlay, FlowDragPreview, FlowGuidesOverlay, FlowTokenMeta,
@@ -132,7 +133,23 @@ fn preset_matches(draft: &ModeDraft, virtual_output: bool) -> Option<&'static st
 const MANUAL_MODE_KEY: &str = "manualMode";
 const MANUAL_ASPECT_LOCK_KEY: &str = "manualAspectLocked";
 const MANUAL_ASPECT_RATIO_KEY: &str = "manualAspectRatio";
+const PLACEMENT_EXTRA_KEYS: [&str; 2] = [MANUAL_ASPECT_LOCK_KEY, MANUAL_ASPECT_RATIO_KEY];
 const TEMPLATE_CARD_HEIGHT: f32 = 92.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyTarget {
+    AllOther,
+    Mode(String),
+}
+
+impl std::fmt::Display for CopyTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CopyTarget::AllOther => f.write_str("All other modes"),
+            CopyTarget::Mode(name) => f.write_str(name),
+        }
+    }
+}
 
 fn widget_manual_aspect_locked(widget: &ProjectorWidget) -> bool {
     widget
@@ -499,6 +516,90 @@ fn session_layout_size(monitors: &Monitors, output: &str) -> Option<(u32, u32)> 
         .as_deref()?;
     let size = mode.split('@').next()?.trim();
     hyprmcsr_core::modes::parse_dimensions(size).ok()
+}
+
+fn copy_layout_into(source: &ModeDraft, target: &mut ModeDraft, target_virtual_output: bool) {
+    let existing_widgets: BTreeMap<String, ProjectorWidget> = target
+        .widgets
+        .iter()
+        .cloned()
+        .map(|widget| (widget.name.clone(), widget))
+        .collect();
+    let mut widgets = Vec::with_capacity(source.widgets.len());
+    for source_widget in &source.widgets {
+        let mut copied = source_widget.clone();
+        if let Some(existing) = existing_widgets.get(&source_widget.name) {
+            copied.src = existing.src;
+            copied.reference = existing.reference;
+            copied.reference_mapping = existing.reference_mapping;
+            copied.cursor = existing.cursor;
+            copied.overlay_width = existing.overlay_width;
+            let mut extra = existing.extra.clone();
+            for key in PLACEMENT_EXTRA_KEYS {
+                extra.remove(key);
+            }
+            for key in PLACEMENT_EXTRA_KEYS {
+                if let Some(value) = source_widget.extra.get(key) {
+                    extra.insert(key.to_string(), value.clone());
+                }
+            }
+            copied.extra = extra;
+        } else if !hyprmcsr_core::projector::BUILTIN_WIDGETS.contains(&source_widget.name.as_str())
+            && target
+                .custom
+                .iter()
+                .any(|custom| custom.name == source_widget.name)
+        {
+            copied.src = None;
+            copied.reference = None;
+            copied.reference_mapping = None;
+            copied.cursor = None;
+            copied.overlay_width = None;
+        }
+        widgets.push(copied);
+    }
+    let mut referenced: Vec<String> = source
+        .widgets
+        .iter()
+        .map(|widget| widget.name.clone())
+        .collect();
+    if let Some(flow) = source.flow.as_ref() {
+        for token in flow.zones.values().flatten().flatten() {
+            if !referenced.contains(&token.widget) {
+                referenced.push(token.widget.clone());
+            }
+        }
+    }
+    for source_custom in &source.custom {
+        if !referenced.contains(&source_custom.name) {
+            continue;
+        }
+        if let Some(existing) = target
+            .custom
+            .iter_mut()
+            .find(|custom| custom.name == source_custom.name)
+        {
+            existing.anchor = source_custom.anchor;
+            existing.offset = source_custom.offset;
+            existing.zoom = source_custom.zoom;
+        } else {
+            target.custom.push(source_custom.clone());
+        }
+    }
+    normalize_game_widgets(&mut widgets, target_virtual_output);
+    target.widgets = widgets;
+    target.layout = source.layout;
+    target.manual = source.manual;
+    if source.manual {
+        target
+            .extra
+            .insert(MANUAL_MODE_KEY.to_string(), Value::Bool(true));
+        target.flow = None;
+    } else {
+        target.extra.remove(MANUAL_MODE_KEY);
+        target.flow = source.flow.clone();
+    }
+    target.base_preset = source.base_preset.clone();
 }
 
 fn sort_widgets(order: &[String], names: &mut [ProjectorWidget]) {
@@ -1181,6 +1282,7 @@ pub struct Tab {
     detail_widget: String,
     pub mode: String,
     mode_drafts: BTreeMap<String, ModeDraft>,
+    copy_target: Option<CopyTarget>,
     default_virtual_output: bool,
     preview_selected: Option<String>,
     preview_snap: bool,
@@ -1238,6 +1340,7 @@ impl Default for Tab {
             detail_widget: String::new(),
             mode: String::new(),
             mode_drafts: BTreeMap::new(),
+            copy_target: None,
             default_virtual_output: false,
             preview_selected: None,
             // Snapping is on by default; the editor can turn it off.
@@ -1290,13 +1393,15 @@ pub enum Message {
     PickerCancel,
     BackgroundPicked(Result<Option<PathBuf>, String>),
     CopySourceSelected(String),
-    CopyLayout,
+    CopyProfileLayout,
     SourceProfileLoaded {
         profile: String,
         source: String,
         result: Result<Box<ProfileDetail>, CallError>,
     },
     ModeSelected(String),
+    CopyTargetSelected(CopyTarget),
+    CopyLayout,
     ModeWidget {
         name: String,
         selected: bool,
@@ -1514,6 +1619,18 @@ impl Tab {
         }
         if !self.mode_drafts.contains_key(&self.mode) {
             self.mode = self.mode_drafts.keys().next().cloned().unwrap_or_default();
+        }
+        if self
+            .copy_target
+            .as_ref()
+            .is_some_and(|target| match target {
+                CopyTarget::AllOther => self.mode_drafts.len() <= 1,
+                CopyTarget::Mode(name) => {
+                    name == &self.mode || !self.mode_drafts.contains_key(name)
+                }
+            })
+        {
+            self.copy_target = None;
         }
 
         if editor_was_open && self.mode_drafts.contains_key(&self.mode) {
@@ -1896,6 +2013,82 @@ impl Tab {
             draft.dirty = true;
         }
         self.sync_active_game();
+        self.finish_history_edit(before);
+    }
+
+    fn copy_target_options(&self) -> Vec<CopyTarget> {
+        if self.active_draft().is_none() || self.mode_drafts.len() <= 1 {
+            return Vec::new();
+        }
+        let mut options = vec![CopyTarget::AllOther];
+        options.extend(
+            self.mode_drafts
+                .keys()
+                .filter(|name| *name != &self.mode)
+                .map(|name| CopyTarget::Mode(name.clone())),
+        );
+        options
+    }
+
+    fn selected_copy_target(&self) -> Option<CopyTarget> {
+        let options = self.copy_target_options();
+        if options.is_empty() {
+            return None;
+        }
+        self.copy_target
+            .clone()
+            .filter(|target| options.contains(target))
+            .or_else(|| options.first().cloned())
+    }
+
+    fn effective_copy_target(&self) -> Option<CopyTarget> {
+        let options = self.copy_target_options();
+        if options.is_empty() {
+            return None;
+        }
+        match &self.copy_target {
+            Some(target) => Some(target.clone()),
+            None => options.first().cloned(),
+        }
+    }
+
+    fn copy_selected_layout(&mut self, target: CopyTarget) {
+        let Some(source) = self.active_draft().cloned() else {
+            return;
+        };
+        let source_mode = self.mode.clone();
+        let targets: Vec<String> = match target {
+            CopyTarget::AllOther => self
+                .mode_drafts
+                .keys()
+                .filter(|name| *name != &source_mode)
+                .cloned()
+                .collect(),
+            CopyTarget::Mode(name) => {
+                if name == source_mode || !self.mode_drafts.contains_key(&name) {
+                    return;
+                }
+                vec![name]
+            }
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let before = self.history_snapshot();
+        for name in targets {
+            let Some(current) = self.mode_drafts.get(&name) else {
+                continue;
+            };
+            let mut candidate = current.clone();
+            copy_layout_into(&source, &mut candidate, self.configured_virtual(current));
+            if candidate == *current {
+                continue;
+            }
+            candidate.dirty = true;
+            if let Some(draft) = self.mode_drafts.get_mut(&name) {
+                *draft = candidate;
+            }
+        }
         self.finish_history_edit(before);
     }
 
@@ -3140,7 +3333,7 @@ impl Tab {
                 self.copy_source = (name != shared.profile).then_some(name);
                 Task::none()
             }
-            Message::CopyLayout => {
+            Message::CopyProfileLayout => {
                 let options = copy_source_options(&shared.profiles, &shared.profile);
                 let Some(source) = self
                     .copy_source
@@ -3254,10 +3447,23 @@ impl Tab {
             }
             Message::ModeSelected(name) => {
                 self.mode = name;
+                if self.copy_target.as_ref() == Some(&CopyTarget::Mode(self.mode.clone())) {
+                    self.copy_target = None;
+                }
                 self.preview_selected = None;
                 self.preview_pan = [0.0, 0.0];
                 self.reset_flow_interaction();
                 self.select_first_widget();
+                Task::none()
+            }
+            Message::CopyTargetSelected(target) => {
+                self.copy_target = Some(target);
+                Task::none()
+            }
+            Message::CopyLayout => {
+                if let Some(target) = self.effective_copy_target() {
+                    self.copy_selected_layout(target);
+                }
                 Task::none()
             }
             Message::ModeWidget { name, selected } => {
@@ -4266,7 +4472,7 @@ impl Tab {
             column![
                 t_muted(" "),
                 icon_button(
-                    "+",
+                    Icon::Plus,
                     "New custom widget",
                     Message::RegionNew,
                     style::primary_button,
@@ -4863,7 +5069,52 @@ impl Tab {
                 content = content.push(t_warn("Unsaved changes for this mode.").size(11));
             }
         }
+        content = content.push(self.share_layout_card());
         card(content)
+    }
+
+    fn share_layout_card(&self) -> Element<'_, Message> {
+        let options = self.copy_target_options();
+        if options.is_empty() {
+            return column![
+                text("Share layout").size(13),
+                t_muted("Add another mode to copy this mode's layout.").size(11),
+            ]
+            .spacing(4)
+            .into();
+        }
+        let selected = self.selected_copy_target();
+        let mut copy = button(text("Copy layout")).style(style::secondary_button);
+        if selected.is_some() {
+            copy = copy.on_press(Message::CopyLayout);
+        }
+        column![
+            text("Share layout").size(13),
+            t_muted(
+                "Copy this mode's widget layout, placement, manual state and flow with locks. \
+                 Source crops, background and virtual output stay per mode. Unsaved until Save.",
+            )
+            .size(11),
+            row![
+                column![
+                    t_muted("Copy to"),
+                    pick_list(options, selected, Message::CopyTargetSelected)
+                        .width(Length::Fill)
+                        .style(style::dropdown)
+                        .menu_style(style::dropdown_menu),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                tip(
+                    copy,
+                    "Copy only the layout into the chosen mode(s). Press Save to write it.",
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::End),
+        ]
+        .spacing(6)
+        .into()
     }
 
     /// Built-in templates as "start from a template", shown in the editor
@@ -5677,7 +5928,7 @@ impl Tab {
         let mut action = button(text(if loading { "Loading..." } else { "Copy layout" }))
             .style(style::primary_button);
         if selected.is_some() && !loading {
-            action = action.on_press(Message::CopyLayout);
+            action = action.on_press(Message::CopyProfileLayout);
         }
         controls = controls.push(tip(
             action,
@@ -14000,6 +14251,498 @@ mod tests {
         assert_eq!(tab.preview_pan, [0.0, 0.0]);
     }
 
+    fn copy_test_flow() -> ProjectorFlow {
+        let mut pie = FlowToken::widget("pie");
+        pie.uid = Some("pie-1".into());
+        pie.locks = hyprmcsr_core::projector_flow::FlowLocks {
+            position: true,
+            size: true,
+        };
+        pie.size = Some(hyprmcsr_core::projector_flow::FlowSize { w: 320.0, h: 338.0 });
+        pie.lock_rect = Some(hyprmcsr_core::projector_flow::FlowLockRect {
+            x: 10.0,
+            y: 20.0,
+            w: 300.0,
+            h: 200.0,
+        });
+        pie.lock_output = Some(hyprmcsr_core::projector_flow::FlowLockOutput {
+            w: 1920,
+            h: 1080,
+            rect: Some(hyprmcsr_core::projector_flow::FlowLockRect {
+                x: 1.0,
+                y: 2.0,
+                w: 3.0,
+                h: 4.0,
+            }),
+            anchor_frac_x: Some(0.25),
+            offset_x_logical: Some(-12.0),
+        });
+        let mut clock = FlowToken::widget("clock");
+        clock.uid = Some("clock-1".into());
+        clock.locks.size = true;
+        let mut flow = ProjectorFlow {
+            center_y: 0.4,
+            ..ProjectorFlow::default()
+        };
+        flow.zones.insert(
+            "right-middle".into(),
+            vec![vec![pie, FlowToken::gap("gap")], vec![clock]],
+        );
+        flow
+    }
+
+    fn layout_source_mode() -> ModeConfig {
+        ModeConfig {
+            size: Some("1920x1080".into()),
+            virtual_output: Some(false),
+            projector_layout: Some(ProjectorLayout::AboveBelow),
+            projector: Some(ModeProjector {
+                widgets: vec![
+                    ProjectorWidget {
+                        name: "pie".into(),
+                        src: Some([1, 2, 3, 4]),
+                        anchor: Some(ProjectorAnchor::BottomRight),
+                        offset: Some([7, 8]),
+                        zoom: Some([2, 3]),
+                        size: Some([640, 338]),
+                        overlay_width: Some(11),
+                        cursor: Some(true),
+                        reference: Some([10, 20, 30, 40]),
+                        reference_mapping: Some(RegionMapping::for_widget("pie")),
+                        extra: BTreeMap::from([
+                            (MANUAL_ASPECT_LOCK_KEY.to_string(), Value::Bool(true)),
+                            (
+                                MANUAL_ASPECT_RATIO_KEY.to_string(),
+                                Value::Array(vec![Value::from(2.0), Value::from(1.0)]),
+                            ),
+                        ]),
+                    },
+                    ProjectorWidget {
+                        name: "clock".into(),
+                        anchor: Some(ProjectorAnchor::TopLeft),
+                        offset: Some([3, 4]),
+                        zoom: Some([1, 2]),
+                        size: Some([120, 60]),
+                        ..ProjectorWidget::default()
+                    },
+                ],
+                background: Some("/source/bg.png".into()),
+                custom: vec![CustomWidget {
+                    name: "clock".into(),
+                    src: [5, 6, 7, 8],
+                    anchor: ProjectorAnchor::TopRight,
+                    offset: Some([9, 10]),
+                    zoom: Some([2, 2]),
+                    cursor: Some(false),
+                    overlay_width: Some(4),
+                    reference: Some([50, 60, 70, 80]),
+                    reference_mapping: Some(RegionMapping::for_widget("clock")),
+                    extra: BTreeMap::from([("sourceCustom".into(), Value::Bool(true))]),
+                }],
+                flow: Some(copy_test_flow()),
+                extra: BTreeMap::new(),
+            }),
+            ..ModeConfig::default()
+        }
+    }
+
+    fn layout_target_mode() -> ModeConfig {
+        ModeConfig {
+            size: Some("350x750".into()),
+            virtual_output: Some(false),
+            projector_layout: Some(ProjectorLayout::LeftRight),
+            projector: Some(ModeProjector {
+                widgets: vec![
+                    ProjectorWidget {
+                        name: "pie".into(),
+                        src: Some([101, 102, 103, 104]),
+                        anchor: Some(ProjectorAnchor::Center),
+                        offset: Some([-1, -2]),
+                        cursor: Some(false),
+                        overlay_width: Some(22),
+                        reference: Some([110, 120, 130, 140]),
+                        reference_mapping: Some(RegionMapping::Centred),
+                        extra: BTreeMap::from([
+                            ("keep".into(), Value::Bool(true)),
+                            (MANUAL_ASPECT_LOCK_KEY.to_string(), Value::Bool(true)),
+                        ]),
+                        ..ProjectorWidget::default()
+                    },
+                    ProjectorWidget {
+                        name: "eCounter".into(),
+                        anchor: Some(ProjectorAnchor::TopLeft),
+                        ..ProjectorWidget::default()
+                    },
+                ],
+                background: Some("/target/bg.png".into()),
+                custom: vec![CustomWidget {
+                    name: "clock".into(),
+                    src: [201, 202, 203, 204],
+                    anchor: ProjectorAnchor::BottomLeft,
+                    offset: Some([-9, -8]),
+                    zoom: Some([1, 1]),
+                    cursor: Some(true),
+                    overlay_width: Some(33),
+                    reference: Some([210, 220, 230, 240]),
+                    reference_mapping: Some(RegionMapping::Centred),
+                    extra: BTreeMap::from([("keepCustom".into(), Value::Bool(true))]),
+                }],
+                flow: None,
+                extra: BTreeMap::from([("projectorExtra".into(), Value::Bool(true))]),
+            }),
+            extra: BTreeMap::from([("modeExtra".into(), Value::Bool(true))]),
+            ..ModeConfig::default()
+        }
+    }
+
+    #[test]
+    fn copy_layout_copies_placement_flow_locks_layout_and_custom_placement() {
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", layout_source_mode()),
+            ("tall", layout_target_mode()),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(
+            &mut tab,
+            Message::CopyTargetSelected(CopyTarget::Mode("tall".into())),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+
+        let draft = &tab.mode_drafts["tall"];
+        assert_eq!(draft.layout, ProjectorLayout::AboveBelow);
+        assert!(!draft.manual);
+        assert!(draft.dirty);
+        assert_eq!(draft.widget_names(), ["pie", "clock"]);
+        let pie = draft
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "pie")
+            .unwrap();
+        assert_eq!(pie.anchor, Some(ProjectorAnchor::BottomRight));
+        assert_eq!(pie.offset, Some([7, 8]));
+        assert_eq!(pie.zoom, Some([2, 3]));
+        assert_eq!(pie.size, Some([640, 338]));
+        assert_eq!(
+            pie.extra.get(MANUAL_ASPECT_LOCK_KEY),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            pie.extra.get(MANUAL_ASPECT_RATIO_KEY),
+            Some(&Value::Array(vec![Value::from(2.0), Value::from(1.0)]))
+        );
+        assert_eq!(pie.extra.get("keep"), Some(&Value::Bool(true)));
+        assert_eq!(draft.flow, Some(copy_test_flow()));
+        let flow = draft.flow.as_ref().unwrap();
+        let pie_token = &flow.zones["right-middle"][0][0];
+        assert_eq!(pie_token.uid.as_deref(), Some("pie-1"));
+        assert!(pie_token.locks.position);
+        assert!(pie_token.locks.size);
+        assert_eq!(pie_token.size.unwrap().w, 320.0);
+        assert!(pie_token.lock_rect.is_some());
+        assert_eq!(
+            pie_token.lock_output.as_ref().unwrap().anchor_frac_x,
+            Some(0.25)
+        );
+        assert!(pie_token.lock_output.as_ref().unwrap().rect.is_some());
+        let clock = draft
+            .custom
+            .iter()
+            .find(|custom| custom.name == "clock")
+            .unwrap();
+        assert_eq!(clock.anchor, ProjectorAnchor::TopRight);
+        assert_eq!(clock.offset, Some([9, 10]));
+        assert_eq!(clock.zoom, Some([2, 2]));
+    }
+
+    #[test]
+    fn copy_layout_preserves_target_regions_background_and_virtual_output() {
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", layout_source_mode()),
+            ("tall", layout_target_mode()),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+
+        let draft = &tab.mode_drafts["tall"];
+        let pie = draft
+            .widgets
+            .iter()
+            .find(|widget| widget.name == "pie")
+            .unwrap();
+        assert_eq!(pie.src, Some([101, 102, 103, 104]));
+        assert_eq!(pie.reference, Some([110, 120, 130, 140]));
+        assert_eq!(pie.reference_mapping, Some(RegionMapping::Centred));
+        assert_eq!(pie.cursor, Some(false));
+        assert_eq!(pie.overlay_width, Some(22));
+        let clock = draft
+            .custom
+            .iter()
+            .find(|custom| custom.name == "clock")
+            .unwrap();
+        assert_eq!(clock.src, [201, 202, 203, 204]);
+        assert_eq!(clock.reference, Some([210, 220, 230, 240]));
+        assert_eq!(clock.reference_mapping, Some(RegionMapping::Centred));
+        assert_eq!(clock.cursor, Some(true));
+        assert_eq!(clock.overlay_width, Some(33));
+        assert_eq!(
+            clock.extra,
+            BTreeMap::from([("keepCustom".into(), Value::Bool(true))])
+        );
+        assert_eq!(draft.background, "/target/bg.png");
+        assert_eq!(draft.virtual_output, Some(false));
+        assert_eq!(draft.extra.get("projectorExtra"), Some(&Value::Bool(true)));
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["tall"]
+                .extra
+                .get("modeExtra"),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            draft.flow.as_ref().unwrap().zones["right-middle"][1][0].widget,
+            "clock"
+        );
+        assert!(!tab.mode_drafts["boat"].dirty);
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["tall"]
+                .projector
+                .as_ref()
+                .unwrap()
+                .background
+                .as_deref(),
+            Some("/target/bg.png")
+        );
+    }
+
+    #[test]
+    fn copy_layout_adds_missing_widgets_custom_definitions_and_game_band() {
+        let source = layout_source_mode();
+        let target = ModeConfig {
+            size: Some("350x750".into()),
+            virtual_output: Some(true),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "eCounter".into(),
+                    ..ProjectorWidget::default()
+                }],
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let mut data = data_with(profile_with_modes(&[("boat", source), ("tall", target)]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(
+            &mut tab,
+            Message::CopyTargetSelected(CopyTarget::Mode("tall".into())),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+
+        let draft = &tab.mode_drafts["tall"];
+        assert_eq!(draft.virtual_output, Some(true));
+        assert_eq!(draft.widget_names(), ["game", "pie", "clock"]);
+        assert_eq!(draft.widgets[1].anchor, Some(ProjectorAnchor::BottomRight));
+        let clock = draft
+            .custom
+            .iter()
+            .find(|custom| custom.name == "clock")
+            .expect("missing custom definition copied from source");
+        assert_eq!(clock.src, [5, 6, 7, 8]);
+        assert_eq!(clock.reference, Some([50, 60, 70, 80]));
+        assert_eq!(clock.extra.get("sourceCustom"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn copy_layout_to_all_other_modes_marks_only_changed_targets_dirty() {
+        let mut source = layout_source_mode();
+        source
+            .projector
+            .as_mut()
+            .unwrap()
+            .widgets
+            .retain(|widget| widget.name == "pie");
+        source.projector.as_mut().unwrap().custom = Vec::new();
+        let mut flow = copy_test_flow();
+        flow.zones.get_mut("right-middle").unwrap()[1].clear();
+        source.projector.as_mut().unwrap().flow = Some(flow.clone());
+
+        let same_layout = ModeConfig {
+            size: Some("350x750".into()),
+            virtual_output: Some(false),
+            projector_layout: Some(ProjectorLayout::AboveBelow),
+            projector: Some(ModeProjector {
+                widgets: vec![ProjectorWidget {
+                    name: "pie".into(),
+                    src: Some([999, 999, 999, 999]),
+                    anchor: Some(ProjectorAnchor::BottomRight),
+                    offset: Some([7, 8]),
+                    zoom: Some([2, 3]),
+                    size: Some([640, 338]),
+                    extra: BTreeMap::from([
+                        (MANUAL_ASPECT_LOCK_KEY.to_string(), Value::Bool(true)),
+                        (
+                            MANUAL_ASPECT_RATIO_KEY.to_string(),
+                            Value::Array(vec![Value::from(2.0), Value::from(1.0)]),
+                        ),
+                    ]),
+                    ..ProjectorWidget::default()
+                }],
+                background: Some("/same/bg.png".into()),
+                flow: Some(flow),
+                ..ModeProjector::default()
+            }),
+            ..ModeConfig::default()
+        };
+        let changed = layout_target_mode();
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", source),
+            ("same", same_layout),
+            ("hidden", changed),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+        assert_eq!(tab.mode, "boat");
+
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+
+        assert!(!tab.mode_drafts["boat"].dirty);
+        assert!(!tab.mode_drafts["same"].dirty);
+        assert_eq!(
+            tab.mode_drafts["same"].widgets[0].src,
+            Some([999, 999, 999, 999])
+        );
+        assert!(tab.mode_drafts["hidden"].dirty);
+        assert_eq!(
+            tab.mode_drafts["hidden"].layout,
+            ProjectorLayout::AboveBelow
+        );
+        assert_eq!(tab.mode_drafts["hidden"].widget_names(), ["pie"]);
+        assert_eq!(
+            data.config.as_ref().unwrap().mode_switch.modes["hidden"].projector_layout,
+            Some(ProjectorLayout::LeftRight)
+        );
+    }
+
+    #[test]
+    fn copy_layout_same_unknown_and_single_mode_are_noops() {
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", layout_source_mode()),
+            ("tall", layout_target_mode()),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(
+            &mut tab,
+            Message::CopyTargetSelected(CopyTarget::Mode("boat".into())),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+        let _ = update(
+            &mut tab,
+            Message::CopyTargetSelected(CopyTarget::Mode("missing".into())),
+            &mut data,
+            &mut shared,
+        );
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+        assert!(!tab.mode_drafts["boat"].dirty);
+        assert!(!tab.mode_drafts["tall"].dirty);
+
+        let mut single = data_with(profile_with_modes(&[("boat", layout_source_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&single.config);
+        assert!(tab.copy_target_options().is_empty());
+        let _ = update(&mut tab, Message::CopyLayout, &mut single, &mut shared);
+        assert!(!tab.mode_drafts["boat"].dirty);
+    }
+
+    #[test]
+    fn copy_layout_copies_manual_mode_and_clears_flow_consistently() {
+        let mut source = layout_source_mode();
+        source
+            .projector
+            .as_mut()
+            .unwrap()
+            .extra
+            .insert(MANUAL_MODE_KEY.into(), Value::Bool(true));
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", source),
+            ("tall", layout_target_mode()),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+
+        let draft = &tab.mode_drafts["tall"];
+        assert!(draft.manual);
+        assert_eq!(draft.extra.get(MANUAL_MODE_KEY), Some(&Value::Bool(true)));
+        assert!(draft.flow.is_none());
+        assert_eq!(draft.layout, ProjectorLayout::AboveBelow);
+
+        let mut source_non_manual = layout_source_mode();
+        source_non_manual.projector.as_mut().unwrap().flow = None;
+        let mut target_manual = layout_target_mode();
+        target_manual
+            .projector
+            .as_mut()
+            .unwrap()
+            .extra
+            .insert(MANUAL_MODE_KEY.into(), Value::Bool(true));
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", source_non_manual),
+            ("tall", target_manual),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+        let draft = &tab.mode_drafts["tall"];
+        assert!(!draft.manual);
+        assert!(!draft.extra.contains_key(MANUAL_MODE_KEY));
+        assert!(draft.flow.is_none());
+    }
+
+    #[test]
+    fn copy_layout_undo_and_redo_restore_target_drafts() {
+        let mut data = data_with(profile_with_modes(&[
+            ("boat", layout_source_mode()),
+            ("tall", layout_target_mode()),
+        ]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        let _ = update(&mut tab, Message::EditorOpen, &mut data, &mut shared);
+        let before = tab.mode_drafts["tall"].clone();
+        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+        assert_eq!(tab.mode_drafts["tall"].layout, ProjectorLayout::AboveBelow);
+        assert!(tab.mode_drafts["tall"].dirty);
+
+        let _ = update(&mut tab, Message::Undo, &mut data, &mut shared);
+        assert_eq!(tab.mode_drafts["tall"], before);
+        assert!(!tab.mode_drafts["tall"].dirty);
+        assert_eq!(tab.mode_drafts["tall"].layout, ProjectorLayout::LeftRight);
+
+        let _ = update(&mut tab, Message::Redo, &mut data, &mut shared);
+        assert_eq!(tab.mode_drafts["tall"].layout, ProjectorLayout::AboveBelow);
+        assert!(tab.mode_drafts["tall"].dirty);
+    }
+
     fn profile_entry(name: &str) -> ProfileEntry {
         ProfileEntry {
             name: name.to_string(),
@@ -14382,7 +15125,7 @@ mod tests {
             ..Shared::default()
         };
         tab.copy_source = Some("source".into());
-        let _ = update(&mut tab, Message::CopyLayout, &mut data, &mut shared);
+        let _ = update(&mut tab, Message::CopyProfileLayout, &mut data, &mut shared);
         assert!(shared.error_text().contains("Choose another profile"));
         assert_eq!(
             shared
