@@ -1,4 +1,6 @@
-use iced::widget::{button, column, container, row, text, text_input, toggler};
+use std::fmt;
+
+use iced::widget::{button, column, container, pick_list, row, text, text_input, toggler};
 use iced::{Alignment, Element, Fill, Task};
 
 use crate::app::{self, Shared};
@@ -11,6 +13,20 @@ use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport, Request, Version
 
 pub(crate) const DEFAULT_WORLD_REGEX: &str = "^Random Speedrun ";
 pub(crate) const DEFAULT_WORLD_KEEP: &str = "50";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SinkOption {
+    target: Option<String>,
+}
+
+impl fmt::Display for SinkOption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.target {
+            Some(name) => f.write_str(name),
+            None => f.write_str("Default sink"),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Tab {
@@ -66,6 +82,35 @@ impl Tab {
 
     pub fn load_log(&mut self, report: &LogTailReport) {
         self.log = report.lines.join("\n");
+    }
+
+    fn sink_options(&self) -> Vec<SinkOption> {
+        let mut options = vec![SinkOption { target: None }];
+        if let Some(audio) = &self.audio {
+            for sink in &audio.sinks {
+                if sink.is_empty()
+                    || options
+                        .iter()
+                        .any(|option| option.target.as_deref() == Some(sink.as_str()))
+                {
+                    continue;
+                }
+                options.push(SinkOption {
+                    target: Some(sink.clone()),
+                });
+            }
+        }
+        let current = self.audio_target.trim();
+        if !current.is_empty()
+            && !options
+                .iter()
+                .any(|option| option.target.as_deref() == Some(current))
+        {
+            options.push(SinkOption {
+                target: Some(current.to_string()),
+            });
+        }
+        options
     }
 
     pub fn sync_world_cleanup(&mut self, config: &Option<Profile>) {
@@ -334,9 +379,11 @@ impl Tab {
         let audio_target = audio
             .and_then(|value| value.target.as_deref())
             .unwrap_or("");
-        let sinks = audio
-            .map(|value| value.sinks.join(", "))
-            .unwrap_or_default();
+        let sink_options = self.sink_options();
+        let audio_selection = sink_options
+            .iter()
+            .find(|option| option.target.as_deref().unwrap_or("") == self.audio_target.trim())
+            .cloned();
         let audio_status = if audio_enabled {
             t_ok("Enabled")
         } else {
@@ -355,8 +402,12 @@ impl Tab {
                 })
                 .size(11),
                 row![
-                    text_input("Sink (empty = default)", &self.audio_target)
-                        .on_input(Message::AudioTarget),
+                    pick_list(sink_options, audio_selection, |option| {
+                        Message::AudioTarget(option.target.unwrap_or_default())
+                    })
+                    .width(Fill)
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
                     tip(
                         button(text("Enable"))
                             .on_press(Message::AudioEnable)
@@ -371,10 +422,10 @@ impl Tab {
                     ),
                 ]
                 .spacing(8),
-                if sinks.is_empty() {
+                if audio.map(|value| value.sinks.is_empty()).unwrap_or(true) {
                     t_muted("No sinks detected.").size(11)
                 } else {
-                    t_muted(format!("Sinks: {sinks}")).size(11)
+                    t_muted("Select the output sink to split audio from.").size(11)
                 },
             ]
             .spacing(10),
@@ -492,10 +543,37 @@ mod tests {
         });
         assert_eq!(tab.audio_target, "sink");
         assert!(tab.audio.as_ref().expect("audio").enabled);
+        let options: Vec<String> = tab.sink_options().iter().map(ToString::to_string).collect();
+        assert_eq!(
+            options,
+            vec!["Default sink".to_string(), "sink".to_string()]
+        );
 
         tab.load_log(&LogTailReport {
             lines: vec!["first".to_string(), "second".to_string()],
         });
         assert_eq!(tab.log, "first\nsecond");
+    }
+
+    #[test]
+    fn sink_dropdown_keeps_saved_target_even_when_not_detected() {
+        let mut tab = Tab::default();
+        tab.load_audio(AudioStatusReport {
+            enabled: true,
+            target: Some("custom-sink".to_string()),
+            path: "/tmp/split.conf".to_string(),
+            sinks: vec!["sink".to_string(), "sink".to_string(), "".to_string()],
+            default_sink: None,
+            pactl_available: true,
+        });
+        let options: Vec<String> = tab.sink_options().iter().map(ToString::to_string).collect();
+        assert_eq!(
+            options,
+            vec![
+                "Default sink".to_string(),
+                "sink".to_string(),
+                "custom-sink".to_string()
+            ]
+        );
     }
 }
