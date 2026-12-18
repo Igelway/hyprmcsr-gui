@@ -16,15 +16,17 @@ pub(crate) const DEFAULT_WORLD_KEEP: &str = "50";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SinkOption {
-    target: Option<String>,
+    name: String,
+    is_default: bool,
 }
 
 impl fmt::Display for SinkOption {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.target {
-            Some(name) => f.write_str(name),
-            None => f.write_str("Default sink"),
+        f.write_str(&self.name)?;
+        if self.is_default {
+            f.write_str(" (current default)")?;
         }
+        Ok(())
     }
 }
 
@@ -85,29 +87,34 @@ impl Tab {
     }
 
     fn sink_options(&self) -> Vec<SinkOption> {
-        let mut options = vec![SinkOption { target: None }];
+        let mut options = Vec::new();
+        let default_sink = self
+            .audio
+            .as_ref()
+            .and_then(|audio| audio.default_sink.as_deref())
+            .map(str::trim)
+            .filter(|sink| !sink.is_empty());
         if let Some(audio) = &self.audio {
-            for sink in &audio.sinks {
+            for sink in audio.sinks.iter().map(String::as_str).chain(default_sink) {
+                let sink = sink.trim();
                 if sink.is_empty()
                     || options
                         .iter()
-                        .any(|option| option.target.as_deref() == Some(sink.as_str()))
+                        .any(|option: &SinkOption| option.name == sink)
                 {
                     continue;
                 }
                 options.push(SinkOption {
-                    target: Some(sink.clone()),
+                    name: sink.to_string(),
+                    is_default: default_sink == Some(sink),
                 });
             }
         }
         let current = self.audio_target.trim();
-        if !current.is_empty()
-            && !options
-                .iter()
-                .any(|option| option.target.as_deref() == Some(current))
-        {
+        if !current.is_empty() && !options.iter().any(|option| option.name == current) {
             options.push(SinkOption {
-                target: Some(current.to_string()),
+                name: current.to_string(),
+                is_default: default_sink == Some(current),
             });
         }
         options
@@ -382,7 +389,7 @@ impl Tab {
         let sink_options = self.sink_options();
         let audio_selection = sink_options
             .iter()
-            .find(|option| option.target.as_deref().unwrap_or("") == self.audio_target.trim())
+            .find(|option| option.name == self.audio_target.trim())
             .cloned();
         let audio_status = if audio_enabled {
             t_ok("Enabled")
@@ -396,15 +403,16 @@ impl Tab {
                     .spacing(6)
                     .align_y(Alignment::Center),
                 t_muted(if audio_target.is_empty() {
-                    "Default sink".to_string()
+                    "No sink selected".to_string()
                 } else {
                     format!("Target: {audio_target}")
                 })
                 .size(11),
                 row![
                     pick_list(sink_options, audio_selection, |option| {
-                        Message::AudioTarget(option.target.unwrap_or_default())
+                        Message::AudioTarget(option.name)
                     })
+                    .placeholder("Select a sink")
                     .width(Fill)
                     .style(style::dropdown)
                     .menu_style(style::dropdown_menu),
@@ -544,10 +552,7 @@ mod tests {
         assert_eq!(tab.audio_target, "sink");
         assert!(tab.audio.as_ref().expect("audio").enabled);
         let options: Vec<String> = tab.sink_options().iter().map(ToString::to_string).collect();
-        assert_eq!(
-            options,
-            vec!["Default sink".to_string(), "sink".to_string()]
-        );
+        assert_eq!(options, vec!["sink".to_string()]);
 
         tab.load_log(&LogTailReport {
             lines: vec!["first".to_string(), "second".to_string()],
@@ -563,15 +568,14 @@ mod tests {
             target: Some("custom-sink".to_string()),
             path: "/tmp/split.conf".to_string(),
             sinks: vec!["sink".to_string(), "sink".to_string(), "".to_string()],
-            default_sink: None,
+            default_sink: Some("sink".to_string()),
             pactl_available: true,
         });
         let options: Vec<String> = tab.sink_options().iter().map(ToString::to_string).collect();
         assert_eq!(
             options,
             vec![
-                "Default sink".to_string(),
-                "sink".to_string(),
+                "sink (current default)".to_string(),
                 "custom-sink".to_string()
             ]
         );
