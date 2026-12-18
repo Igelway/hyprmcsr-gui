@@ -54,10 +54,11 @@ start/stop pair in the current profile; it does not touch your global
 - **Detected executable**: hyprmcsr checks `PATH`, then known locations, then an
   optional custom path. A failed detection is not fatal; set the path and
   re-check.
-- **Permissions** are checked for the `input`/`uinput` groups and `/dev/uinput`
-  access. The one-time setup commands must be run in a terminal; `sudo` is only
-  for that setup, never for the session. On systemd 258+ `uinput` may be a
-  system group. The details are reachable through **Show setup**.
+- **Permissions** are checked for `input` group membership, the `/dev/uinput`
+  device and read/write access to `/dev/uinput`. A separate `uinput` group is
+  not required; access can come from the `input` group or a udev ACL. The
+  one-time setup commands must be run in a terminal; `sudo` is only for that
+  setup, never for the session. The details are reachable through **Show setup**.
 - **Keyboard**: a generic ANSI-style keyboard (QWERTY/QWERTZ/AZERTY labels)
   shows bound keys and scales to the window width. A **Numpad** toggle adds
   `kp0`–`kp9`, `kp.`, `kp+`, `kp-`, `kp*`, `kp/` and `kprt`. Clicking a key
@@ -183,9 +184,9 @@ pkill -f '^kanata ' || true
 ## Troubleshooting
 
 - If remaps do not apply, make sure Kanata is actually running and the config
-  path is correct. Check that your user is in the `input` and `uinput` groups
-  and that the uinput udev rule is installed; log in again after a group change.
-  See the permission note above.
+  path is correct. Check that your user is in the `input` group and can read and
+  write `/dev/uinput` (for example through the uinput udev rule); log in again
+  after a group change. See the permission note above.
 - If Kanata is not stopped when the session ends, the `onStart` and `onDestroy`
   PID paths differ. Always use `$STATE_DIR/<name>.pid`.
 - If a command needs root, grant passwordless sudo for that exact command (see

@@ -48,7 +48,6 @@ pub struct Setup {
 #[serde(rename_all = "camelCase")]
 pub struct PermissionReport {
     pub input_group: bool,
-    pub uinput_group: bool,
     pub uinput_device: bool,
     pub uinput_access: bool,
     pub ready: bool,
@@ -324,17 +323,21 @@ fn uinput_access() -> bool {
 
 fn permissions() -> PermissionReport {
     let groups = current_groups();
-    let input_group = user_in_group(&groups, "input");
-    let uinput_group = user_in_group(&groups, "uinput");
-    let uinput_device = Path::new("/dev/uinput").exists();
-    let access = uinput_access();
-    let ready = input_group && uinput_group && uinput_device && access;
+    permission_report(
+        user_in_group(&groups, "input"),
+        Path::new("/dev/uinput").exists(),
+        uinput_access(),
+    )
+}
+
+fn permission_report(input_group: bool, uinput_device: bool, access: bool) -> PermissionReport {
+    let ready = input_group && uinput_device && access;
 
     let mut guidance = Vec::new();
-    if !input_group || !uinput_group {
+    if !input_group {
         guidance.push(
-            "Your user is not in the input/uinput groups. Add both groups, then log out and back \
-             in so the new membership applies."
+            "Your user is not in the input group. Add it, then log out and back in so the new \
+             membership applies."
                 .to_string(),
         );
     }
@@ -355,21 +358,19 @@ fn permissions() -> PermissionReport {
             .to_string(),
     );
     guidance.push(
-        "On systemd 258+ the uinput group may be a system group. If it does not exist, create it \
-         with `sudo groupadd -r uinput` before adding yourself."
+        "No uinput group is required: Kanata only needs read/write access to /dev/uinput, for \
+         example through the input group or a udev ACL."
             .to_string(),
     );
 
     PermissionReport {
         input_group,
-        uinput_group,
         uinput_device,
         uinput_access: access,
         ready,
         setup_commands: vec![
-            "sudo groupadd -r uinput 2>/dev/null || true".to_string(),
-            "sudo usermod -aG input,uinput \"$USER\"".to_string(),
-            "echo 'KERNEL==\"uinput\", MODE=\"0660\", GROUP=\"uinput\"' | sudo tee /etc/udev/rules.d/99-uinput.rules"
+            "sudo usermod -aG input \"$USER\"".to_string(),
+            "echo 'KERNEL==\"uinput\", SUBSYSTEM==\"misc\", MODE=\"0660\", GROUP=\"input\"' | sudo tee /etc/udev/rules.d/99-uinput.rules"
                 .to_string(),
             "sudo modprobe uinput".to_string(),
             "sudo udevadm control --reload-rules && sudo udevadm trigger".to_string(),
@@ -1401,5 +1402,45 @@ mod tests {
         assert!(validate_key("a b").is_err());
         assert!(validate_key("(macro a)").is_err());
         assert!(validate_key("").is_err());
+    }
+
+    #[test]
+    fn permissions_only_require_input_group_device_and_access() {
+        let ready = permission_report(true, true, true);
+        assert!(ready.ready);
+        assert!(
+            ready
+                .setup_commands
+                .iter()
+                .all(|command| !command.contains("groupadd")
+                    && !command.contains("GROUP=\"uinput\""))
+        );
+
+        let no_group = permission_report(false, true, true);
+        assert!(!no_group.ready);
+        assert!(
+            no_group
+                .guidance
+                .iter()
+                .any(|line| line.contains("not in the input group"))
+        );
+
+        let no_device = permission_report(true, false, false);
+        assert!(!no_device.ready);
+        assert!(
+            no_device
+                .guidance
+                .iter()
+                .any(|line| line.contains("/dev/uinput device is missing"))
+        );
+
+        let no_access = permission_report(true, true, false);
+        assert!(!no_access.ready);
+        assert!(
+            no_access
+                .guidance
+                .iter()
+                .any(|line| line.contains("cannot read and write /dev/uinput"))
+        );
     }
 }
