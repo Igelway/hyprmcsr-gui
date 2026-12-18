@@ -493,9 +493,8 @@ impl Tab {
                 status.custom_executable.as_deref().unwrap_or("")
             ));
             out.push_str(&format!(
-                "permissions: inputGroup={} uinputGroup={} uinputDevice={} uinputAccess={}\n",
+                "permissions: inputGroup={} uinputDevice={} uinputAccess={}\n",
                 status.permissions.input_group,
-                status.permissions.uinput_group,
                 status.permissions.uinput_device,
                 status.permissions.uinput_access,
             ));
@@ -1430,7 +1429,6 @@ impl Tab {
                     problem = problem.push(
                         row![
                             permission_chip("input group", permissions.input_group),
-                            permission_chip("uinput group", permissions.uinput_group),
                             permission_chip("/dev/uinput", permissions.uinput_device),
                             permission_chip("access", permissions.uinput_access),
                         ]
