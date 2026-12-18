@@ -675,25 +675,29 @@ impl Tab {
                         t_muted("Name"),
                         text_input("e.g. tall", &self.mode_form.name).on_input(Message::ModeName)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                     column![
                         t_muted("Size"),
                         text_input("350x750 or fullscreen", &self.mode_form.size)
                             .on_input(Message::ModeSize)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                     column![
                         t_muted("Sensitivity"),
                         text_input("optional, e.g. -0.9", &self.mode_form.sensitivity)
                             .on_input(Message::ModeSensitivity)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                     column![
                         t_muted("Hotkey"),
                         text_input("e.g. ,H", &self.mode_form.hotkey)
                             .on_input(Message::ModeHotkey)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                 ]
                 .spacing(10),
                 t_muted(
@@ -723,9 +727,10 @@ impl Tab {
                         "Clear the form without changing saved modes.",
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10),
+            .spacing(12),
         );
 
         let toggle = card(
@@ -744,9 +749,10 @@ impl Tab {
                     ),
                     delete_button("Remove the binds-toggle hotkey.", Message::ToggleBindRemove,),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10),
+            .spacing(12),
         );
 
         let mut custom_list = column![].spacing(6);
@@ -763,17 +769,13 @@ impl Tab {
                     ]
                     .spacing(1)
                     .width(Length::Fill),
-                    tip(
-                        button(text("Edit"))
-                            .on_press(Message::CustomEdit(key.clone()))
-                            .style(style::secondary_button),
+                    edit_button(
                         "Load this custom bind into the form for editing.",
+                        Message::CustomEdit(key.clone()),
                     ),
-                    tip(
-                        button(text("Delete"))
-                            .on_press(Message::RequestDeleteCustomBind(key.clone()))
-                            .style(style::danger_button),
+                    delete_button(
                         "Remove this custom bind after confirmation.",
+                        Message::RequestDeleteCustomBind(key.clone()),
                     ),
                 ]
                 .spacing(8)
@@ -840,9 +842,10 @@ impl Tab {
                         "Clear the form without changing saved binds.",
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10),
+            .spacing(12),
         );
 
         column![modes_card, form, custom_binds, custom_form_card, toggle]

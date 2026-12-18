@@ -7,7 +7,7 @@ use crate::data::{self, Binds, Instances, MonitorData, ProfileDetail};
 use crate::icons::Icon;
 use crate::notice::{self, HoverScope, Level, Origin, Place};
 use crate::style;
-use crate::ui::{icon_button, t_muted, t_warn};
+use crate::ui::{icon_action_sized, t_muted, t_warn};
 use hyprmcsr_core::config::Profile;
 use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport, Request, VersionReport};
 
@@ -1262,11 +1262,14 @@ impl Settings {
             button(text("Refresh"))
                 .on_press(Message::Refresh)
                 .style(style::secondary_button),
-            icon_button(
+            icon_action_sized(
                 Icon::Close,
                 "Close settings",
-                Message::Close,
+                Some(Message::Close),
                 style::secondary_button,
+                30.0,
+                30.0,
+                16.0,
             ),
         ]
         .spacing(12)

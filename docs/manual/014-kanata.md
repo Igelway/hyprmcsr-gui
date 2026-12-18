@@ -40,10 +40,13 @@ start/stop pair in the current profile; it does not touch your global
 `~/.config/kanata/kanata.kbd`, other profiles, or unmanaged files.
 
 - **Use Kanata** is a single global toggle with a one-line note. When it is off,
-  the editor is paused and hidden. Turning it off pauses Kanata: the managed
-  start/stop commands are removed and the running process is stopped, but the
-  shared config is kept. **Remove permanently** deletes the shared config as
-  well; the old per-profile file is still kept.
+  the editor is paused and hidden. Turning it on applies the current setup to
+  the active profile immediately (creating the shared config if needed) so the
+  profile starts Kanata with the next session; later remap edits still use
+  **Apply changes**. Turning it off pauses Kanata: the managed start/stop
+  commands are removed and the running process is stopped, but the shared
+  config is kept. **Remove permanently** deletes the shared config as well; the
+  old per-profile file is still kept.
 - **Checks only appear when something is wrong.** With a working installation,
   the tab shows a single subtle status line (`Kanata ready · version · via …`)
   and **Re-check**; there are no permanent executable/permission cards. If

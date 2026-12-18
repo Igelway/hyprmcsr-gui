@@ -29,22 +29,41 @@ pub fn icon_button<'a, M: Clone + 'a>(
 
 /// Compact, consistent edit action. The tooltip keeps the action named.
 pub fn edit_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
-    icon_button(Icon::Edit, hint, on_press, style::secondary_button)
+    icon_action_sized(
+        Icon::Edit,
+        hint,
+        Some(on_press),
+        style::secondary_button,
+        30.0,
+        30.0,
+        16.0,
+    )
 }
 
 /// Compact, consistent duplicate action. The tooltip keeps the action named.
 pub fn duplicate_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
-    icon_button(Icon::Duplicate, hint, on_press, style::secondary_button)
+    icon_action_sized(
+        Icon::Duplicate,
+        hint,
+        Some(on_press),
+        style::secondary_button,
+        30.0,
+        30.0,
+        16.0,
+    )
 }
 
 /// Compact, consistent delete/remove action. Keeps the trash icon red on a
 /// neutral-outline danger button; the tooltip keeps the action named.
 pub fn delete_button<'a, M: Clone + 'a>(hint: &'static str, on_press: M) -> Element<'a, M> {
-    icon_button(
+    icon_action_sized(
         icons::delete_icon(true),
         hint,
-        on_press,
+        Some(on_press),
         style::danger_button,
+        30.0,
+        30.0,
+        16.0,
     )
 }
 

@@ -280,6 +280,7 @@ pub enum Message {
     SetCompactMainWindow(bool),
     QuickLaunchHover(bool),
     AutoCollapseQuickLaunch(u64),
+    MainWindowConfigured(u64),
     /// A keyboard event tagged with the window it came from. `listened` is true
     /// when no widget consumed it (so shortcuts may act on it).
     KeyRouting {
@@ -309,6 +310,7 @@ pub struct App {
     pub main: main_screen::Main,
     pub settings: settings::Settings,
     pub main_window_layout: Option<MainWindowLayout>,
+    pub main_window_configure_generation: u64,
     pub compact_expand_generation: u64,
     pub compact_launch_hovered: bool,
 }
@@ -581,11 +583,12 @@ impl App {
             && self.shared.gui.quick_launch_bar == QuickLaunchBar::Expanded
     }
 
-    /// Applies the compact/full presentation to the existing main window. The
-    /// min/max hints are updated before Hyprland is asked (off the UI thread)
-    /// to resize the floating window: Wayland clients cannot set their own
-    /// toplevel size, and `set_resizable(false)` would pin the old size as the
-    /// new max/min hint before the resize lands.
+    /// Applies the compact/full presentation to the existing main window.
+    /// Wayland clients cannot position themselves, so Hyprland is asked off the
+    /// UI thread to resize and move the floating window. The old iced min/max
+    /// hints are relaxed first and the new ones are applied only after the IPC
+    /// resize+move completes; applying them early makes Hyprland clamp the
+    /// window around its centre and produces a visible resize-then-jump.
     fn sync_main_window_layout(&mut self) -> Task<Message> {
         let next = self.desired_main_window_layout();
         if self.main_window_layout == Some(next) {
@@ -625,24 +628,28 @@ impl App {
         let Some(id) = self.main_id else {
             return auto_collapse;
         };
-        let (size, min_size, max_size) = main_window_constraints(next);
-        let compact = matches!(next, MainWindowLayout::Compact { .. });
-        client::set_main_no_frame_rule(compact);
         let (floating, hypr_size) = main_window_geometry(next, self.shared.gui.float_window);
         let anchor = client::capture_main_window_anchor();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(80));
-            client::configure_main_window(floating, hypr_size, anchor);
-        });
-        let tasks = window::set_resizable(id, true)
-            .chain(window::set_max_size(id, max_size))
-            .chain(window::set_min_size(id, Some(min_size)))
-            .chain(window::resize(id, size));
-        // Do not call `window::maximize(id, false)` here: Hyprland 0.57.x treats
-        // `xdg_toplevel.unset_maximized()` on an unmaximized window as a toggle
-        // and maximizes it instead. `client::configure_main_window` clears real
-        // fullscreen/maximized state explicitly through Hyprland IPC.
-        Task::batch([tasks, auto_collapse])
+        self.main_window_configure_generation =
+            self.main_window_configure_generation.wrapping_add(1);
+        let generation = self.main_window_configure_generation;
+        // Relax the old iced size hints first. Keeping the previous compact
+        // max/min (or applying the new ones early) makes Hyprland clamp the
+        // floating window around its centre before the IPC resize+move lands,
+        // which shows as a resize followed by a jump. The new constraints are
+        // applied in `MainWindowConfigured` after the anchored IPC resize.
+        let relaxed = window::set_max_size(id, None).chain(window::set_min_size(id, None));
+        let configure = Task::perform(
+            async move {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    client::configure_main_window(floating, hypr_size, anchor);
+                })
+                .await;
+            },
+            move |_| Message::MainWindowConfigured(generation),
+        );
+        Task::batch([relaxed, configure, auto_collapse])
     }
 
     pub fn new() -> (Self, Task<Message>) {
@@ -1026,6 +1033,18 @@ impl App {
                 }
                 Task::none()
             }
+            Message::MainWindowConfigured(generation) => {
+                if generation != self.main_window_configure_generation {
+                    return Task::none();
+                }
+                let (Some(id), Some(layout)) = (self.main_id, self.main_window_layout) else {
+                    return Task::none();
+                };
+                let (_, min_size, max_size) = main_window_constraints(layout);
+                window::set_resizable(id, true)
+                    .chain(window::set_max_size(id, max_size))
+                    .chain(window::set_min_size(id, Some(min_size)))
+            }
             Message::KeyRouting {
                 window,
                 event,
@@ -1154,7 +1173,6 @@ fn main_window_settings() -> window::Settings {
         size: FULL_STOPPED_SIZE,
         min_size: Some(FULL_STOPPED_SIZE),
         resizable: true,
-        transparent: true,
         decorations: true,
         platform_specific: window::settings::PlatformSpecific {
             application_id: APP_ID.to_string(),
@@ -1228,7 +1246,7 @@ mod tests {
         assert_eq!(settings.size, Size::new(900.0, 400.0));
         assert_eq!(FULL_RUNNING_SIZE, Size::new(900.0, 350.0));
         assert!(settings.size.width > settings.size.height);
-        assert!(settings.transparent);
+        assert!(!settings.transparent);
     }
 
     #[test]

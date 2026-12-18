@@ -78,7 +78,7 @@ inspection of other profiles.
 | `kanata.apply` | `{setup}` | `{configPath, onStart, onDestroy, backupPath?}` (validates first, writes `$CONFIG_ROOT/kanata/hyprmcsr.kbd`, manages the PID pair, sets the global toggle on) |
 | `kanata.disable` | `{}` | `{removed, configRemoved, stopped}` (removes managed commands, stops the tracked process and deletes the marked shared config; legacy per-profile files are kept) |
 | `kanata.export` | `{path, setup}` | `{path}` (refuses to overwrite an existing file) |
-| `kanata.setEnabled` | `{enabled}` | `{enabled, removed, stopped}` (global toggle; disabling pauses: removes the managed pair and stops the process but keeps the config) |
+| `kanata.setEnabled` | `{enabled}` | `{enabled, removed, stopped}` (global toggle; enabling restores the managed pair from the existing shared config, disabling pauses: removes the pair and stops the process but keeps the config) |
 | `kanata.setExecutable` | `{path}` | `{executable?, source, version?}` (empty path clears the custom executable) |
 | `kanata.stop` | `{}` | `true`/`false` (stops only the process tracked by the managed PID file) |
 | `kanata.import` | `{path}` | `{path, config, setup?, raw, warnings}` (never writes; `raw` is true when the visual editor cannot reproduce the file exactly) |

@@ -74,6 +74,7 @@ pub enum Message {
     },
     NoticeDismiss(u64),
     NoticeToggle(u64),
+    NoticeOpen(u64),
     NoticeHover(HoverScope, bool),
     Copy(String),
     CheckUpdates,
@@ -314,6 +315,10 @@ impl Main {
             Message::NoticeToggle(id) => {
                 shared.toggle_detail(id);
                 Task::none()
+            }
+            Message::NoticeOpen(id) => {
+                shared.notices.expand_notice(id);
+                Task::done(app::Message::SetCompactMainWindow(false))
             }
             Message::NoticeHover(scope, hovered) => {
                 let now = Instant::now();
@@ -865,11 +870,17 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
         })
         .width(Fill)
         .height(Fill)
-        .style(style::compact_window)
+        .style(style::window)
         .into()
 }
 
 fn compact_notice_title(notice: &notice::Notice) -> String {
+    if notice.level == Level::Error {
+        let first = notice.title.lines().next().unwrap_or("").trim();
+        let headline = first.split(": ").next().unwrap_or(first).trim();
+        let headline = if headline.is_empty() { first } else { headline };
+        return truncate_compact_title(headline, 40);
+    }
     if notice.level != Level::Warning {
         return notice.title.clone();
     }
@@ -891,16 +902,29 @@ fn compact_notice_title(notice: &notice::Notice) -> String {
     }
 }
 
+fn truncate_compact_title(title: &str, max_chars: usize) -> String {
+    if title.chars().count() <= max_chars {
+        return title.to_string();
+    }
+    let mut shortened: String = title.chars().take(max_chars.saturating_sub(1)).collect();
+    shortened.push('…');
+    shortened
+}
+
 fn compact_notice<'a>(notice: &'a notice::Notice, shared: &'a Shared) -> Element<'a, Message> {
     let mut line = row![
         container(text(""))
             .width(3)
             .height(24)
             .style(style::stripe(notice.level.color())),
-        text(compact_notice_title(notice))
-            .size(12.0)
-            .width(Fill)
-            .wrapping(Wrapping::WordOrGlyph),
+        mouse_area(
+            text(compact_notice_title(notice))
+                .size(12.0)
+                .width(Fill)
+                .wrapping(Wrapping::WordOrGlyph)
+        )
+        .on_press(Message::NoticeOpen(notice.id))
+        .interaction(iced::mouse::Interaction::Pointer),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -1395,5 +1419,59 @@ mod tests {
                 .toasts(Origin::Main)
                 .any(|notice| notice.action == "session.start")
         );
+    }
+
+    #[test]
+    fn long_session_error_is_short_in_compact_and_opens_expanded_details() {
+        let mut shared = Shared::default();
+        let mut main = Main;
+        let long = "daemon failed while preparing the session: ".repeat(12);
+        let _ = main.update(
+            Message::SessionDone {
+                start: true,
+                result: Err(CallError::message(long.clone())),
+            },
+            &mut shared,
+        );
+        let notice = shared
+            .notices
+            .toasts(Origin::Main)
+            .find(|notice| notice.action == "session.start")
+            .expect("start failure toast");
+        assert_eq!(compact_notice_title(notice), "Could not start the session");
+        assert!(notice.title.ends_with(&long));
+
+        let id = notice.id;
+        let _ = main.update(Message::NoticeOpen(id), &mut shared);
+        let opened = shared
+            .notices
+            .items()
+            .iter()
+            .find(|notice| notice.id == id)
+            .expect("notice still present");
+        assert!(opened.expanded);
+        assert!(
+            opened
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains(&long))
+        );
+    }
+
+    #[test]
+    fn long_error_title_without_separator_is_truncated_for_compact() {
+        let mut shared = Shared::default();
+        shared.notify(
+            Level::Error,
+            Origin::Main,
+            Place::Toast,
+            "custom",
+            "x".repeat(80),
+            None,
+        );
+        let notice = shared.notices.toasts(Origin::Main).next().unwrap();
+        let title = compact_notice_title(notice);
+        assert_eq!(title.chars().count(), 40);
+        assert!(title.ends_with('…'));
     }
 }

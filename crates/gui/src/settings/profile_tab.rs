@@ -566,7 +566,8 @@ impl Tab {
                         "Create a new profile with the entered name.",
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
                 row![
                     text_input("Duplicate current as", &self.duplicate_name)
                         .on_input(Message::DuplicateName)
@@ -588,7 +589,8 @@ impl Tab {
                         Message::RequestDeleteProfile,
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
             .spacing(12),
         );
@@ -711,7 +713,8 @@ impl Tab {
                                     "Discard unsaved profile edits and reload from disk.",
                                 ),
                             ]
-                            .spacing(8),
+                            .spacing(8)
+                            .align_y(Alignment::Center),
                         );
                 } else {
                     let prism = profile.minecraft.prism_launcher.as_ref();
@@ -765,7 +768,8 @@ impl Tab {
                                     "Discard unsaved profile edits and reload from disk.",
                                 ),
                             ]
-                            .spacing(8),
+                            .spacing(8)
+                            .align_y(Alignment::Center),
                         );
                 }
 
@@ -785,7 +789,7 @@ impl Tab {
             }
             stack = stack.push(
                 container(warnings)
-                    .padding(14)
+                    .padding(12)
                     .width(Fill)
                     .style(style::banner_lock),
             );

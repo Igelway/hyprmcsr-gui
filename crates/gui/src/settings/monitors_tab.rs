@@ -861,7 +861,7 @@ impl Tab {
             if let Some(error) = &error {
                 details = details.push(
                     container(text(error.clone()).size(12))
-                        .padding(10)
+                        .padding(12)
                         .width(Fill)
                         .style(style::banner_error),
                 );
@@ -877,7 +877,8 @@ impl Tab {
                     .on_press(Message::MonitorJsonApply)
                     .style(style::secondary_button),
             ]
-            .spacing(8);
+            .spacing(8)
+            .align_y(Alignment::Center);
             return json_editor::expanded(
                 "Raw monitor configuration (JSON)",
                 "Expanded editor. Apply JSON updates the editor; close it to save the monitors.",
@@ -894,7 +895,7 @@ impl Tab {
             .unwrap_or_default();
 
         let description = column![
-            text("Monitors").size(18),
+            text("Monitors").size(17),
             t_muted(
                 "Session mode applies when a session starts; restore mode when it ends. Each \
                  monitor is configured independently, so Minecraft uses the right mode even if \
@@ -1054,7 +1055,7 @@ impl Tab {
 
         let modes_card = card(
             column![
-                text("Per-monitor modes").size(16),
+                text("Per-monitor modes").size(17),
                 t_muted(
                     "Modes include resolution and refresh rate; use the advanced editor for \
                      position and scale."
@@ -1227,7 +1228,8 @@ impl Tab {
                         .style(style::secondary_button),
                     "Apply the edited monitor JSON to the form.",
                 )]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
             .spacing(10);
             advanced_card = advanced_card.push(advanced_fields);
@@ -1255,17 +1257,18 @@ impl Tab {
                         "Discard unsaved monitor edits and re-read the profile.",
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
                 status_line,
             ]
-            .spacing(8),
+            .spacing(12),
         );
 
         let mut stack = column![header].spacing(14);
         if let Some(error) = error {
             stack = stack.push(
                 container(text(error).size(12))
-                    .padding(10)
+                    .padding(12)
                     .width(Fill)
                     .style(style::banner_error),
             );
