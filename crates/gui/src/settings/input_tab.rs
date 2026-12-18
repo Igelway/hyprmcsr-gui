@@ -629,10 +629,41 @@ impl Tab {
     ) -> Task<app::Message> {
         match message {
             Message::SetEnabled(enabled) => {
+                if enabled {
+                    if self.status.as_ref().is_some_and(|status| status.managed) {
+                        shared.busy = true;
+                        return app::rpc_task(
+                            Some(shared.profile.clone()),
+                            Request::KanataSetEnabled { enabled: true },
+                            |result| settings_message(Message::Paused(result)),
+                        );
+                    }
+                    let setup = self.setup();
+                    if let Err(err) = kanata::validate_setup(&setup) {
+                        self.check = None;
+                        self.message = Some(err.to_string());
+                        shared.notify(
+                            crate::notice::Level::Error,
+                            crate::notice::Origin::Settings,
+                            crate::notice::Place::Toast,
+                            "input.enable",
+                            "Could not enable Kanata.",
+                            Some(err.to_string()),
+                        );
+                        return Task::none();
+                    }
+                    self.message = None;
+                    shared.busy = true;
+                    return app::rpc_task(
+                        Some(shared.profile.clone()),
+                        Request::KanataApply { setup },
+                        |result| settings_message(Message::Applied(result)),
+                    );
+                }
                 shared.busy = true;
                 app::rpc_task(
                     Some(shared.profile.clone()),
-                    Request::KanataSetEnabled { enabled },
+                    Request::KanataSetEnabled { enabled: false },
                     |result| settings_message(Message::Paused(result)),
                 )
             }
@@ -1151,10 +1182,9 @@ impl Tab {
                     Ok(report) => {
                         shared.resolve(crate::notice::Origin::Settings, "input.enabled");
                         let detail = if report.enabled {
-                            "Kanata is enabled. Apply the setup to start it with the session."
-                                .to_string()
+                            "Kanata is enabled for this profile.".to_string()
                         } else {
-                            "Kanata paused; the shared config was kept. Apply again to re-enable."
+                            "Kanata paused; the shared config was kept. Turn it on again to re-enable."
                                 .to_string()
                         };
                         shared.notify(
@@ -1375,6 +1405,7 @@ impl Tab {
         let available = status.map(|status| status.available).unwrap_or(false);
         let enabled = status.map(|status| status.enabled).unwrap_or(false);
         let applied = status.map(|status| status.applied).unwrap_or(false);
+        let active = enabled && applied;
         let executable_source = status
             .map(|status| status.executable_source.clone())
             .unwrap_or_default();
@@ -1395,14 +1426,16 @@ impl Tab {
                 row![
                     text("Kanata").size(17),
                     space::horizontal(),
-                    toggler(enabled)
+                    toggler(active)
                         .label("Use Kanata")
                         .on_toggle(Message::SetEnabled),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
-                t_muted(if enabled {
+                t_muted(if active {
                     "Simple two-layer config for common remaps. For macros or custom layers, use Kanata outside this tab."
+                } else if enabled {
+                    "Kanata is enabled globally but not active for this profile yet. Turn it on to apply it here."
                 } else {
                     "Editor paused and hidden; the saved config is kept."
                 })
@@ -1411,7 +1444,7 @@ impl Tab {
             .spacing(6),
         );
 
-        if !enabled {
+        if !active {
             return column![master_card].into();
         }
 
@@ -2977,6 +3010,44 @@ mod tests {
                 .any(|row| row.source == "v" && row.target == "f3")
         );
         assert!(!tab.remaps.iter().any(|row| row.source == "b"));
+    }
+
+    #[test]
+    fn turning_on_use_kanata_applies_the_setup_without_a_second_step() {
+        let mut tab = Tab {
+            status: Some(KanataStatusReport {
+                available: true,
+                enabled: false,
+                applied: false,
+                ..KanataStatusReport::default()
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::SetEnabled(true), &mut data, &mut shared);
+        assert!(shared.busy);
+        assert!(tab.message.is_none());
+    }
+
+    #[test]
+    fn turning_on_use_kanata_with_no_remaps_explains_the_problem() {
+        let mut tab = Tab {
+            status: Some(KanataStatusReport {
+                available: true,
+                enabled: false,
+                applied: false,
+                ..KanataStatusReport::default()
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::ClearRemaps, &mut data, &mut shared);
+        let _ = tab.update(Message::SetEnabled(true), &mut data, &mut shared);
+        assert!(!shared.busy);
+        assert!(tab.message.as_deref().is_some_and(|m| m.contains("remap")));
+        assert!(shared.notices.at(Place::Toast).next().is_some());
     }
 
     #[test]

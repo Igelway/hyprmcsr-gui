@@ -219,6 +219,29 @@ fn remove_managed_commands(profile: &mut Profile) {
         .retain(|command| !is_managed_destroy(command.exec()));
 }
 
+fn ensure_managed_commands(paths: &Paths, profile: &mut Profile) -> Result<programs::ProgramPlan> {
+    if let Some(existing) = profile
+        .on_start
+        .iter()
+        .find(|command| !is_managed_start(command.exec()) && mentions_kanata(command.exec()))
+    {
+        return Err(Error::Config(format!(
+            "the profile already starts Kanata in onStart ({}); remove that entry before using the guided setup",
+            existing.exec()
+        )));
+    }
+    let executable = detect_executable(paths).0;
+    let plan = plan(executable.as_deref())?;
+    remove_managed_commands(profile);
+    profile
+        .on_start
+        .push(Command::Simple(plan.on_start.clone()));
+    if let Some(command) = &plan.on_destroy {
+        profile.on_destroy.push(Command::Simple(command.clone()));
+    }
+    Ok(plan)
+}
+
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path)
@@ -799,26 +822,8 @@ pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Resul
         return Err(Error::Config(check.output));
     }
 
-    let executable = detect_executable(&paths).0;
-    let plan = plan(executable.as_deref())?;
     let mut profile = engine.profile().clone();
-    if let Some(existing) = profile
-        .on_start
-        .iter()
-        .find(|command| !is_managed_start(command.exec()) && mentions_kanata(command.exec()))
-    {
-        return Err(Error::Config(format!(
-            "the profile already starts Kanata in onStart ({}); remove that entry before using the guided setup",
-            existing.exec()
-        )));
-    }
-    remove_managed_commands(&mut profile);
-    profile
-        .on_start
-        .push(Command::Simple(plan.on_start.clone()));
-    if let Some(command) = &plan.on_destroy {
-        profile.on_destroy.push(Command::Simple(command.clone()));
-    }
+    let plan = ensure_managed_commands(&paths, &mut profile)?;
 
     let backup_path = previous.as_ref().and_then(|text| {
         let backup = path.with_file_name("hyprmcsr.kbd.bak");
@@ -897,6 +902,32 @@ pub fn set_enabled(
     let paths = engine.paths.clone();
     let mut settings = read_settings(&paths).unwrap_or_default();
     if enabled {
+        let path = config_path(&paths);
+        match fs::read_to_string(&path) {
+            Ok(text) if text.contains(MANAGED_MARKER) => {}
+            Ok(_) => {
+                return Err(Error::Config(format!(
+                    "refusing to use the unmanaged Kanata config at {}",
+                    path.display()
+                )));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::Config(format!(
+                    "no managed Kanata config at {}; apply a setup for this profile first",
+                    path.display()
+                )));
+            }
+            Err(err) => {
+                return Err(Error::Read {
+                    path: path.clone(),
+                    source: err,
+                });
+            }
+        }
+        let mut profile = engine.profile().clone();
+        let _ = ensure_managed_commands(&paths, &mut profile)?;
+        config::save_profile(&paths, &profile)?;
+        engine.set_profile(profile);
         settings.enabled = true;
         write_settings(&paths, &settings)?;
         return Ok(EnabledReport {
@@ -1351,6 +1382,52 @@ mod tests {
         assert!(!report.removed);
         assert!(!report.config_removed);
         assert_eq!(fs::read_to_string(&path).unwrap(), "user config\n");
+    }
+
+    #[test]
+    fn enabling_adds_the_managed_pair_without_rewriting_the_shared_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = test_engine(dir.path());
+        let paths = engine.paths.clone();
+        let path = config_path(&paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let stored = format!("{};; hand edit\n", render(&setup()).unwrap());
+        fs::write(&path, &stored).unwrap();
+        let profile = Profile {
+            on_start: vec![Command::Simple("obs".to_string())],
+            on_destroy: vec![Command::Simple("echo keep".to_string())],
+            ..Profile::default()
+        };
+        engine.set_profile(profile);
+
+        let report = set_enabled(&mut engine, false, true).unwrap();
+
+        assert!(report.enabled);
+        let saved = config::load_profile(&paths).unwrap();
+        assert!(saved.on_start.iter().any(|c| c.exec() == "obs"));
+        assert!(saved.on_start.iter().any(|c| is_managed_start(c.exec())));
+        assert!(saved.on_destroy.iter().any(|c| c.exec() == "echo keep"));
+        assert!(
+            saved
+                .on_destroy
+                .iter()
+                .any(|c| is_managed_destroy(c.exec()))
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+        assert!(read_settings(&paths).unwrap().enabled);
+    }
+
+    #[test]
+    fn enabling_requires_an_existing_managed_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = test_engine(dir.path());
+        let err = set_enabled(&mut engine, false, true).expect_err("no config yet");
+        assert!(err.to_string().contains("no managed Kanata config"));
+        assert!(
+            !read_settings(&engine.paths)
+                .map(|settings| settings.enabled)
+                .unwrap_or(false)
+        );
     }
 
     #[test]
