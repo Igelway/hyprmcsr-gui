@@ -722,7 +722,10 @@ impl ProjectorEditor {
 
     fn hit(&self, x: f64, y: f64) -> Option<&WidgetBox> {
         self.widgets.iter().rev().find(|widget| {
-            x >= widget.dst[0]
+            // The game reserve band (the virtual output's game area) is a
+            // read-only reference, not a widget: clicking it selects nothing.
+            widget.name != "game"
+                && x >= widget.dst[0]
                 && x <= widget.dst[0] + widget.size[0]
                 && y >= widget.dst[1]
                 && y <= widget.dst[1] + widget.size[1]
@@ -4365,6 +4368,28 @@ mod tests {
             flow: None,
         };
         assert_eq!(token_label(&fixed), "game (fixed)");
+    }
+
+    #[test]
+    fn the_game_reference_band_is_not_clickable() {
+        let mut editor = resize_test_editor(Some("cCounter"), [100.0, 100.0]);
+        editor.widgets.push(WidgetBox {
+            name: "game".into(),
+            dst: [768.0, 0.0],
+            size: [384.0, 1080.0],
+            source_size: [384.0, 1080.0],
+            anchor: None,
+            movable: false,
+            resizable: false,
+            aspect_locked: false,
+            aspect_ratio: None,
+            flow: None,
+        });
+        assert!(editor.hit(900.0, 500.0).is_none());
+        assert_eq!(
+            editor.hit(1340.0, 280.0).map(|widget| widget.name.as_str()),
+            Some("cCounter")
+        );
     }
 
     fn resize_test_bounds() -> Rectangle {

@@ -3663,6 +3663,11 @@ impl Tab {
                 Task::none()
             }
             Message::PreviewSelect(name) => {
+                // The reserved game band is a read-only reference, never a
+                // selectable widget.
+                if name == "game" {
+                    return Task::none();
+                }
                 self.preview_selected = Some(name.clone());
                 self.detail_widget = name;
                 self.manual_pending_off = false;
@@ -7598,12 +7603,21 @@ mod tests {
         assert_eq!(game.zoom, None);
         assert_eq!(game.size, None);
 
+        // The game band is a read-only reference and cannot be selected.
+        let selected_before = tab.preview_selected.clone();
+        let detail_before = tab.detail_widget.clone();
         let _ = update(
             &mut tab,
             Message::PreviewSelect("game".into()),
             &mut data,
             &mut shared,
         );
+        assert_eq!(tab.preview_selected, selected_before);
+        assert_eq!(tab.detail_widget, detail_before);
+        assert_ne!(tab.detail_widget, "game");
+
+        // Defensive: even a stale game selection cannot edit its placement.
+        tab.detail_widget = "game".into();
         let _ = update(&mut tab, Message::ManualMode(true), &mut data, &mut shared);
         let _ = update(&mut tab, Message::EditorApplySize, &mut data, &mut shared);
         assert!(
