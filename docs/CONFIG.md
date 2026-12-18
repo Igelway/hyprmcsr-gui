@@ -485,7 +485,9 @@ notice explains why. Nothing is written until **Save projector settings** is
 pressed.
 
 The GUI Projector tab edits one mode at a time: choose the mode, then its
-widget preset, widget selection and virtual output. The selected-mode card's
+widget preset and widget selection. The virtual-output state is shown
+read-only, derived from the mode's configured value, the default inheritance
+and the global projector switch. The selected-mode card's
 **Share layout** section copies that mode's layout to one chosen target mode or
 to all other modes at once. It copies widget membership/order and placement
 (`anchor`, `offset`, `zoom`, `size`, and placement-related widget extra such as

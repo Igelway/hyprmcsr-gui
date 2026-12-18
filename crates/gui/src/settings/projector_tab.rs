@@ -1419,6 +1419,9 @@ pub enum Message {
         selected: bool,
     },
     ModeLayout(ProjectorLayout),
+    /// Tests only: the UI shows the virtual-output state as derived, so it
+    /// cannot be toggled from the mode panel.
+    #[cfg(test)]
     ModeVirtualOutput(bool),
     PresetSelected(String),
     PreviewSelect(String),
@@ -3608,6 +3611,7 @@ impl Tab {
                 self.edit_draft(|draft| draft.layout = layout);
                 Task::none()
             }
+            #[cfg(test)]
             Message::ModeVirtualOutput(on) => {
                 let value = (on != self.default_virtual_output).then_some(on);
                 self.edit_draft(|draft| draft.virtual_output = value);
@@ -5405,6 +5409,8 @@ impl Tab {
     }
 
     fn virtual_output_row(&self, data: &Data, draft: &ModeDraft) -> Element<'_, Message> {
+        // Derived status, not a control: it comes from the profile/template
+        // and the global projector switch.
         let on = self.effective_virtual(draft);
         let note = self.virtual_output_note(data, draft);
         row![
@@ -5412,8 +5418,7 @@ impl Tab {
             tip(
                 button(text(if on { "on" } else { "off" }).size(11))
                     .padding([3, 10])
-                    .style(style::chip(on))
-                    .on_press(Message::ModeVirtualOutput(!on)),
+                    .style(style::chip(on)),
                 note.clone(),
             ),
             tip(text("?").size(11).style(style::muted_text), note),
