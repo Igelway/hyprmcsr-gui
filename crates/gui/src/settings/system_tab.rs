@@ -1,5 +1,5 @@
 use iced::widget::{button, column, container, row, text, text_input, toggler};
-use iced::{Alignment, Element, Fill, Task};
+use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::quick_launch::QuickLaunchBar;
@@ -278,6 +278,7 @@ impl Tab {
             };
             bar_choices = bar_choices.push(
                 button(text(state.label()))
+                    .padding(6)
                     .on_press(Message::SetQuickLaunchBar(state))
                     .style(style_fn),
             );
@@ -370,7 +371,8 @@ impl Tab {
                         "Remove the virtual audio splitter and restore the default sink.",
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
                 if sinks.is_empty() {
                     t_muted("No sinks detected.").size(11)
                 } else {
@@ -396,6 +398,7 @@ impl Tab {
         let cleanup_card = card(
             column![
                 text("World cleanup").size(17),
+                t_muted("Remove old worlds automatically when a session ends.").size(12),
                 toggler(self.world_cleanup_enabled)
                     .label("Delete old worlds when the session ends")
                     .on_toggle(Message::WorldCleanupEnabled),
@@ -406,14 +409,16 @@ impl Tab {
                         text_input("^Random Speedrun ", &self.world_regex)
                             .on_input(Message::WorldRegex)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                     column![
                         t_muted("Keep newest matching worlds"),
                         text_input("50", &self.world_keep).on_input(Message::WorldKeep)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                 ]
-                .spacing(10),
+                .spacing(12),
                 row![
                     tip(
                         button(text("Save cleanup settings"))
@@ -428,9 +433,10 @@ impl Tab {
                         "Delete matching worlds immediately after confirmation.",
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10),
+            .spacing(12),
         );
 
         let version = self
@@ -458,7 +464,7 @@ impl Tab {
                     .width(Fill)
                     .style(style::inset),
             ]
-            .spacing(8),
+            .spacing(10),
         );
 
         column![

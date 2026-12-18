@@ -392,9 +392,10 @@ impl Tab {
                         button(text("Cancel")).style(style::secondary_button).into()
                     },
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10),
+            .spacing(12),
         )
     }
 }

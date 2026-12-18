@@ -1,6 +1,6 @@
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, space, text, text_input, toggler};
-use iced::{Alignment, Element, Fill, Task};
+use iced::{Alignment, Element, Fill, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::client::CallError;
@@ -427,7 +427,7 @@ impl Tab {
                 .size(12),
                 entries,
             ]
-            .spacing(10),
+            .spacing(12),
         );
 
         let preview_slug = {
@@ -455,7 +455,8 @@ impl Tab {
                         text_input("e.g. kanata", &self.program_form.name)
                             .on_input(Message::ProgramName)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                     column![
                         t_muted("Command"),
                         text_input(
@@ -464,9 +465,10 @@ impl Tab {
                         )
                         .on_input(Message::ProgramCommand)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                 ]
-                .spacing(10),
+                .spacing(12),
                 toggler(self.program_form.remember_pid)
                     .label("Remember PID and kill on exit")
                     .on_toggle(Message::ProgramRememberPid),
@@ -478,7 +480,7 @@ impl Tab {
                     "Preview and add the command to onStart.",
                 ),
             ]
-            .spacing(10),
+            .spacing(12),
         );
 
         column![runjar_card, entries_card, add_card]

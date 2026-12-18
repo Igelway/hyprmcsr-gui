@@ -304,9 +304,8 @@ pub fn set_float_rule(enabled: bool) {
     let _ = hypr.set_float_rule(GUI_FLOAT_RULE, GUI_WINDOW_CLASS, enabled);
 }
 
-/// Toggles Hyprland's own border/shadow on the main window. Only the compact
-/// running window enables it, because its self-drawn rounded frame should be
-/// the only outline independent of the user's `decoration:rounding` setting.
+/// Clears the legacy no-frame rule so Hyprland decorations (border/shadow and
+/// the user's rounding setting) stay in charge of the main window outline.
 pub fn set_main_no_frame_rule(enabled: bool) {
     let hypr = hyprmcsr_core::hyprland::Hyprland::process();
     let _ = hypr.set_no_frame_rule(

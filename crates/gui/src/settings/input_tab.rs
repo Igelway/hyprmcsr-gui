@@ -1393,7 +1393,7 @@ impl Tab {
         let master_card = card(
             column![
                 row![
-                    text("Kanata").size(18),
+                    text("Kanata").size(17),
                     space::horizontal(),
                     toggler(enabled)
                         .label("Use Kanata")
@@ -1412,11 +1412,11 @@ impl Tab {
         );
 
         if !enabled {
-            return master_card;
+            return column![master_card].into();
         }
 
         let has_problems = !available || !permissions_ready || !warnings.is_empty();
-        let mut content = column![master_card].spacing(12);
+        let mut content = column![master_card].spacing(14);
 
         if has_problems {
             let mut problem = column![t_warn("Kanata needs attention.").size(13)].spacing(6);
@@ -1472,7 +1472,8 @@ impl Tab {
                             .on_press(Message::SaveExecutable)
                             .style(style::secondary_button),
                     ]
-                    .spacing(8),
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 );
             }
             if let Some(legacy) = &legacy {
@@ -1501,7 +1502,7 @@ impl Tab {
                 .push(
                     button(text("Copy diagnostics"))
                         .on_press(Message::Copy(self.diagnostics()))
-                        .style(style::tab_button),
+                        .style(style::secondary_button),
                 );
             problem = problem.push(controls);
             content = content.push(
@@ -1524,7 +1525,7 @@ impl Tab {
                         .style(style::secondary_button),
                     button(text("Copy diagnostics"))
                         .on_press(Message::Copy(self.diagnostics()))
-                        .style(style::tab_button),
+                        .style(style::secondary_button),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1628,7 +1629,7 @@ impl Tab {
                     space::horizontal(),
                     button(text("Copy error"))
                         .on_press(Message::Copy(message.clone()))
-                        .style(style::tab_button),
+                        .style(style::secondary_button),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1654,7 +1655,8 @@ impl Tab {
                     "Write the shared config and add the managed start/stop commands.",
                 ),
             ]
-            .spacing(8),
+            .spacing(8)
+            .align_y(Alignment::Center),
         );
 
         let preview = kanata::render(&self.setup());
@@ -1737,7 +1739,8 @@ impl Tab {
                         .on_press(Message::CancelDisable)
                         .style(style::secondary_button),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             );
         } else {
             danger = danger.push(
@@ -1774,7 +1777,7 @@ impl Tab {
             };
             tabs = tabs.push(
                 button(text(tab.label()))
-                    .padding(6)
+                    .padding(8)
                     .on_press(Message::SelectBottomTab(tab))
                     .style(style_fn),
             );
@@ -2097,7 +2100,7 @@ impl Tab {
                 t_muted("Must differ from every trigger key.").size(11),
             ]
             .spacing(12)
-            .align_y(Alignment::End),
+            .align_y(Alignment::Center),
         ]
         .spacing(10);
 
@@ -2139,7 +2142,8 @@ impl Tab {
                     .on_press(Message::ClearRemaps)
                     .style(style::danger_button),
             ]
-            .spacing(8),
+            .spacing(8)
+            .align_y(Alignment::Center),
         );
         list.into()
     }

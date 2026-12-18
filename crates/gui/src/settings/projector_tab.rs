@@ -9,7 +9,7 @@ use iced::widget::{
     Stack, button, canvas, checkbox, column, container, pick_list, row, scrollable, slider, space,
     text, text_input, toggler,
 };
-use iced::{Alignment, Element, Length, Point, Size, Task};
+use iced::{Alignment, Element, Fill, Length, Point, Size, Task};
 use serde_json::Value;
 
 use crate::app::{self, Shared};
@@ -134,7 +134,6 @@ const MANUAL_MODE_KEY: &str = "manualMode";
 const MANUAL_ASPECT_LOCK_KEY: &str = "manualAspectLocked";
 const MANUAL_ASPECT_RATIO_KEY: &str = "manualAspectRatio";
 const PLACEMENT_EXTRA_KEYS: [&str; 2] = [MANUAL_ASPECT_LOCK_KEY, MANUAL_ASPECT_RATIO_KEY];
-const TEMPLATE_CARD_HEIGHT: f32 = 92.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyTarget {
@@ -1336,6 +1335,7 @@ pub struct Tab {
     pub(crate) flow_shift: bool,
     copy_source: Option<String>,
     copy_request: Option<(String, String)>,
+    show_preview: bool,
 }
 
 impl Default for Tab {
@@ -1385,6 +1385,7 @@ impl Default for Tab {
             flow_shift: false,
             copy_source: None,
             copy_request: None,
+            show_preview: false,
         }
     }
 }
@@ -1410,6 +1411,7 @@ pub enum Message {
         result: Result<Box<ProfileDetail>, CallError>,
     },
     ModeSelected(String),
+    TogglePreview,
     CopyTargetSelected(CopyTarget),
     CopyLayout,
     ModeWidget {
@@ -3469,6 +3471,10 @@ impl Tab {
                 );
                 Task::none()
             }
+            Message::TogglePreview => {
+                self.show_preview = !self.show_preview;
+                Task::none()
+            }
             Message::ModeSelected(name) => {
                 self.mode = name;
                 if self.copy_target.as_ref() == Some(&CopyTarget::Mode(self.mode.clone())) {
@@ -3596,6 +3602,9 @@ impl Tab {
                 Task::none()
             }
             Message::ModeLayout(layout) => {
+                if self.active_draft().is_some_and(|draft| draft.manual) {
+                    self.disable_manual_mode(data, monitors);
+                }
                 self.edit_draft(|draft| draft.layout = layout);
                 Task::none()
             }
@@ -4600,7 +4609,7 @@ impl Tab {
                 .style(style::primary_button),
             button(text("Cancel"))
                 .on_press(Message::RegionCancel)
-                .style(style::danger_button),
+                .style(style::secondary_button),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -4655,31 +4664,6 @@ impl Tab {
         .width(Length::Fill)
         .align_x(Alignment::Center);
 
-        // Virtual-output guidance that used to live in the tab's widget card.
-        let virtual_output = self.effective_virtual(draft);
-        let effective_size = data
-            .config
-            .as_ref()
-            .and_then(|profile| {
-                profile
-                    .mode_switch
-                    .modes
-                    .get(&self.mode)
-                    .and_then(|mode| mode.size.as_deref())
-                    .or(profile.mode_switch.default.size.as_deref())
-            })
-            .map(str::trim)
-            .unwrap_or("");
-        let virtual_note = if !virtual_output {
-            "Off: the game stays on its physical monitor."
-        } else if effective_size.is_empty() {
-            "A virtual output needs a pixel size. Set a size on the Modes tab."
-        } else if effective_size == "fullscreen" {
-            "A virtual output cannot use a fullscreen size. Set a pixel size on the Modes tab."
-        } else {
-            "On: the game moves to a headless output exactly the mode size, so the projector can \
-             show the whole window (F3 HUD above and below)."
-        };
         let mut preview_toolbar = row![
             text("Preview size"),
             slider(0.5..=2.0, self.preview_zoom, Message::PreviewZoom)
@@ -4704,15 +4688,6 @@ impl Tab {
         let mut right_column = column![
             text("Selected widget").size(13),
             self.editor_size_panel(data, monitors),
-            text("Widgets in this mode").size(13),
-            container(
-                scrollable(self.widget_checklist(draft))
-                    .height(Length::Fixed(120.0))
-                    .spacing(SCROLLBAR_GAP),
-            )
-            .padding(6)
-            .width(Length::Fill)
-            .style(style::inset),
         ]
         .spacing(6)
         .width(Length::Fill);
@@ -4746,29 +4721,7 @@ impl Tab {
                 ]
                 .spacing(6),
             );
-        } else if !draft.manual {
-            right_column = right_column.push(
-                row![
-                    t_muted("Layout"),
-                    pick_list(
-                        ProjectorLayout::ALL,
-                        Some(draft.layout),
-                        Message::ModeLayout
-                    )
-                    .width(Length::Fill)
-                    .style(style::dropdown)
-                    .menu_style(style::dropdown_menu),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
         }
-        right_column = right_column.push(tip(
-            checkbox(virtual_output)
-                .label("Run on a virtual output")
-                .on_toggle(Message::ModeVirtualOutput),
-            virtual_note,
-        ));
         let right = container(
             scrollable(right_column)
                 .height(Length::Fill)
@@ -4780,7 +4733,7 @@ impl Tab {
         .style(style::card);
 
         let mut body = column![
-            row![self.template_card(), self.background_field(draft)].spacing(gap),
+            self.background_field(draft),
             preview_toolbar,
             row![left, right].spacing(gap).align_y(Alignment::End),
         ]
@@ -4830,7 +4783,7 @@ impl Tab {
                 .style(style::secondary_button),
             button(text("Cancel"))
                 .on_press(Message::EditorCancel)
-                .style(style::danger_button),
+                .style(style::secondary_button),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -4953,26 +4906,7 @@ impl Tab {
         shared: &Shared,
         monitors: &[MonitorInfo],
     ) -> Element<'_, Message> {
-        let mut master = column![row![
-            text("Projector").size(18),
-            space::horizontal(),
-            tip(
-                toggler(self.enabled)
-                    .label("Show the projector")
-                    .on_toggle(Message::Toggle),
-                "Draw the game window's widgets on a second monitor. Off keeps every mode setup \
-                 but pauses the editor.",
-            ),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)]
-        .spacing(6);
-        if self.toggle_unsaved(data) {
-            master =
-                master.push(t_warn("Unsaved on/off change - press Save to apply it.").size(11));
-        }
-        let master_card = card(master);
-        let copy_card = self.copy_layout_card(shared);
+        let master_card = self.global_card(data, monitors);
         let save_row = self.save_footer(data);
 
         if !self.enabled {
@@ -4983,7 +4917,7 @@ impl Tab {
                         card(t_muted(
                             "The projector is off in this profile. Turn it on to edit modes."
                         )),
-                        copy_card,
+                        self.copy_layout_card_off(shared),
                     ]
                     .spacing(14),
                 )
@@ -4996,24 +4930,7 @@ impl Tab {
             .into();
         }
 
-        // The global output and the per-mode picker are small enough to share
-        // one row, so the page stops stacking two short cards. The labels keep
-        // the global vs. selected-mode distinction explicit.
-        let global = column![
-            text("Global").size(12).style(style::muted_text),
-            self.output_card(monitors),
-        ]
-        .spacing(8)
-        .width(Length::Fill);
-        let selected = column![
-            text("Selected mode").size(12).style(style::muted_text),
-            self.mode_picker_card(),
-        ]
-        .spacing(8)
-        .width(Length::Fill);
-        let pair = row![global, selected].spacing(14);
-
-        let page = column![master_card, pair, copy_card, self.editor_card()].spacing(14);
+        let page = column![master_card, self.mode_panel(data, shared, monitors)].spacing(14);
         let content = scrollable(page)
             .height(Length::Fill)
             .width(Length::Fill)
@@ -5043,7 +4960,7 @@ impl Tab {
     /// The revert action shared by the tab footer and the editor footer. It is
     /// disabled while the page is clean, mirroring the Save button.
     fn revert_button(&self, data: &Data) -> Element<'_, Message> {
-        let mut revert = button(text("Revert")).style(style::secondary_button);
+        let mut revert = button(text("Undo changes")).style(style::secondary_button);
         if self.has_saveable_changes(data) {
             revert = revert.on_press(Message::Revert);
         }
@@ -5079,184 +4996,456 @@ impl Tab {
         .into()
     }
 
-    /// The mode picker, promoted to a context header: "Editing mode: <name>".
-    /// Every card below this one edits this mode.
-    fn mode_picker_card(&self) -> Element<'_, Message> {
+    fn global_card(&self, data: &Data, monitors: &[MonitorInfo]) -> Element<'_, Message> {
+        let monitor_options = self.monitor_options(monitors);
+        let limit_fps = !self.fps.trim().is_empty();
+        let mut output = row![
+            t_muted("Monitor"),
+            tip(
+                pick_list(
+                    monitor_options,
+                    Some(self.monitor.clone()),
+                    Message::Monitor,
+                )
+                .width(Length::Fixed(220.0))
+                .style(style::dropdown)
+                .menu_style(style::dropdown_menu),
+                "\"game\" follows the Monitors tab, then the game's physical monitor. \
+                 \"other\" is the first enabled non-headless output that is not the \
+                 game monitor. A name or index pins one output; headless is never used.",
+            ),
+            checkbox(limit_fps).label("Limit FPS").on_toggle(|on| {
+                if on {
+                    Message::Fps("60".to_string())
+                } else {
+                    Message::Fps(String::new())
+                }
+            }),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center);
+        if limit_fps {
+            output = output.push(tip(
+                text_input("60", &self.fps)
+                    .on_input(Message::Fps)
+                    .width(Length::Fixed(90.0)),
+                "Leave empty for uncapped. Low FPS caps increase projector latency.",
+            ));
+        }
+        let mut content = column![row![
+            text("Projector").size(17),
+            t_muted("global for this profile").size(12),
+            space::horizontal(),
+            tip(
+                toggler(self.enabled)
+                    .label("Show the projector")
+                    .on_toggle(Message::Toggle),
+                "Draw the game window's widgets on a second monitor. Off keeps every mode setup \
+                 but pauses the editor.",
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)]
+        .spacing(12);
+        if self.toggle_unsaved(data) {
+            content =
+                content.push(t_warn("Unsaved on/off change - press Save to apply it.").size(11));
+        }
+        content = content.push(output);
+        card(content)
+    }
+
+    fn mode_panel(
+        &self,
+        data: &Data,
+        shared: &Shared,
+        monitors: &[MonitorInfo],
+    ) -> Element<'_, Message> {
         if self.mode_drafts.is_empty() {
             return card(
                 column![
-                    text("Editing mode").size(15),
+                    text("Mode").size(17),
                     t_muted("No modes configured yet. Add one on the Modes tab."),
                 ]
                 .spacing(8),
             );
         }
         let modes: Vec<String> = self.mode_drafts.keys().cloned().collect();
-        let mut content = column![
-            text("Editing mode").size(15),
-            t_muted(
-                "The projector editor edits this mode: widgets, placement, template, background, \
-                 custom widgets and virtual output. Output is global.",
-            )
-            .size(12),
+        let meta = self.mode_meta(data);
+        let mut header = row![
+            container(text(""))
+                .width(3)
+                .height(34)
+                .style(style::stripe(style::accent())),
+            t_muted("Mode"),
             pick_list(modes, Some(self.mode.clone()), Message::ModeSelected)
-                .width(Length::Fill)
+                .width(Length::Fixed(240.0))
                 .style(style::dropdown)
                 .menu_style(style::dropdown_menu),
         ]
-        .spacing(8);
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if !meta.is_empty() {
+            header = header.push(t_muted(meta).size(12));
+        }
+        header = header
+            .push(space::horizontal())
+            .push(t_muted("Everything below applies to this mode").size(12));
+        let mut content = column![header].spacing(14);
         if let Some(draft) = self.active_draft() {
             if draft.dirty {
                 content = content.push(t_warn("Unsaved changes for this mode.").size(11));
             }
+            content = content.push(self.panel_divider());
+            content = content.push(text("Widgets").size(12).style(style::muted_text));
+            content = content.push(self.widget_chips(draft));
+            content = content.push(text("Layout").size(12).style(style::muted_text));
+            content = content.push(self.layout_row(draft));
+            content = content.push(self.virtual_output_row(data, draft));
+            content = content.push(self.preview_section(data, monitors));
+            content = content.push(self.panel_divider());
+            content = content.push(self.template_section(draft));
+            content = content.push(self.copy_mode_section());
+            content = content.push(self.copy_profile_section(shared));
         }
-        content = content.push(self.share_layout_card());
         card(content)
     }
 
-    fn share_layout_card(&self) -> Element<'_, Message> {
+    fn panel_divider(&self) -> Element<'_, Message> {
+        container(text(""))
+            .width(Fill)
+            .height(1)
+            .style(style::divider)
+            .into()
+    }
+
+    fn mode_meta(&self, data: &Data) -> String {
+        let Some(profile) = &data.config else {
+            return String::new();
+        };
+        let mode = profile.mode_switch.modes.get(&self.mode);
+        let size = mode
+            .and_then(|mode| mode.size.clone())
+            .or_else(|| profile.mode_switch.default.size.clone())
+            .unwrap_or_default();
+        let size = if size.trim().is_empty() {
+            "default size".to_string()
+        } else {
+            size.trim().to_string()
+        };
+        let hotkey = profile
+            .binds
+            .mode_switch
+            .get(&self.mode)
+            .cloned()
+            .unwrap_or_default();
+        if hotkey.trim().is_empty() {
+            size
+        } else {
+            format!("{size} · {hotkey}")
+        }
+    }
+
+    fn widget_chips(&self, draft: &ModeDraft) -> Element<'_, Message> {
+        let checked = draft.widget_names();
+        let mut chips = row![].spacing(6).align_y(Alignment::Center);
+        for name in draft.available_widgets() {
+            if name == "game" {
+                continue;
+            }
+            let active = checked.iter().any(|known| known == &name);
+            let label = if active {
+                format!("✓ {name}")
+            } else {
+                name.clone()
+            };
+            chips = chips.push(
+                button(text(label).size(12))
+                    .padding([5, 10])
+                    .style(style::chip(active))
+                    .on_press(Message::ModeWidget {
+                        name: name.clone(),
+                        selected: !active,
+                    }),
+            );
+        }
+        chips.into()
+    }
+
+    fn layout_row(&self, draft: &ModeDraft) -> Element<'_, Message> {
+        let mut segment = row![].spacing(4).align_y(Alignment::Center);
+        for layout in [
+            ProjectorLayout::Auto,
+            ProjectorLayout::LeftRight,
+            ProjectorLayout::AboveBelow,
+        ] {
+            let active = !draft.manual && draft.layout == layout;
+            let label = match layout {
+                ProjectorLayout::Auto => "Auto",
+                ProjectorLayout::LeftRight => "Left-right",
+                ProjectorLayout::AboveBelow => "Above-below",
+            };
+            segment = segment.push(
+                button(text(label).size(12))
+                    .padding([6, 12])
+                    .style(if active {
+                        style::tab_active
+                    } else {
+                        style::tab_button
+                    })
+                    .on_press(Message::ModeLayout(layout)),
+            );
+        }
+        segment = segment.push(
+            button(text("Custom").size(12))
+                .padding([6, 12])
+                .style(if draft.manual {
+                    style::tab_active
+                } else {
+                    style::tab_button
+                })
+                .on_press(Message::ManualMode(true)),
+        );
+        let mut row = row![segment].spacing(10).align_y(Alignment::Center);
+        let edit_label = if draft.manual {
+            "Edit…"
+        } else {
+            "Edit layout…"
+        };
+        row = row.push(tip(
+            button(text(edit_label).size(12))
+                .padding([6, 12])
+                .on_press(Message::EditorOpen)
+                .style(if draft.manual {
+                    style::primary_button
+                } else {
+                    style::secondary_button
+                }),
+            "Open the separate Projector editor window to place, resize and reorder this mode's widgets.",
+        ));
+        row = row.push(tip(
+            button(text("Region picker…").size(12))
+                .padding([6, 12])
+                .on_press(Message::RegionOpen)
+                .style(style::secondary_button),
+            "Open the separate Region picker window to crop widget sources and edit custom widgets.",
+        ));
+        row.into()
+    }
+
+    fn template_section(&self, draft: &ModeDraft) -> Element<'_, Message> {
+        let matches = preset_matches(draft, self.effective_virtual(draft));
+        let mut presets = row![].spacing(6).align_y(Alignment::Center);
+        for preset in &PROJECTOR_PRESETS {
+            let active = matches == Some(preset.name);
+            presets = presets.push(tip(
+                button(text(preset.name).size(12))
+                    .padding([5, 10])
+                    .on_press(Message::PresetSelected(preset.name.to_string()))
+                    .style(if active {
+                        style::tab_active
+                    } else {
+                        style::secondary_button
+                    }),
+                "Replace this mode's widget selection, layout and virtual output with this \
+                 read-only template. Saved modes change only when you press Save.",
+            ));
+        }
+        let state = template_state(draft, self.effective_virtual(draft));
+        column![
+            row![
+                text("Start from a template")
+                    .size(12)
+                    .style(style::muted_text),
+                t_muted(state).size(11),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            presets,
+        ]
+        .spacing(6)
+        .into()
+    }
+
+    fn copy_mode_section(&self) -> Element<'_, Message> {
         let options = self.copy_target_options();
         if options.is_empty() {
             return column![
-                text("Share layout").size(13),
+                text("Copy layout to another mode")
+                    .size(12)
+                    .style(style::muted_text),
                 t_muted("Add another mode to copy this mode's layout.").size(11),
             ]
             .spacing(4)
             .into();
         }
         let selected = self.selected_copy_target();
-        let mut copy = button(text("Copy layout")).style(style::secondary_button);
+        let mut copy = button(text("Copy layout"))
+            .padding([6, 12])
+            .style(style::secondary_button);
         if selected.is_some() {
             copy = copy.on_press(Message::CopyLayout);
         }
         column![
-            text("Share layout").size(13),
-            t_muted(
-                "Copy this mode's widget layout, placement, manual state and flow with locks. \
-                 Source crops, background and virtual output stay per mode. Unsaved until Save.",
-            )
-            .size(11),
             row![
-                column![
-                    t_muted("Copy to"),
-                    pick_list(options, selected, Message::CopyTargetSelected)
-                        .width(Length::Fill)
-                        .style(style::dropdown)
-                        .menu_style(style::dropdown_menu),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
+                text("Copy layout to another mode").size(12).style(style::muted_text),
+                t_muted(
+                    "Layout, placement, manual state and flow with locks; source crops, background and virtual output stay per mode."
+                )
+                .size(11),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                pick_list(options, selected, Message::CopyTargetSelected)
+                    .width(Length::Fixed(220.0))
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
                 tip(
                     copy,
                     "Copy only the layout into the chosen mode(s). Press Save to write it.",
                 ),
             ]
-            .spacing(6)
-            .align_y(Alignment::End),
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
         .spacing(6)
         .into()
     }
 
-    /// Built-in templates as "start from a template", shown in the editor
-    /// next to the widget/placement controls. The active template is
-    /// highlighted.
-    fn template_card(&self) -> Element<'_, Message> {
-        let Some(draft) = self.active_draft() else {
-            return container(text("Start from a template").size(13))
-                .padding(10)
-                .width(Length::FillPortion(2))
-                .height(Length::Fixed(TEMPLATE_CARD_HEIGHT))
-                .style(style::card)
-                .into();
-        };
-        let matches = preset_matches(draft, self.effective_virtual(draft));
-        let mut presets = row![].spacing(6).align_y(Alignment::Center);
-        for preset in &PROJECTOR_PRESETS {
-            let active = matches == Some(preset.name);
-            let style_fn = if active {
-                style::tab_active
-            } else {
-                style::secondary_button
-            };
-            presets = presets.push(tip(
-                button(text(preset.name))
-                    .on_press(Message::PresetSelected(preset.name.to_string()))
-                    .style(style_fn),
-                "Replace this mode's widget selection, layout and virtual output with this \
-                 read-only template. Saved modes change only when you press Save.",
-            ));
-        }
-        let state = template_state(draft, self.effective_virtual(draft));
-        container(
-            column![
-                row![
-                    tip(
-                        text("Start from a template").size(13),
-                        "Read-only starting points. Picking one replaces this mode's widgets, \
-                         layout and virtual output in the draft; saved modes and the templates \
-                         themselves only change when you press Save.",
-                    ),
-                    t_muted(state)
-                        .size(10)
-                        .wrapping(Wrapping::None)
-                        .width(Length::Shrink),
-                    space::horizontal(),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                presets,
-            ]
-            .spacing(6),
-        )
-        .padding(10)
-        .width(Length::FillPortion(2))
-        .height(Length::Fixed(TEMPLATE_CARD_HEIGHT))
-        .style(style::card)
+    fn copy_profile_section(&self, shared: &Shared) -> Element<'_, Message> {
+        column![
+            text("Copy layout from another profile")
+                .size(12)
+                .style(style::muted_text),
+            self.copy_profile_controls(shared),
+        ]
+        .spacing(6)
         .into()
     }
 
-    fn output_card(&self, monitors: &[MonitorInfo]) -> Element<'_, Message> {
-        let monitor_options = self.monitor_options(monitors);
-        card(
-            column![
+    fn copy_profile_controls(&self, shared: &Shared) -> Element<'_, Message> {
+        let options = copy_source_options(&shared.profiles, &shared.profile);
+        let selected = self
+            .copy_source
+            .clone()
+            .filter(|name| options.iter().any(|option| option == name));
+        let loading = self.copy_request.is_some();
+        let mut controls = row![].spacing(8).align_y(Alignment::Center);
+        if options.is_empty() {
+            controls = controls.push(t_muted("No other profiles available.").size(11));
+        } else {
+            controls = controls.push(tip(
+                pick_list(options, selected.clone(), Message::CopySourceSelected)
+                    .placeholder("Choose profile")
+                    .width(Length::Fixed(220.0))
+                    .style(style::dropdown)
+                    .menu_style(style::dropdown_menu),
+                "Choose the profile to copy the projector layout from. The current profile is excluded.",
+            ));
+        }
+        let mut action = button(text(if loading { "Loading..." } else { "Copy layout" }))
+            .padding([6, 12])
+            .style(style::primary_button);
+        if selected.is_some() && !loading {
+            action = action.on_press(Message::CopyProfileLayout);
+        }
+        controls = controls.push(tip(
+            action,
+            "Copy the matching modes' projector setup from the chosen profile into this profile's drafts. Nothing is saved until you press Save projector settings.",
+        ));
+        controls.into()
+    }
+
+    fn copy_layout_card_off(&self, shared: &Shared) -> Element<'_, Message> {
+        card(column![
+            text("Copy projector layout from another profile").size(15),
+            t_muted(
+                "One-time copy, not a link: copies widgets, custom widgets, background, flow, layout and virtual output for modes with the same name. Mode sizes, hotkeys and global output stay unchanged; modes missing in the source are skipped."
+            )
+            .size(11),
+            self.copy_profile_controls(shared),
+        ]
+        .spacing(6))
+    }
+
+    fn virtual_output_note(&self, data: &Data, draft: &ModeDraft) -> String {
+        let virtual_output = self.effective_virtual(draft);
+        if !virtual_output {
+            return "Off: the game stays on its physical monitor.".to_string();
+        }
+        let effective_size = data
+            .config
+            .as_ref()
+            .and_then(|profile| {
+                profile
+                    .mode_switch
+                    .modes
+                    .get(&self.mode)
+                    .and_then(|mode| mode.size.as_deref())
+                    .or(profile.mode_switch.default.size.as_deref())
+            })
+            .map(str::trim)
+            .unwrap_or("");
+        if effective_size.is_empty() {
+            "A virtual output needs a pixel size. Set a size on the Modes tab.".to_string()
+        } else if effective_size == "fullscreen" {
+            "A virtual output cannot use a fullscreen size. Set a pixel size on the Modes tab."
+                .to_string()
+        } else {
+            "On: the game moves to a headless output exactly the mode size, so the projector can \
+             show the whole window (F3 HUD above and below)."
+                .to_string()
+        }
+    }
+
+    fn virtual_output_row(&self, data: &Data, draft: &ModeDraft) -> Element<'_, Message> {
+        let on = self.effective_virtual(draft);
+        let note = self.virtual_output_note(data, draft);
+        row![
+            t_muted("Virtual output"),
+            tip(
+                button(text(if on { "on" } else { "off" }).size(11))
+                    .padding([3, 10])
+                    .style(style::chip(on))
+                    .on_press(Message::ModeVirtualOutput(!on)),
+                note.clone(),
+            ),
+            tip(text("?").size(11).style(style::muted_text), note),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn preview_section(&self, data: &Data, monitors: &[MonitorInfo]) -> Element<'_, Message> {
+        let label = if self.show_preview {
+            "▾ Hide preview"
+        } else {
+            "▸ Show preview"
+        };
+        let mut content = column![
+            button(text(label).size(12))
+                .padding(0)
+                .style(style::link_button)
+                .on_press(Message::TogglePreview)
+        ]
+        .spacing(8);
+        if self.show_preview {
+            let editor = self.preview_editor(data, monitors);
+            let size = projector_editor::canvas_size(editor.monitor, (760.0, 300.0), 1.0);
+            content = content.push(
                 row![
-                    text("Output").size(15),
-                    t_muted("Global for this profile").size(11),
+                    canvas(editor)
+                        .width(Length::Fixed(size.width))
+                        .height(Length::Fixed(size.height)),
+                    t_muted("Placement as set in the editor.").size(11),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                t_muted("Applies to every mode, not just the selected one.").size(11),
-                row![
-                    column![
-                        t_muted("Monitor"),
-                        tip(
-                            pick_list(
-                                monitor_options,
-                                Some(self.monitor.clone()),
-                                Message::Monitor,
-                            )
-                            .style(style::dropdown)
-                            .menu_style(style::dropdown_menu),
-                            "\"game\" follows the Monitors tab, then the game's physical monitor. \
-                             \"other\" is the first enabled non-headless output that is not the \
-                             game monitor. A name or index pins one output; headless is never used.",
-                        ),
-                    ]
-                    .spacing(4),
-                    column![
-                        t_muted("FPS cap"),
-                        tip(
-                            text_input("uncapped", &self.fps).on_input(Message::Fps),
-                            "Leave empty for uncapped. Low FPS caps increase projector latency.",
-                        ),
-                    ]
-                    .spacing(4),
-                ]
-                .spacing(10),
-            ]
-            .spacing(8),
-        )
+                .spacing(12)
+                .align_y(Alignment::End),
+            );
+        }
+        content.into()
     }
 
     fn monitor_options(&self, monitors: &[MonitorInfo]) -> Vec<String> {
@@ -5947,111 +6136,6 @@ impl Tab {
         self.preview_selected = Some(copy_name);
     }
 
-    fn copy_layout_card(&self, shared: &Shared) -> Element<'_, Message> {
-        let options = copy_source_options(&shared.profiles, &shared.profile);
-        let selected = self
-            .copy_source
-            .clone()
-            .filter(|name| options.iter().any(|option| option == name));
-        let loading = self.copy_request.is_some();
-        let mut controls = row![].spacing(8).align_y(Alignment::Center);
-        if options.is_empty() {
-            controls = controls.push(t_muted("No other profiles available.").size(11));
-        } else {
-            controls = controls.push(tip(
-                pick_list(options, selected.clone(), Message::CopySourceSelected)
-                    .width(Length::Fixed(240.0))
-                    .style(style::dropdown)
-                    .menu_style(style::dropdown_menu),
-                "Choose the profile to copy the projector layout from. The current profile is excluded.",
-            ));
-        }
-        let mut action = button(text(if loading { "Loading..." } else { "Copy layout" }))
-            .style(style::primary_button);
-        if selected.is_some() && !loading {
-            action = action.on_press(Message::CopyProfileLayout);
-        }
-        controls = controls.push(tip(
-            action,
-            "Copy the matching modes' projector setup from the chosen profile into this profile's drafts. Nothing is saved until you press Save projector settings.",
-        ));
-        card(
-            column![
-                text("Copy projector layout from another profile").size(15),
-                t_muted(
-                    "One-time copy, not a link: copies widgets, custom widgets, background, flow, layout and virtual output for modes with the same name. Mode sizes, hotkeys and global output stay unchanged; modes missing in the source are skipped."
-                )
-                .size(11),
-                controls,
-            ]
-            .spacing(6),
-        )
-    }
-
-    /// The tab's entry points into the two separate editor windows: the
-    /// projector editor (preview, place, resize) and the region picker (source
-    /// crop and placement, the custom-widget editor).
-    fn editor_card(&self) -> Element<'_, Message> {
-        card(
-            column![
-                text("Placement editors").size(15),
-                t_muted(
-                    "Open a separate window to place, resize and crop the selected mode's widgets."
-                )
-                .size(11),
-                row![
-                    text("Projector editor").size(13),
-                    space::horizontal(),
-                    tip(
-                        button(text("Open"))
-                            .on_press(Message::EditorOpen)
-                            .style(style::primary_button),
-                        "Preview, place and resize this mode's widgets on the projector.",
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                row![
-                    text("Region picker").size(13),
-                    space::horizontal(),
-                    tip(
-                        button(text("Open"))
-                            .on_press(Message::RegionOpen)
-                            .style(style::secondary_button),
-                        "Pick a widget's source crop on the session reference and edit \
-                         custom widgets.",
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(8),
-        )
-    }
-
-    /// The per-mode widget checkboxes, shared by the tab and the popup editor.
-    /// `game` is automatic from the virtual output, not a free widget choice.
-    fn widget_checklist(&self, draft: &ModeDraft) -> Element<'_, Message> {
-        let checked = draft.widget_names();
-        let mut list = column![].spacing(4).width(Length::Fill);
-        for name in draft.available_widgets() {
-            if name == "game" {
-                continue;
-            }
-            let selected = checked.iter().any(|known| known == &name);
-            let label = name;
-            list = list.push(
-                checkbox(selected)
-                    .label(label.clone())
-                    .on_toggle(move |selected| Message::ModeWidget {
-                        name: label.clone(),
-                        selected,
-                    }),
-            );
-        }
-        list.into()
-    }
-
     fn background_field(&self, draft: &ModeDraft) -> Element<'_, Message> {
         container(
             column![
@@ -6086,8 +6170,7 @@ impl Tab {
             .spacing(4),
         )
         .padding(10)
-        .width(Length::FillPortion(3))
-        .height(Length::Fixed(TEMPLATE_CARD_HEIGHT))
+        .width(Length::Fill)
         .style(style::card)
         .into()
     }
@@ -6373,6 +6456,31 @@ mod tests {
             data.config.as_ref().unwrap().mode_switch.modes["boat"].projector,
             mode.projector
         );
+    }
+
+    #[test]
+    fn preview_toggle_and_leaving_custom_layout_update_the_draft() {
+        let mut data = data_with(profile_with_modes(&[("boat", setup_mode())]));
+        let mut tab = Tab::default();
+        tab.sync(&data.config);
+        let mut shared = Shared::default();
+
+        assert!(!tab.show_preview);
+        let _ = update(&mut tab, Message::TogglePreview, &mut data, &mut shared);
+        assert!(tab.show_preview);
+
+        let _ = update(&mut tab, Message::ManualMode(true), &mut data, &mut shared);
+        assert!(tab.mode_drafts["boat"].manual);
+        let _ = update(
+            &mut tab,
+            Message::ModeLayout(ProjectorLayout::AboveBelow),
+            &mut data,
+            &mut shared,
+        );
+        let draft = &tab.mode_drafts["boat"];
+        assert!(!draft.manual);
+        assert_eq!(draft.layout, ProjectorLayout::AboveBelow);
+        assert!(draft.dirty);
     }
 
     #[test]

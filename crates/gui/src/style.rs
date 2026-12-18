@@ -336,29 +336,6 @@ pub fn hero(_theme: &Theme) -> container::Style {
     }
 }
 
-/// The compact running window is a single mockup-style panel: `--bg` fill,
-/// `--border` outline and 12 px radius.
-pub fn compact_window(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(bg())),
-        border: Border {
-            color: border(),
-            width: 1.0,
-            radius: 12.0.into(),
-        },
-        text_color: Some(text_color()),
-        shadow: Shadow {
-            color: Color {
-                a: 0.55,
-                ..Color::BLACK
-            },
-            offset: iced::Vector::new(0.0, 20.0),
-            blur_radius: 55.0,
-        },
-        ..container::Style::default()
-    }
-}
-
 pub fn muted_text(_theme: &Theme) -> iced::widget::text::Style {
     iced::widget::text::Style {
         color: Some(muted()),
@@ -694,6 +671,41 @@ pub fn secondary_button(_theme: &Theme, status: button::Status) -> button::Style
 
 /// Active navigation/tab state: clearly selected without competing with the
 /// single primary call to action on a page.
+/// Selectable pill used for widget choices in the scoped projector panel.
+pub fn chip(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, border_color, text_color) = if active {
+            (Color::from_rgb8(0x1e, 0x33, 0x53), accent(), text_color())
+        } else if hovered {
+            (panel_alt(), border_strong(), text_color())
+        } else {
+            (panel_alt(), border(), muted())
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+/// Text-only link-style button for inline expand/collapse controls.
+pub fn link_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: None,
+        text_color: if hovered { text_color() } else { accent() },
+        border: Border::default(),
+        ..button::Style::default()
+    }
+}
+
 pub fn tab_active(_theme: &Theme, status: button::Status) -> button::Style {
     let background = match status {
         button::Status::Hovered | button::Status::Pressed => Color::from_rgb8(0x26, 0x2d, 0x38),

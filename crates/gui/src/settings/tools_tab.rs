@@ -1,5 +1,5 @@
 use iced::widget::{button, column, row, rule, space, text, text_input};
-use iced::{Alignment, Element, Task};
+use iced::{Alignment, Element, Length, Task};
 use regex::Regex;
 
 use crate::app::{self, Shared};
@@ -255,14 +255,16 @@ impl Tab {
                         text_input("e.g. Ninjabrain-Bot", &self.repo_form.name)
                             .on_input(Message::RepoName)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                     column![
                         t_muted("GitHub repository"),
                         text_input("owner/repo", &self.repo_form.slug).on_input(Message::RepoSlug)
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .width(Length::Fill),
                 ]
-                .spacing(10),
+                .spacing(12),
                 row![
                     tip(
                         button(text(if self.repo_form.original.is_some() {
@@ -281,7 +283,8 @@ impl Tab {
                         "Clear the form without changing saved repositories.",
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
             .spacing(12),
         );
@@ -300,7 +303,7 @@ impl Tab {
         for jar in installed {
             jars = jars.push(t_muted(jar).size(12));
         }
-        let jars_card = card(column![text("Installed JARs").size(17), jars].spacing(10));
+        let jars_card = card(column![text("Installed JARs").size(17), jars].spacing(12));
 
         column![repos_card, jars_card].spacing(14).into()
     }

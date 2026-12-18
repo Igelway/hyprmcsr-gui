@@ -244,6 +244,13 @@ impl Notices {
         }
     }
 
+    /// Opens a notice's details, e.g. when its compact toast is clicked.
+    pub fn expand_notice(&mut self, id: u64) {
+        if let Some(notice) = self.items.iter_mut().find(|notice| notice.id == id) {
+            notice.expanded = true;
+        }
+    }
+
     pub fn expire(&mut self, now: Instant) {
         self.prune_stale_hover_scopes(now);
         if self.paused_since.is_some() {
@@ -960,5 +967,22 @@ mod tests {
             .collect();
         assert_eq!(modes.len(), 1);
         assert_eq!(modes[0].action, "modes.save");
+    }
+
+    #[test]
+    fn expanding_a_notice_opens_its_detail_without_toggling_it_closed() {
+        let mut notices = Notices::default();
+        let id = notices.push(
+            Level::Error,
+            Origin::Main,
+            Place::Toast,
+            "session.start",
+            "failed",
+            Some("details".to_string()),
+        );
+        notices.expand_notice(id);
+        assert!(notices.items()[0].expanded);
+        notices.expand_notice(id);
+        assert!(notices.items()[0].expanded);
     }
 }
