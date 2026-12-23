@@ -69,16 +69,22 @@ start/stop pair in the current profile; it does not touch your global
   hidden numpad) are listed below it. The legend and numpad toggle only change
   the on-screen view, never the stored Kanata name.
 - **Binding editor**: while the editor is open, press a key to set the trigger.
-  **Escape cancels the whole binding** (useful after a misclick). Then search
-  the target list (human label and Kanata name both match), or turn on
-  **Manual key names** to type an unusual Kanata key name (for example `kp+`,
-  `ß`, `<` or a name from `deflocalkeys`). Suggested targets sit in fixed-width
-  slots, so the row does not jump while you filter. Macros and layer actions
-  belong in **Advanced / raw config**. Typing in the target field is not treated
-  as a trigger. Invalid rows are blocked inline before Apply.
+  **Escape cancels the whole binding** (useful after a misclick). An unsupported
+  key press is reported inline instead of being ignored. Then search the target
+  list (human label and Kanata name both match), or turn on **Manual key names**
+  to type another built-in Kanata key name (for example `kp+`, `lctl`, `S-1` or
+  `Enter`). Suggested targets sit in fixed-width slots, so the row does not jump
+  while you filter. The same known-key check applies with Manual key names on or
+  off: unknown tokens are rejected inline and Save binding does not change the
+  remap list. Names defined with `deflocalkeys`, macros and layer actions belong
+  in **Advanced / raw config** (the managed visual config does not define
+  `deflocalkeys`). Typing in the target field is not treated as a trigger.
+  Invalid rows are blocked inline before Apply.
 - The generated config always contains a **default layer** (active at startup)
   and a **remap layer**. The toggle key (default `f8`) switches between them,
-  so remaps only apply while the remap layer is on. Auto-switching on Minecraft
+  so remaps only apply while the remap layer is on. The toggle field validates
+  inline that it is a known physical Kanata key and differs from every trigger;
+  Apply stays blocked until the error is fixed. Auto-switching on Minecraft
   focus is not part of this version; the manual toggle stays available.
 - **Validate config** runs `kanata --check`. A valid result is a short line; a
   failure keeps the exact error inline with a copy button.
@@ -113,7 +119,11 @@ start/stop pair in the current profile; it does not touch your global
   existing file.
 
 The generated config enables `process-unmapped-keys yes`, so keys outside the
-remap list keep working. The toggle key must differ from every trigger key.
+remap list keep working. The toggle key must be a known physical key and differ
+from every trigger key; triggers must be unique. Built-in Kanata key names are
+validated before saving, including output chords such as `S-1` for targets.
+Local `deflocalkeys` names are only supported in **Advanced / raw config** or a
+manual Kanata config that defines them.
 
 
 Older hyprmcsr versions wrote `$CONFIG_ROOT/kanata/<profile>.kbd`. That file is

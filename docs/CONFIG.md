@@ -84,7 +84,18 @@ and files are left alone. The generated KDL enables `process-unmapped-keys yes`
 and contains a default layer (active at startup) plus a remap layer. The
 configured toggle key (default `f8`) switches between them, so the visible
 remap list only applies while the remap layer is on. The toggle key is always
-part of the config and must differ from every trigger key.
+part of the config and must be a known physical Kanata key that differs from
+every trigger key; trigger keys must be unique.
+
+The visual editor validates every key token against the built-in Kanata key
+names (letters, digits, punctuation, modifiers, navigation, `f1`–`f24`, numpad,
+media/mouse keys and common aliases) plus output chords such as `S-1`, `C-S-1`
+or `RA-a` for remap targets. Triggers and the toggle key must be physical keys,
+not output chords. Unknown names and duplicate triggers are rejected inline
+before Apply or Save binding. Local names defined with `deflocalkeys` are not
+built-in Kanata names, so the managed visual editor rejects them; use **Advanced
+/ raw config** (or a manual Kanata config) when you need `deflocalkeys`, macros
+or layer actions.
 
 Older hyprmcsr versions wrote `$CONFIG_ROOT/kanata/<profile>.kbd`. It is still
 read for migration and is **not deleted** automatically; Apply writes the shared
