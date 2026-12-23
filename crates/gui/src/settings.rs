@@ -1,3 +1,4 @@
+use iced::widget::text::Wrapping;
 use iced::widget::{Stack, button, column, container, row, scrollable, space, text, text_editor};
 use iced::{Alignment, Element, Fill, Length, Size, Task};
 
@@ -1511,8 +1512,9 @@ fn lock_panel() -> Element<'static, Message> {
 fn confirm_bar(prompt: &str, action: &ConfirmAction) -> Element<'static, Message> {
     container(
         row![
-            text(prompt.to_string()),
-            space::horizontal(),
+            text(prompt.to_string())
+                .width(Fill)
+                .wrapping(Wrapping::WordOrGlyph),
             button(text("Confirm"))
                 .on_press(action.message())
                 .style(style::danger_button),
@@ -1521,7 +1523,8 @@ fn confirm_bar(prompt: &str, action: &ConfirmAction) -> Element<'static, Message
                 .style(style::secondary_button),
         ]
         .spacing(10)
-        .align_y(Alignment::Center),
+        .align_y(Alignment::Center)
+        .width(Fill),
     )
     .padding(12)
     .width(Fill)
@@ -1601,6 +1604,60 @@ mod tests {
             &mut settings.data,
             shared,
         );
+    }
+
+    #[test]
+    fn confirm_bar_keeps_actions_inside_the_default_settings_width() {
+        use super::{ConfirmAction, confirm_bar};
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            iced::Font::default(),
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("headless renderer");
+        // Default 980 px Settings window minus the 18 px root padding on both sides.
+        let width = 944.0;
+
+        for prompt in [
+            "Delete old worlds matching “^Random Speedrun ” now? Keep is 0, so all matching worlds will be deleted. This cannot be undone.",
+            "Delete profile?",
+        ] {
+            let mut element = confirm_bar(prompt, &ConfirmAction::Worlds);
+            let mut tree = Tree::new(element.as_widget());
+            let node = element.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(iced::Size::ZERO, iced::Size::new(width, f32::INFINITY)),
+            );
+            let layout = Layout::new(&node);
+            let row = layout.children().next().expect("confirm bar content");
+            let children: Vec<_> = row.children().collect();
+            assert!(children.len() >= 3, "confirm bar has actions: {prompt}");
+            let prompt_bounds = children[0].bounds();
+            assert!(
+                prompt_bounds.x + prompt_bounds.width <= width + 0.5,
+                "prompt clips at width {width}: {prompt_bounds:?}"
+            );
+            for (label, child) in [
+                ("Confirm", children[children.len() - 2]),
+                ("Cancel", children[children.len() - 1]),
+            ] {
+                let bounds = child.bounds();
+                assert!(
+                    bounds.width >= 40.0,
+                    "{label} button is only {} px wide with prompt: {prompt}",
+                    bounds.width
+                );
+                assert!(
+                    bounds.x >= 0.0 && bounds.x + bounds.width <= width + 0.5,
+                    "{label} button clips at window width {width}: {bounds:?}"
+                );
+            }
+        }
     }
 
     #[test]
