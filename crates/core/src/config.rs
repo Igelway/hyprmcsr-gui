@@ -1779,6 +1779,43 @@ pub fn validate_world_cleanup(cleanup: &WorldCleanup) -> Result<()> {
     Ok(())
 }
 
+/// Parses the GUI's keep field as an unsigned 32-bit integer. Only plain
+/// decimal digits are accepted; empty, signed, non-numeric or out-of-range
+/// values are configuration errors.
+pub fn parse_world_cleanup_keep(value: &str) -> Result<u32> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(Error::Config(format!(
+            "invalid worldCleanup.keep {value:?}: expected a non-negative integer"
+        )));
+    }
+    trimmed.parse::<u32>().map_err(|_| {
+        Error::Config(format!(
+            "invalid worldCleanup.keep {trimmed}: expected a non-negative integer no larger than {}",
+            u32::MAX
+        ))
+    })
+}
+
+/// Builds a validated cleanup block from the GUI's form fields. The regex is
+/// preserved verbatim, including leading and trailing spaces; only an empty or
+/// whitespace-only field falls back to `.*`. `keep` must be a non-negative
+/// integer within `0..=u32::MAX` (`0` is allowed).
+pub fn world_cleanup_from_form(enabled: bool, regex: &str, keep: &str) -> Result<WorldCleanup> {
+    let cleanup = WorldCleanup {
+        enabled: Some(enabled),
+        regex: Some(if regex.trim().is_empty() {
+            ".*".to_string()
+        } else {
+            regex.to_string()
+        }),
+        keep: Some(parse_world_cleanup_keep(keep)? as i64),
+        extra: BTreeMap::new(),
+    };
+    validate_world_cleanup(&cleanup)?;
+    Ok(cleanup)
+}
+
 pub fn validate_monitors(monitors: &Monitors) -> Result<()> {
     if let Some(game_monitor) = monitors.game_monitor() {
         validate_monitor_name("monitors.gameMonitor", game_monitor)?;
@@ -2279,6 +2316,44 @@ mod tests {
         let too_large: Profile =
             serde_json::from_str(r#"{"worldCleanup":{"enabled":true,"keep":4294967296}}"#).unwrap();
         assert!(validate_profile(&too_large).is_err());
+
+        let zero: Profile = serde_json::from_str(
+            r#"{"worldCleanup":{"enabled":true,"regex":"^Random Speedrun ","keep":0}}"#,
+        )
+        .unwrap();
+        validate_profile(&zero).unwrap();
+        assert_eq!(
+            zero.world_cleanup.as_ref().unwrap().regex(),
+            "^Random Speedrun "
+        );
+        assert_eq!(zero.world_cleanup.as_ref().unwrap().keep(), 0);
+    }
+
+    #[test]
+    fn world_cleanup_form_preserves_regex_and_accepts_zero_keep() {
+        let cleanup = world_cleanup_from_form(true, "^Random Speedrun ", "50").unwrap();
+        assert_eq!(cleanup.regex(), "^Random Speedrun ");
+        assert_eq!(cleanup.keep(), 50);
+        validate_world_cleanup(&cleanup).unwrap();
+
+        let leading = world_cleanup_from_form(true, " ^Run  ", "0").unwrap();
+        assert_eq!(leading.regex(), " ^Run  ");
+        assert_eq!(leading.keep(), 0);
+        validate_world_cleanup(&leading).unwrap();
+
+        let blank = world_cleanup_from_form(false, "   ", "50").unwrap();
+        assert_eq!(blank.regex(), ".*");
+    }
+
+    #[test]
+    fn world_cleanup_form_rejects_invalid_keep_and_regex() {
+        for invalid in ["abc", "-1", "4294967296", "", "   ", "1.5", "+1"] {
+            assert!(
+                world_cleanup_from_form(true, "^Random Speedrun ", invalid).is_err(),
+                "keep {invalid:?} should be rejected"
+            );
+        }
+        assert!(world_cleanup_from_form(true, "[", "50").is_err());
     }
 
     #[test]

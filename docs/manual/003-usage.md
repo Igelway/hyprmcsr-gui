@@ -206,6 +206,9 @@ hyprmcsr delete-old-worlds <regex> <keep>
   does not depend on `$HYPRMCSR` or a generated shell command. Profiles that
   still have the old managed `onDestroy` command keep working; saving in the
   GUI migrates the values to `worldCleanup` and removes the legacy entry.
+  The regex is saved exactly as typed (including spaces), and `keep` must be a
+  non-negative integer; `0` is allowed but deletes every matching world, so the
+  GUI warns about it and says so in the immediate-delete confirmation.
 
 ## Run JAR files
 
