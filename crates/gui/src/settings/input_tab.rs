@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use iced::advanced::widget::operation::Focusable;
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::keyboard::{self, key};
 use iced::widget::{
     Stack, button, column, container, row, rule, scrollable, space, text, text_editor, text_input,
@@ -206,6 +208,8 @@ pub struct Tab {
     previous_setup: Option<Setup>,
     reloading_for_profile: bool,
     initialized: bool,
+    editor_source_focused: bool,
+    editor_target_focused: bool,
 }
 
 impl Default for Tab {
@@ -238,6 +242,8 @@ impl Default for Tab {
             previous_setup: None,
             reloading_for_profile: false,
             initialized: false,
+            editor_source_focused: false,
+            editor_target_focused: false,
         }
     }
 }
@@ -285,6 +291,8 @@ pub enum Message {
     KeyClicked(String),
     EditorSource(String),
     EditorTarget(String),
+    EditorSourceFocused(bool),
+    EditorTargetFocused(bool),
     KeyEvent(keyboard::Event),
     ToggleAdvancedEditor,
     SaveEditor,
@@ -382,7 +390,7 @@ impl Tab {
     /// Drop the editor draft. The shared Kanata config is re-read from the
     /// daemon on the next status load.
     pub fn discard(&mut self) {
-        self.editor = None;
+        self.close_editor();
         self.picker = None;
         self.pending_import = None;
         self.message = None;
@@ -402,7 +410,7 @@ impl Tab {
             self.check = None;
             self.message = None;
             self.confirm_disable = false;
-            self.editor = None;
+            self.close_editor();
             self.picker = None;
             self.pending_import = None;
             self.import_error = false;
@@ -542,6 +550,8 @@ impl Tab {
     }
 
     fn open_editor(&mut self, index: Option<usize>, source: String) {
+        self.editor_source_focused = false;
+        self.editor_target_focused = false;
         self.editor = Some(Editor {
             index,
             source,
@@ -552,6 +562,12 @@ impl Tab {
             advanced: false,
             message: None,
         });
+    }
+
+    fn close_editor(&mut self) {
+        self.editor = None;
+        self.editor_source_focused = false;
+        self.editor_target_focused = false;
     }
 
     fn editor_errors(&self, editor: &Editor) -> (Option<String>, Option<String>) {
@@ -610,7 +626,7 @@ impl Tab {
                 target,
             }),
         }
-        self.editor = None;
+        self.close_editor();
         self.edited();
     }
 
@@ -717,10 +733,22 @@ impl Tab {
                 }
                 Task::none()
             }
-            Message::KeyEvent(event) => {
-                if self.editor.is_none() {
-                    return Task::none();
+            Message::EditorSourceFocused(focused) => {
+                if self.editor.is_some() {
+                    self.editor_source_focused = focused;
                 }
+                Task::none()
+            }
+            Message::EditorTargetFocused(focused) => {
+                if self.editor.is_some() {
+                    self.editor_target_focused = focused;
+                }
+                Task::none()
+            }
+            Message::KeyEvent(event) => {
+                let Some(editor) = self.editor.as_ref() else {
+                    return Task::none();
+                };
                 let keyboard::Event::KeyPressed {
                     key,
                     physical_key,
@@ -734,7 +762,10 @@ impl Tab {
                     return Task::none();
                 }
                 if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
-                    self.editor = None;
+                    self.close_editor();
+                    return Task::none();
+                }
+                if editor.advanced || self.editor_source_focused || self.editor_target_focused {
                     return Task::none();
                 }
                 let Some(code) = captured_key(&key, physical_key) else {
@@ -757,6 +788,7 @@ impl Tab {
                     editor.advanced = !editor.advanced;
                     editor.message = None;
                 }
+                self.editor_source_focused = false;
                 Task::none()
             }
             Message::SaveEditor => {
@@ -764,7 +796,7 @@ impl Tab {
                 Task::none()
             }
             Message::CancelEditor => {
-                self.editor = None;
+                self.close_editor();
                 Task::none()
             }
             Message::Legend(layout) => {
@@ -2192,8 +2224,11 @@ impl Tab {
         };
         let source_controls: Element<'_, Message> = if editor.advanced {
             column![
-                text_input("e.g. caps, lsft, kp5, lctl", &editor.source)
-                    .on_input(Message::EditorSource),
+                FocusWatch::new(
+                    text_input("e.g. caps, lsft, kp5, lctl", &editor.source)
+                        .on_input(Message::EditorSource),
+                    Message::EditorSourceFocused,
+                ),
                 t_muted("Built-in Kanata key name. Names from deflocalkeys belong in Advanced / raw config.",)
                     .size(10),
             ]
@@ -2228,8 +2263,11 @@ impl Tab {
                 .width(Fill),
                 column![
                     t_muted("Send (target)"),
-                    text_input("e.g. Enter, ret, S-1, kp+", &editor.target)
-                        .on_input(Message::EditorTarget),
+                    FocusWatch::new(
+                        text_input("e.g. Enter, ret, S-1, kp+", &editor.target)
+                            .on_input(Message::EditorTarget),
+                        Message::EditorTargetFocused,
+                    ),
                     t_muted("Type to filter. Pick a suggestion or enter a known Kanata key name.",)
                         .size(11),
                     suggestions,
@@ -2824,6 +2862,202 @@ fn code_to_kanata(code: key::Code) -> Option<&'static str> {
     })
 }
 
+#[derive(Default)]
+struct FocusWatchState {
+    focused: bool,
+}
+
+struct FocusWatch<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
+    content: Element<'a, Message, Theme, Renderer>,
+    on_focus: Box<dyn Fn(bool) -> Message + 'a>,
+}
+
+impl<'a, Message, Theme, Renderer> FocusWatch<'a, Message, Theme, Renderer> {
+    fn new(
+        content: impl Into<Element<'a, Message, Theme, Renderer>>,
+        on_focus: impl Fn(bool) -> Message + 'a,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            on_focus: Box::new(on_focus),
+        }
+    }
+}
+
+struct FocusProbe<'a> {
+    focused: &'a mut Option<bool>,
+}
+
+impl Operation for FocusProbe<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn Focusable,
+    ) {
+        *self.focused = Some(state.is_focused());
+    }
+}
+
+impl<Message, Theme, Renderer> iced::advanced::Widget<Message, Theme, Renderer>
+    for FocusWatch<'_, Message, Theme, Renderer>
+where
+    Renderer: iced::advanced::renderer::Renderer,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<FocusWatchState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(FocusWatchState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+
+        let mut focused = None;
+        let mut probe = FocusProbe {
+            focused: &mut focused,
+        };
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, &mut probe);
+        let Some(focused) = focused else {
+            return;
+        };
+        let state: &mut FocusWatchState = tree.state.downcast_mut();
+        if state.focused != focused {
+            state.focused = focused;
+            shell.publish((self.on_focus)(focused));
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        renderer_style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            renderer_style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, Message, Theme, Renderer> From<FocusWatch<'a, Message, Theme, Renderer>>
+    for Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Theme: 'a,
+    Renderer: 'a + iced::advanced::renderer::Renderer,
+{
+    fn from(watch: FocusWatch<'a, Message, Theme, Renderer>) -> Self {
+        Element::new(watch)
+    }
+}
+
 fn modal_layer<'a>(content: Element<'a, Message>, close: Message) -> Element<'a, Message> {
     let scrim: Element<'a, Message> = button(text(""))
         .width(Fill)
@@ -2938,7 +3172,7 @@ fn picker_card(picker: &Picker) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::{Editor, LegendLayout, Message, Tab};
-    use crate::app::Shared;
+    use crate::app::{self, App, Shared};
     use crate::notice::Place;
     use crate::settings::{Data, SettingsTab};
     use hyprmcsr_core::kanata::Setup;
@@ -2951,6 +3185,224 @@ mod tests {
             setup,
             ..KanataStatusReport::default()
         }
+    }
+
+    fn key_pressed(
+        key: iced::keyboard::Key,
+        physical_key: iced::keyboard::key::Physical,
+        modifiers: iced::keyboard::Modifiers,
+    ) -> iced::keyboard::Event {
+        iced::keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key,
+            location: iced::keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        }
+    }
+
+    fn open_input_editor(app: &mut App) {
+        let _ = app.update(app::Message::OpenSettings);
+        app.settings.tab = SettingsTab::Input;
+        let _ = app.update(app::Message::Settings(crate::settings::Message::InputTab(
+            Message::OpenNewRemap,
+        )));
+    }
+
+    #[test]
+    fn typing_shift_and_s_in_manual_target_leaves_trigger_unchanged() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "lctl".to_string(),
+                target: String::new(),
+                advanced: true,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Shift),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::ShiftLeft),
+                iced::keyboard::Modifiers::SHIFT,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Character("S".into()),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyS),
+                iced::keyboard::Modifiers::SHIFT,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::EditorTarget("S-1".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "lctl");
+        assert_eq!(editor.target, "S-1");
+        assert!(editor.message.is_none());
+    }
+
+    #[test]
+    fn ctrl_and_backspace_in_manual_trigger_field_do_not_capture_ltl() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "f3".to_string(),
+                target: "ret".to_string(),
+                advanced: true,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Control),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::ControlLeft),
+                iced::keyboard::Modifiers::CTRL,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Backspace),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Backspace),
+                iced::keyboard::Modifiers::CTRL,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "f3");
+        assert!(editor.message.is_none());
+        let _ = tab.update(
+            Message::EditorSource("f".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.editor.as_ref().unwrap().source, "f");
+    }
+
+    #[test]
+    fn key_routing_does_not_capture_while_typing_in_manual_editor() {
+        let mut app = App::default();
+        open_input_editor(&mut app);
+        let id = app.settings_id.expect("settings window id");
+        let _ = app.update(app::Message::Settings(crate::settings::Message::InputTab(
+            Message::ToggleAdvancedEditor,
+        )));
+        {
+            let editor = app
+                .settings
+                .input_tab
+                .editor
+                .as_mut()
+                .expect("editor stays open");
+            editor.source = "lctl".to_string();
+            editor.target = String::new();
+        }
+        let _ = app.update(app::Message::KeyRouting {
+            window: id,
+            event: key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Shift),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::ShiftLeft),
+                iced::keyboard::Modifiers::SHIFT,
+            ),
+            listened: true,
+        });
+        let editor = app
+            .settings
+            .input_tab
+            .editor
+            .as_ref()
+            .expect("editor stays open");
+        assert_eq!(editor.source, "lctl");
+    }
+
+    #[test]
+    fn focused_target_in_manual_off_does_not_capture_trigger_keys() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "lctl".to_string(),
+                target: String::new(),
+                advanced: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::EditorTargetFocused(true), &mut data, &mut shared);
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Shift),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::ShiftLeft),
+                iced::keyboard::Modifiers::SHIFT,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F13),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.editor.as_ref().unwrap().source, "lctl");
+
+        let _ = tab.update(Message::EditorTargetFocused(false), &mut data, &mut shared);
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F13),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.editor.as_ref().unwrap().source, "f13");
+    }
+
+    #[test]
+    fn key_routing_still_captures_f13_in_manual_off() {
+        let mut app = App::default();
+        open_input_editor(&mut app);
+        let id = app.settings_id.expect("settings window id");
+        let _ = app.update(app::Message::KeyRouting {
+            window: id,
+            event: key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F13),
+                iced::keyboard::Modifiers::NONE,
+            ),
+            listened: true,
+        });
+        let editor = app
+            .settings
+            .input_tab
+            .editor
+            .as_ref()
+            .expect("editor stays open");
+        assert_eq!(editor.source, "f13");
+        assert!(editor.message.is_none());
     }
 
     #[test]
