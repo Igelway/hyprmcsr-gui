@@ -5,17 +5,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
+use hyprmcsr_core::binds;
 use hyprmcsr_core::commands::ChildEnv;
 use hyprmcsr_core::config::{
-    self, McsrLauncher, ModeConfig, ModeProjector, Profile, ProjectorWidget, Sensitivity,
+    self, BindCommands, McsrLauncher, ModeConfig, ModeProjector, Profile, ProjectorWidget,
+    Sensitivity,
 };
 use hyprmcsr_core::hyprland::Hyprland;
 use hyprmcsr_core::modes;
 use hyprmcsr_core::observer::Engine;
 use hyprmcsr_core::paths::{Env, Paths};
+use hyprmcsr_core::protocol::SessionInfo;
+use hyprmcsr_core::session::{self, StartOptions};
 use hyprmcsr_core::settings;
-use hyprmcsr_core::state::StateStore;
+use hyprmcsr_core::state::{self, StateStore};
 use hyprmcsr_core::state_machine::{Action, binds_allowed, read_live, wall_lock_from_env};
+use hyprmcsr_core::status;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -636,6 +641,81 @@ fn generates_legacy_and_lua_binds() {
     let calls = fs::read_to_string(&fixture.calls).unwrap();
     assert!(calls.contains("hl.bind([==[H]==], hl.dsp.exec_cmd([==[/bin/hyprmcsr -h test toggle_mode tall]==]), { non_consuming = true, ignore_mods = true })"));
     assert!(calls.contains("hl.unbind([==[HOME]==])"));
+}
+
+#[test]
+fn session_start_enables_binds_and_guards_until_stop() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|profile| {
+        profile
+            .binds
+            .custom
+            .insert(",F1".into(), BindCommands::One("true".into()));
+    });
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let store = StateStore::from_paths(&fixture.paths);
+    let mut engine = Engine::new(fixture.paths.clone(), profile.clone(), Hyprland::process());
+    let mut installed = Vec::new();
+    let options = StartOptions {
+        start_tools: false,
+        close_prism: false,
+    };
+
+    assert!(!store.binds_enabled().unwrap());
+    session::start_session(&mut engine, false, &mut installed, &options).unwrap();
+    assert!(engine.store.binds_enabled().unwrap());
+    assert!(
+        status::collect(&engine, SessionInfo::default())
+            .unwrap()
+            .binds_enabled
+    );
+
+    // Custom binds and the mode-switch guard work right away, without F9.
+    let env = ChildEnv::new();
+    assert!(binds::custom_bind(&store, &profile, ",F1", &env).unwrap());
+    store.set_window_address("0x1").unwrap();
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "tall", false, &env).unwrap();
+    assert_eq!(outcome.blocked, None);
+    assert_eq!(outcome.next, "tall");
+    assert_eq!(store.current_mode().unwrap(), "tall");
+
+    // Toggling off blocks both; toggling back on restores them.
+    assert!(
+        !binds::toggle_binds(&store, &profile, None, &env)
+            .unwrap()
+            .enabled
+    );
+    assert!(!store.binds_enabled().unwrap());
+    assert!(!binds::custom_bind(&store, &profile, ",F1", &env).unwrap());
+    let outcome = modes::switch_mode(&hypr, &store, &profile, "normal", false, &env).unwrap();
+    assert_eq!(outcome.blocked.as_deref(), Some("binds disabled"));
+    assert!(!outcome.changed);
+
+    assert!(
+        binds::toggle_binds(&store, &profile, None, &env)
+            .unwrap()
+            .enabled
+    );
+    assert!(store.binds_enabled().unwrap());
+    assert!(binds::custom_bind(&store, &profile, ",F1", &env).unwrap());
+
+    // Stop clears the session-scoped flag and status follows.
+    session::stop_session(&mut engine, &mut installed).unwrap();
+    assert!(!engine.store.binds_enabled().unwrap());
+    assert!(engine.store.read(state::BINDS_ENABLED).unwrap().is_none());
+    assert!(installed.is_empty());
+    assert!(
+        !status::collect(&engine, SessionInfo::default())
+            .unwrap()
+            .binds_enabled
+    );
+
+    // A new session starts enabled again.
+    session::start_session(&mut engine, false, &mut installed, &options).unwrap();
+    assert!(engine.store.binds_enabled().unwrap());
+    session::stop_session(&mut engine, &mut installed).unwrap();
+    assert!(!engine.store.binds_enabled().unwrap());
 }
 
 #[test]
