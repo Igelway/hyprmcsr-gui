@@ -15,6 +15,7 @@ use crate::programs;
 use crate::session;
 
 pub const MANAGED_MARKER: &str = ";; Managed by hyprmcsr (Settings > Input)";
+pub const DEFAULT_EXPORT_FILE_NAME: &str = "hyprmcsr-export.kbd";
 const PID_NAME: &str = "hyprmcsr-kanata";
 const INSTALL_HINT: &str = "Install Kanata from https://github.com/jtroo/kanata (or your distribution's package manager) and make sure `kanata` is on PATH.";
 pub const DEFAULT_TOGGLE_KEY: &str = "f8";
@@ -470,6 +471,8 @@ pub struct StatusReport {
     pub available: bool,
     pub enabled: bool,
     pub config_path: String,
+    #[serde(default)]
+    pub default_export_path: String,
     pub managed: bool,
     pub applied: bool,
     pub config: Option<String>,
@@ -556,6 +559,12 @@ struct GlobalSettings {
 /// is still read for migration but is never deleted automatically.
 pub fn config_path(paths: &Paths) -> PathBuf {
     paths.config_root.join("kanata").join("hyprmcsr.kbd")
+}
+
+/// Default location for "Export a copy": inside the shared Kanata config
+/// directory, never the home directory.
+pub fn export_default_path(paths: &Paths) -> PathBuf {
+    config_path(paths).with_file_name(DEFAULT_EXPORT_FILE_NAME)
 }
 
 pub fn legacy_config_path(paths: &Paths) -> PathBuf {
@@ -1115,6 +1124,14 @@ fn is_visual_equivalent(config: &str) -> bool {
     }
 }
 
+/// Parse a managed config into a visual setup only when the visual editor can
+/// reproduce it without dropping constructs.
+pub fn visual_setup(config: &str) -> Option<Setup> {
+    is_visual_equivalent(config)
+        .then(|| parse_setup(config))
+        .flatten()
+}
+
 pub fn check(paths: &Paths, setup: &Setup) -> CheckReport {
     match render(setup) {
         Ok(config) => check_config(paths, &config),
@@ -1204,7 +1221,10 @@ pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
                 ));
             }
             let setup = if managed {
-                parse_setup(&text).unwrap_or_default()
+                visual_setup(&text).unwrap_or_else(|| Setup {
+                    raw: Some(text.clone()),
+                    ..Setup::default()
+                })
             } else {
                 Setup::default()
             };
@@ -1256,6 +1276,7 @@ pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
         available: executable.is_some(),
         enabled,
         config_path: path.display().to_string(),
+        default_export_path: export_default_path(paths).display().to_string(),
         managed,
         applied,
         config,
@@ -1499,8 +1520,8 @@ pub fn import(paths: &Paths, target: &str) -> Result<ImportReport> {
         path: path.clone(),
         source,
     })?;
-    let visual = is_visual_equivalent(&config);
-    let setup = visual.then(|| parse_setup(&config)).flatten();
+    let setup = visual_setup(&config);
+    let visual = setup.is_some();
     let mut warnings = Vec::new();
     if !config.contains(MANAGED_MARKER) {
         warnings.push(
@@ -1531,12 +1552,11 @@ pub fn export(paths: &Paths, setup: &Setup, target: &str) -> Result<ExportReport
         return Err(Error::Config(check.output));
     }
     let target = target.trim();
-    if target.is_empty() {
-        return Err(Error::Config(
-            "enter a file path for the exported config".to_string(),
-        ));
-    }
-    let path = paths::expand_tilde(target, &paths.env);
+    let path = if target.is_empty() {
+        export_default_path(paths)
+    } else {
+        paths::expand_tilde(target, &paths.env)
+    };
     if path.exists() {
         return Err(Error::Config(format!(
             "refusing to overwrite the existing file {}",
@@ -1961,6 +1981,44 @@ mod tests {
         assert!(imported.raw);
         assert!(imported.setup.is_none());
         assert!(imported.config.contains("(defalias extra"));
+    }
+
+    #[test]
+    fn export_with_empty_target_uses_config_directory_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_engine(dir.path()).paths;
+        let report = export(&paths, &setup(), "").expect("default export path");
+        let path = config_path(&paths).with_file_name("hyprmcsr-export.kbd");
+        assert_eq!(report.path, path.display().to_string());
+        assert!(path.starts_with(paths.config_root.join("kanata")));
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .starts_with(MANAGED_MARKER)
+        );
+        assert!(export(&paths, &setup(), "").is_err());
+    }
+
+    #[test]
+    fn status_exposes_config_directory_export_default_and_raw_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_engine(dir.path()).paths;
+        let path = config_path(&paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = format!(
+            "{MANAGED_MARKER}\n(defcfg\n  process-unmapped-keys yes\n)\n(defsrc a)\n(deflayer base a)\n(defalias extra (macro a))\n"
+        );
+        fs::write(&path, &raw).unwrap();
+
+        let report = status(&paths, &Profile::default());
+        assert_eq!(
+            report.default_export_path,
+            export_default_path(&paths).display().to_string()
+        );
+        assert!(
+            Path::new(&report.default_export_path).starts_with(paths.config_root.join("kanata"))
+        );
+        assert_eq!(report.setup.raw.as_deref(), Some(raw.as_str()));
     }
 
     #[test]

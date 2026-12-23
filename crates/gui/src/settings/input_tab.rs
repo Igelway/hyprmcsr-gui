@@ -11,7 +11,7 @@ use iced::{Alignment, Element, Fill, Font, Length, Task};
 
 use crate::app::{self, Shared};
 use crate::client::CallError;
-use crate::settings::Data;
+use crate::settings::{ConfirmAction, Data};
 use crate::style;
 use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, t_ok, t_warn, tip};
 use hyprmcsr_core::kanata::{self, DEFAULT_TOGGLE_KEY, Remap, Setup};
@@ -102,7 +102,7 @@ impl Picker {
             (
                 expanded,
                 if mode == PickerMode::Export {
-                    "hyprmcsr-kanata.kbd".to_string()
+                    kanata::DEFAULT_EXPORT_FILE_NAME.to_string()
                 } else {
                     String::new()
                 },
@@ -115,7 +115,7 @@ impl Picker {
             let filename = expanded
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "hyprmcsr-kanata.kbd".to_string());
+                .unwrap_or_else(|| kanata::DEFAULT_EXPORT_FILE_NAME.to_string());
             (dir, filename)
         };
         let mut picker = Self {
@@ -194,6 +194,8 @@ pub struct Tab {
     pub legend: LegendLayout,
     pub raw_mode: bool,
     pub raw: text_editor::Content,
+    raw_feedback: Option<String>,
+    raw_feedback_error: bool,
     pub import_path: String,
     pub import_status: Option<String>,
     pub import_error: bool,
@@ -205,6 +207,8 @@ pub struct Tab {
     pub dirty: bool,
     pub pending_import: Option<String>,
     pub load_status: Option<String>,
+    baseline: Option<Setup>,
+    reload_pending: bool,
     previous_setup: Option<Setup>,
     reloading_for_profile: bool,
     initialized: bool,
@@ -228,6 +232,8 @@ impl Default for Tab {
             legend: LegendLayout::Qwerty,
             raw_mode: false,
             raw: text_editor::Content::new(),
+            raw_feedback: None,
+            raw_feedback_error: false,
             import_path: String::new(),
             import_status: None,
             import_error: false,
@@ -239,6 +245,8 @@ impl Default for Tab {
             dirty: false,
             pending_import: None,
             load_status: None,
+            baseline: None,
+            reload_pending: false,
             previous_setup: None,
             reloading_for_profile: false,
             initialized: false,
@@ -247,6 +255,11 @@ impl Default for Tab {
         }
     }
 }
+
+const CLEAR_PROMPT: &str =
+    "Clear all remaps from the draft? The saved config stays unchanged until you apply.";
+pub(crate) const REFRESH_PROMPT: &str =
+    "Discard unsaved Kanata changes and reload the saved config?";
 
 fn starter_rows() -> Vec<RemapRow> {
     rows(&[
@@ -285,6 +298,8 @@ pub enum Message {
     SetEnabled(bool),
     ToggleKey(String),
     ClearRemaps,
+    ConfirmClearRemaps,
+    ConfirmRefresh,
     OpenNewRemap,
     EditRemap(usize),
     RemoveRemap(usize),
@@ -351,6 +366,7 @@ impl Message {
             Message::SetEnabled(_)
                 | Message::ToggleKey(_)
                 | Message::ClearRemaps
+                | Message::ConfirmClearRemaps
                 | Message::OpenNewRemap
                 | Message::RemoveRemap(_)
                 | Message::SaveEditor
@@ -387,6 +403,17 @@ impl Tab {
         self.dirty
     }
 
+    /// A header Refresh arrived. With unsaved changes the user confirms before
+    /// the draft is discarded; otherwise the next status load reloads the
+    /// baseline from the shared file.
+    pub fn request_refresh(&mut self, data: &mut Data) {
+        if self.dirty {
+            data.confirm = Some((REFRESH_PROMPT.to_string(), ConfirmAction::InputRefresh));
+            return;
+        }
+        self.reload_pending = true;
+    }
+
     /// Drop the editor draft. The shared Kanata config is re-read from the
     /// daemon on the next status load.
     pub fn discard(&mut self) {
@@ -397,6 +424,10 @@ impl Tab {
         self.import_status = None;
         self.import_error = false;
         self.check = None;
+        self.raw_feedback = None;
+        self.raw_feedback_error = false;
+        self.baseline = None;
+        self.reload_pending = false;
         self.initialized = false;
         self.dirty = false;
     }
@@ -473,8 +504,82 @@ impl Tab {
         self.export_status = None;
         self.message = None;
         self.confirm_disable = false;
-        self.dirty = true;
+        self.raw_feedback = None;
+        self.raw_feedback_error = false;
+        self.dirty = match &self.baseline {
+            Some(baseline) => self.setup() != *baseline,
+            None => true,
+        };
         self.load_status = None;
+    }
+
+    fn default_export_path(&self) -> Option<String> {
+        let status = self.status.as_ref()?;
+        if !status.default_export_path.trim().is_empty() {
+            return Some(status.default_export_path.clone());
+        }
+        let parent = Path::new(&status.config_path).parent()?;
+        Some(
+            parent
+                .join(kanata::DEFAULT_EXPORT_FILE_NAME)
+                .display()
+                .to_string(),
+        )
+    }
+
+    fn apply_baseline(&mut self, setup: &Setup, preserve_view_mode: bool) {
+        if let Some(raw) = &setup.raw {
+            self.raw = text_editor::Content::with_text(raw);
+            self.raw_mode = true;
+            self.bottom_tab = BottomTab::Advanced;
+            if let Some(visual) = kanata::parse_setup(raw) {
+                self.toggle_key = visual.toggle_key;
+                self.remaps = visual
+                    .remaps
+                    .iter()
+                    .map(|remap| RemapRow {
+                        label: human_label(&remap.source),
+                        source: remap.source.clone(),
+                        target: remap.target.clone(),
+                    })
+                    .collect();
+            }
+            self.baseline = Some(self.setup());
+        } else {
+            self.toggle_key = if setup.toggle_key.trim().is_empty() {
+                DEFAULT_TOGGLE_KEY.to_string()
+            } else {
+                setup.toggle_key.clone()
+            };
+            self.remaps = if setup.remaps.is_empty() {
+                starter_rows()
+            } else {
+                setup
+                    .remaps
+                    .iter()
+                    .map(|remap| RemapRow {
+                        label: human_label(&remap.source),
+                        source: remap.source.clone(),
+                        target: remap.target.clone(),
+                    })
+                    .collect()
+            };
+            if preserve_view_mode && self.raw_mode {
+                self.raw = text_editor::Content::with_text(
+                    &kanata::render(&self.visual_setup()).unwrap_or_default(),
+                );
+            } else {
+                self.raw_mode = false;
+                self.raw = text_editor::Content::new();
+            }
+            self.baseline = Some(self.visual_setup());
+        }
+        self.check = None;
+        self.message = None;
+        self.confirm_disable = false;
+        self.raw_feedback = None;
+        self.raw_feedback_error = false;
+        self.dirty = false;
     }
 
     /// Plain-text snapshot for bug reports. Every field the screen shows as a
@@ -544,7 +649,13 @@ impl Tab {
             .unwrap_or_else(|| PathBuf::from("/"));
         let current = match mode {
             PickerMode::Import => self.import_path.clone(),
-            PickerMode::Export => self.export_path.clone(),
+            PickerMode::Export => {
+                if self.export_path.trim().is_empty() {
+                    self.default_export_path().unwrap_or_default()
+                } else {
+                    self.export_path.clone()
+                }
+            }
         };
         self.picker = Some(Picker::open(mode, &current, &home));
     }
@@ -633,7 +744,7 @@ impl Tab {
     pub fn update(
         &mut self,
         message: Message,
-        _data: &mut Data,
+        data: &mut Data,
         shared: &mut Shared,
     ) -> Task<app::Message> {
         match message {
@@ -682,9 +793,24 @@ impl Tab {
                 Task::none()
             }
             Message::ClearRemaps => {
+                if self.remaps.is_empty() {
+                    return Task::none();
+                }
+                data.confirm = Some((CLEAR_PROMPT.to_string(), ConfirmAction::InputClearRemaps));
+                Task::none()
+            }
+            Message::ConfirmClearRemaps => {
+                data.confirm = None;
                 self.remaps.clear();
                 self.edited();
                 Task::none()
+            }
+            Message::ConfirmRefresh => {
+                data.confirm = None;
+                self.discard();
+                self.load_status =
+                    Some("Draft discarded; reloading the saved Kanata config.".to_string());
+                load_task(&shared.profile)
             }
             Message::OpenNewRemap => {
                 self.open_editor(None, String::new());
@@ -821,9 +947,22 @@ impl Tab {
             }
             Message::SetRawMode(enabled) => {
                 if enabled {
-                    if self.raw.text().trim().is_empty() {
-                        let preview = kanata::render(&self.visual_setup()).unwrap_or_default();
-                        self.raw = text_editor::Content::with_text(&preview);
+                    match kanata::render(&self.visual_setup()) {
+                        Ok(preview) => {
+                            self.raw = text_editor::Content::with_text(&preview);
+                            self.raw_feedback = Some(
+                                "Raw mode is on: the text applies verbatim apart from the managed marker and the visual remap list is ignored."
+                                    .to_string(),
+                            );
+                            self.raw_feedback_error = false;
+                        }
+                        Err(err) => {
+                            self.raw = text_editor::Content::new();
+                            self.raw_feedback = Some(format!(
+                                "Raw mode is on, but the visual list cannot be rendered ({err}); the raw editor starts empty."
+                            ));
+                            self.raw_feedback_error = true;
+                        }
                     }
                     self.raw_mode = true;
                     self.bottom_tab = BottomTab::Advanced;
@@ -838,10 +977,7 @@ impl Tab {
             }
             Message::RawAction(action) => {
                 self.raw.perform(action);
-                self.check = None;
-                self.message = None;
-                self.export_status = None;
-                self.dirty = true;
+                self.edited();
                 Task::none()
             }
             Message::ImportPath(value) => {
@@ -1033,7 +1169,15 @@ impl Tab {
             Message::Export => {
                 let setup = self.setup();
                 let path = if self.export_path.trim().is_empty() {
-                    "~/hyprmcsr-kanata.kbd".to_string()
+                    let Some(default) = self.default_export_path() else {
+                        self.message = Some(
+                            "Enter an export path; no config-directory default is available yet."
+                                .to_string(),
+                        );
+                        return Task::none();
+                    };
+                    self.export_path = default.clone();
+                    default
                 } else {
                     self.export_path.trim().to_string()
                 };
@@ -1056,26 +1200,23 @@ impl Tab {
                 match *result {
                     Ok(status) => {
                         shared.resolve(crate::notice::Origin::Settings, "input.status");
-                        if !self.initialized {
-                            if !status.setup.toggle_key.is_empty() {
-                                self.toggle_key = status.setup.toggle_key.clone();
-                            }
-                            if !status.setup.remaps.is_empty() {
-                                self.remaps = status
-                                    .setup
-                                    .remaps
-                                    .iter()
-                                    .map(|remap| RemapRow {
-                                        label: human_label(&remap.source),
-                                        source: remap.source.clone(),
-                                        target: remap.target.clone(),
-                                    })
-                                    .collect();
-                            }
+                        let was_initialized = self.initialized;
+                        let baseline_setup = status.setup.clone();
+                        if self.reload_pending && !self.dirty {
+                            self.reload_pending = false;
+                            self.apply_baseline(&baseline_setup, was_initialized);
+                            self.initialized = true;
+                            self.load_status =
+                                Some("Reloaded the saved Kanata config.".to_string());
+                        } else if self.reload_pending && self.dirty {
+                            self.reload_pending = false;
+                            data.confirm =
+                                Some((REFRESH_PROMPT.to_string(), ConfirmAction::InputRefresh));
+                        } else if !was_initialized {
+                            self.apply_baseline(&baseline_setup, false);
                             self.custom_executable =
                                 status.custom_executable.clone().unwrap_or_default();
                             self.initialized = true;
-                            self.dirty = false;
                             if self.reloading_for_profile {
                                 self.reloading_for_profile = false;
                                 let unchanged = self.previous_setup.as_ref() == Some(&status.setup);
@@ -1087,9 +1228,23 @@ impl Tab {
                                 } else {
                                     "Editor reloaded from the shared config.".to_string()
                                 });
+                            } else if self
+                                .load_status
+                                .as_deref()
+                                .is_some_and(|status| status.starts_with("Draft discarded"))
+                            {
+                                self.load_status = Some(
+                                    "Draft discarded; reloaded the saved Kanata config."
+                                        .to_string(),
+                                );
                             }
                         }
                         self.status = Some(status);
+                        if self.export_path.trim().is_empty() {
+                            if let Some(default) = self.default_export_path() {
+                                self.export_path = default;
+                            }
+                        }
                         Task::none()
                     }
                     Err(err) => shared.fail_with(
@@ -1145,6 +1300,9 @@ impl Tab {
                         self.message = None;
                         self.check = None;
                         self.dirty = false;
+                        self.baseline = Some(self.setup());
+                        self.raw_feedback = None;
+                        self.raw_feedback_error = false;
                         self.pending_import = None;
                         self.load_status = None;
                         Task::batch([
@@ -1189,6 +1347,9 @@ impl Tab {
                         self.check = None;
                         self.initialized = false;
                         self.raw_mode = false;
+                        self.baseline = None;
+                        self.raw_feedback = None;
+                        self.raw_feedback_error = false;
                         self.dirty = false;
                         Task::batch([
                             crate::settings::config_task(&shared.profile),
@@ -1343,6 +1504,8 @@ impl Tab {
                         self.pending_import = None;
                         self.import_error = false;
                         self.message = None;
+                        self.raw_feedback = None;
+                        self.raw_feedback_error = false;
                         self.load_status = None;
                     }
                     Err(err) => {
@@ -1391,10 +1554,11 @@ impl Tab {
 
     fn use_visual(&mut self) {
         let Some(setup) = kanata::parse_setup(&self.raw.text()) else {
-            self.message = Some(
-                "This raw config cannot be mapped back to the visual editor; it stays in the raw view."
-                    .to_string(),
-            );
+            let message = "This raw config cannot be mapped back to the visual editor; it stays in the raw view."
+                .to_string();
+            self.message = Some(message.clone());
+            self.raw_feedback = Some(message);
+            self.raw_feedback_error = true;
             return;
         };
         self.toggle_key = setup.toggle_key;
@@ -1408,11 +1572,21 @@ impl Tab {
             })
             .collect();
         self.raw_mode = false;
-        self.dirty = true;
-        self.message = Some(
-            "Loaded the raw config into the visual editor. Unsupported constructs would be dropped, so switch back to raw if you need them."
+        self.check = None;
+        self.export_status = None;
+        self.message = None;
+        self.confirm_disable = false;
+        self.load_status = None;
+        let dirty = match &self.baseline {
+            Some(baseline) => self.visual_setup() != *baseline,
+            None => true,
+        };
+        self.dirty = dirty;
+        self.raw_feedback = Some(
+            "Switched to the visual editor. Unsupported raw constructs would be dropped; switch back to raw if you need them."
                 .to_string(),
         );
+        self.raw_feedback_error = false;
     }
 
     /// The binding editor or file picker as a modal layer. It sits over the
@@ -1625,6 +1799,9 @@ impl Tab {
             })
             .size(11),
         );
+        if self.raw_mode {
+            state = state.push(t_warn("Raw mode").size(11));
+        }
         if self.dirty {
             state = state.push(t_warn("Unsaved changes").size(11));
         }
@@ -1918,9 +2095,12 @@ impl Tab {
 
     fn export_view(&self) -> Element<'_, Message> {
         let mut content = column![].spacing(8);
+        let default_path = self
+            .default_export_path()
+            .unwrap_or_else(|| format!("$CONFIG_ROOT/kanata/{}", kanata::DEFAULT_EXPORT_FILE_NAME));
         content = content.push(
             row![
-                text_input("~/hyprmcsr-kanata.kbd", &self.export_path)
+                text_input(default_path.as_str(), &self.export_path)
                     .on_input(Message::ExportPath)
                     .width(Fill),
                 button(text("Browse…"))
@@ -1932,7 +2112,12 @@ impl Tab {
             ]
             .spacing(8),
         );
-        content = content.push(t_muted("Refuses to overwrite an existing file.").size(11));
+        content = content.push(
+            t_muted(format!(
+                "Default path: {default_path} (inside the config directory). Refuses to overwrite an existing file."
+            ))
+            .size(11),
+        );
         if let Some(status) = &self.export_status {
             content = content.push(t_ok(status.clone()).size(11));
         }
@@ -1948,17 +2133,17 @@ impl Tab {
             )
             .size(11),
         );
+        let mode_label: Element<'_, Message> = if self.raw_mode {
+            t_warn("Raw mode is active.").size(11).into()
+        } else {
+            t_muted("Visual editor is active.").size(11).into()
+        };
         content = content.push(
             row![
-                t_muted(if self.raw_mode {
-                    "Raw mode applies the text unchanged apart from the managed marker."
-                } else {
-                    "Raw mode accepts any Kanata config, including macros and layers."
-                })
-                .size(11),
+                mode_label,
                 space::horizontal(),
                 button(text(if self.raw_mode {
-                    "Use visual editor"
+                    "Switch to visual editor"
                 } else {
                     "Edit raw config"
                 }))
@@ -1972,6 +2157,14 @@ impl Tab {
             .spacing(8)
             .align_y(Alignment::Center),
         );
+        content = content.push(
+            t_muted(if self.raw_mode {
+                "Raw mode applies the text unchanged apart from the managed marker; the visual keyboard and remap list are ignored."
+            } else {
+                "Raw mode accepts any Kanata config, including macros and layers."
+            })
+            .size(11),
+        );
         if self.raw_mode {
             content = content.push(
                 text_editor(&self.raw)
@@ -1979,6 +2172,13 @@ impl Tab {
                     .height(Length::Fixed(220.0))
                     .padding(10),
             );
+        }
+        if let Some(feedback) = &self.raw_feedback {
+            if self.raw_feedback_error {
+                content = content.push(t_danger(feedback.clone()).size(11));
+            } else {
+                content = content.push(t_ok(feedback.clone()).size(11));
+            }
         }
         content = content.push(
             t_muted(
@@ -3136,7 +3336,7 @@ fn picker_card(picker: &Picker) -> Element<'_, Message> {
         body = body.push(
             row![
                 t_muted("File name").size(11),
-                text_input("hyprmcsr-kanata.kbd", &picker.filename)
+                text_input(kanata::DEFAULT_EXPORT_FILE_NAME, &picker.filename)
                     .on_input(Message::PickerFilename)
                     .width(Fill),
             ]
@@ -3176,7 +3376,8 @@ mod tests {
     use crate::notice::Place;
     use crate::settings::{Data, SettingsTab};
     use hyprmcsr_core::kanata::Setup;
-    use hyprmcsr_core::protocol::{KanataApplyReport, KanataStatusReport};
+    use hyprmcsr_core::protocol::{KanataApplyReport, KanataExportReport, KanataStatusReport};
+    use iced::widget::text_editor;
 
     fn status_with(setup: Setup) -> KanataStatusReport {
         KanataStatusReport {
@@ -3488,6 +3689,7 @@ mod tests {
         let mut data = Data::default();
         let mut shared = Shared::default();
         let _ = tab.update(Message::ClearRemaps, &mut data, &mut shared);
+        let _ = tab.update(Message::ConfirmClearRemaps, &mut data, &mut shared);
         let _ = tab.update(Message::SetEnabled(true), &mut data, &mut shared);
         assert!(!shared.busy);
         assert!(tab.message.as_deref().is_some_and(|m| m.contains("remap")));
@@ -3500,6 +3702,7 @@ mod tests {
         let mut data = Data::default();
         let mut shared = Shared::default();
         let _ = tab.update(Message::ClearRemaps, &mut data, &mut shared);
+        let _ = tab.update(Message::ConfirmClearRemaps, &mut data, &mut shared);
         let _ = tab.update(Message::Validate, &mut data, &mut shared);
         assert!(tab.message.is_some());
         assert!(tab.check.is_none());
@@ -3911,5 +4114,166 @@ mod tests {
                 .as_deref()
                 .is_some_and(|status| status.contains("reloaded"))
         );
+    }
+
+    #[test]
+    fn clear_list_requires_confirmation_and_cancel_keeps_remaps() {
+        let mut tab = Tab {
+            remaps: vec![remap_row("caps", "ret")],
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::ClearRemaps, &mut data, &mut shared);
+        assert!(data.confirm.is_some());
+        assert_eq!(tab.remaps.len(), 1);
+    }
+
+    #[test]
+    fn switching_back_to_raw_refreshes_the_preview_from_visual_edits() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::SetRawMode(true), &mut data, &mut shared);
+        let _ = tab.update(Message::UseVisualEditor, &mut data, &mut shared);
+        let _ = tab.update(Message::ToggleKey("f9".to_string()), &mut data, &mut shared);
+        let _ = tab.update(Message::SetRawMode(true), &mut data, &mut shared);
+        assert!(tab.raw_mode);
+        assert!(tab.raw.text().contains("  f9\n"));
+        assert!(!tab.raw.text().contains("  f8\n"));
+    }
+
+    #[test]
+    fn confirming_clear_list_clears_the_draft() {
+        let mut tab = Tab {
+            remaps: vec![remap_row("caps", "ret")],
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::ClearRemaps, &mut data, &mut shared);
+        assert!(data.confirm.is_some());
+        let _ = tab.update(Message::ConfirmClearRemaps, &mut data, &mut shared);
+        assert!(data.confirm.is_none());
+        assert!(tab.remaps.is_empty());
+        assert!(tab.dirty);
+    }
+
+    #[test]
+    fn raw_mode_switches_visibly_with_feedback_and_preserves_the_text() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::SetRawMode(true), &mut data, &mut shared);
+        assert!(tab.raw_mode);
+        assert_eq!(tab.bottom_tab, super::BottomTab::Advanced);
+        assert!(!tab.raw.text().is_empty());
+        assert!(
+            tab.raw_feedback
+                .as_deref()
+                .is_some_and(|feedback| feedback.contains("Raw mode is on"))
+        );
+        assert!(!tab.raw_feedback_error);
+        let raw_before = tab.raw.text();
+
+        let _ = tab.update(Message::UseVisualEditor, &mut data, &mut shared);
+        assert!(!tab.raw_mode);
+        assert_eq!(tab.raw.text(), raw_before);
+        assert!(tab.raw_feedback.is_some());
+
+        let _ = tab.update(Message::SetRawMode(true), &mut data, &mut shared);
+        assert!(tab.raw_mode);
+    }
+
+    #[test]
+    fn unsupported_raw_config_stays_in_raw_mode_with_inline_feedback() {
+        let mut tab = Tab {
+            raw_mode: true,
+            raw: text_editor::Content::with_text(
+                "(defcfg\n  process-unmapped-keys yes\n)\n(defsrc a)\n(deflayer base a)\n(defalias extra (macro a))\n",
+            ),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::UseVisualEditor, &mut data, &mut shared);
+        assert!(tab.raw_mode);
+        assert!(tab.raw_feedback_error);
+        assert!(
+            tab.raw_feedback
+                .as_deref()
+                .is_some_and(|feedback| feedback.contains("cannot be mapped back"))
+        );
+    }
+
+    #[test]
+    fn switching_raw_without_edits_keeps_the_draft_clean() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::StatusLoaded {
+                profile: shared.profile.clone(),
+                result: Box::new(Ok(status_with(Setup {
+                    toggle_key: "f8".to_string(),
+                    remaps: vec![hyprmcsr_core::kanata::Remap {
+                        source: "caps".to_string(),
+                        target: "ret".to_string(),
+                    }],
+                    raw: None,
+                }))),
+            },
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::SetRawMode(true), &mut data, &mut shared);
+        let _ = tab.update(Message::UseVisualEditor, &mut data, &mut shared);
+        assert!(!tab.raw_mode);
+        assert!(!tab.dirty);
+    }
+
+    #[test]
+    fn empty_export_path_uses_the_config_directory_default() {
+        let default_path = "/tmp/cfg/hyprmcsr/kanata/hyprmcsr-export.kbd";
+        let mut status = status_with(Setup::default());
+        status.default_export_path = default_path.to_string();
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::StatusLoaded {
+                profile: shared.profile.clone(),
+                result: Box::new(Ok(status)),
+            },
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.export_path, default_path);
+        tab.export_path.clear();
+        let _ = tab.update(Message::Export, &mut data, &mut shared);
+        assert_eq!(tab.export_path, default_path);
+        assert!(shared.busy);
+    }
+
+    #[test]
+    fn export_success_reports_the_actual_path() {
+        let path = "/tmp/cfg/hyprmcsr/kanata/hyprmcsr-export.kbd";
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::Exported(Ok(KanataExportReport {
+                path: path.to_string(),
+            })),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.export_path, path);
+        assert!(
+            tab.export_status
+                .as_deref()
+                .is_some_and(|status| status.contains(path))
+        );
+        assert!(shared.notice_text().contains(path));
     }
 }
