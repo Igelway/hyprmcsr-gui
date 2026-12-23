@@ -7,8 +7,10 @@ use crate::app::{self, Shared};
 use crate::quick_launch::QuickLaunchBar;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, t_muted, t_ok, tip};
-use hyprmcsr_core::config::{Profile, WorldCleanup};
+use crate::ui::{card, t_danger, t_muted, t_ok, t_warn, tip};
+use hyprmcsr_core::config::{
+    Profile, WorldCleanup, parse_world_cleanup_keep, world_cleanup_from_form,
+};
 use hyprmcsr_core::protocol::{AudioStatusReport, LogTailReport, Request, VersionReport};
 
 pub(crate) const DEFAULT_WORLD_REGEX: &str = "^Random Speedrun ";
@@ -39,6 +41,7 @@ pub struct Tab {
     pub world_regex: String,
     pub world_keep: String,
     pub world_cleanup_enabled: bool,
+    pub world_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -120,7 +123,41 @@ impl Tab {
         options
     }
 
+    fn validated_world_cleanup(&mut self) -> Option<WorldCleanup> {
+        match world_cleanup_from_form(
+            self.world_cleanup_enabled,
+            &self.world_regex,
+            &self.world_keep,
+        ) {
+            Ok(cleanup) => {
+                self.world_error = None;
+                Some(cleanup)
+            }
+            Err(err) => {
+                self.world_error = Some(err.to_string());
+                None
+            }
+        }
+    }
+
+    fn world_delete_request(&mut self) -> Option<Request> {
+        let cleanup = self.validated_world_cleanup()?;
+        Some(Request::WorldsDelete {
+            regex: cleanup.regex().to_string(),
+            keep: cleanup.keep(),
+            minecraft_root: None,
+        })
+    }
+
+    fn keep_zero_warning(&self) -> Option<&'static str> {
+        parse_world_cleanup_keep(&self.world_keep)
+            .ok()
+            .filter(|keep| *keep == 0)
+            .map(|_| "Keep is 0: all matching worlds will be deleted.")
+    }
+
     pub fn sync_world_cleanup(&mut self, config: &Option<Profile>) {
+        self.world_error = None;
         let Some(profile) = config else {
             return;
         };
@@ -243,36 +280,32 @@ impl Tab {
             }
             Message::WorldRegex(value) => {
                 self.world_regex = value;
+                self.world_error = None;
                 Task::none()
             }
             Message::WorldKeep(value) => {
                 self.world_keep = value;
+                self.world_error = None;
                 Task::none()
             }
             Message::WorldCleanupSave => {
+                let Some(mut cleanup) = self.validated_world_cleanup() else {
+                    return Task::none();
+                };
                 if data.config.is_none() {
                     return Task::none();
                 }
+                let extra = data
+                    .config
+                    .as_ref()
+                    .and_then(|profile| profile.world_cleanup.as_ref())
+                    .map(|cleanup| cleanup.extra.clone())
+                    .unwrap_or_default();
+                cleanup.extra = extra;
                 data.begin_save();
                 let profile = data.config.as_mut().expect("profile checked above");
                 profile.remove_legacy_world_cleanup();
-                let regex = if self.world_regex.trim().is_empty() {
-                    ".*".to_string()
-                } else {
-                    self.world_regex.trim().to_string()
-                };
-                let keep = self.world_keep.trim().parse::<u32>().unwrap_or(0);
-                let extra = profile
-                    .world_cleanup
-                    .as_ref()
-                    .map(|cleanup| cleanup.extra.clone())
-                    .unwrap_or_default();
-                profile.world_cleanup = Some(WorldCleanup {
-                    enabled: Some(self.world_cleanup_enabled),
-                    regex: Some(regex),
-                    keep: Some(keep as i64),
-                    extra,
-                });
+                profile.world_cleanup = Some(cleanup);
                 data.sync_advanced();
                 settings::save_config(
                     shared,
@@ -284,38 +317,40 @@ impl Tab {
                 )
             }
             Message::RequestDeleteWorlds => {
-                let regex = if self.world_regex.trim().is_empty() {
-                    ".*".to_string()
-                } else {
-                    self.world_regex.trim().to_string()
+                let Some(cleanup) = self.validated_world_cleanup() else {
+                    return Task::none();
                 };
-                data.confirm = Some((
-                    format!("Delete old worlds matching “{regex}” now? This cannot be undone."),
-                    ConfirmAction::Worlds,
-                ));
+                let regex = cleanup.regex();
+                let keep = cleanup.keep();
+                let prompt = if keep == 0 {
+                    format!(
+                        "Delete old worlds matching “{regex}” now? Keep is 0, so all matching \
+                         worlds will be deleted. This cannot be undone."
+                    )
+                } else {
+                    format!(
+                        "Delete old worlds matching “{regex}” now, keeping the {keep} newest? \
+                         This cannot be undone."
+                    )
+                };
+                data.confirm = Some((prompt, ConfirmAction::Worlds));
                 Task::none()
             }
             Message::ConfirmDeleteWorlds => {
                 data.confirm = None;
-                let keep = self.world_keep.trim().parse::<u64>().unwrap_or(0);
+                let Some(request) = self.world_delete_request() else {
+                    return Task::none();
+                };
                 shared.busy = true;
-                app::rpc_task(
-                    Some(shared.profile.clone()),
-                    Request::WorldsDelete {
-                        regex: self.world_regex.trim().to_string(),
-                        keep: keep as u32,
-                        minecraft_root: None,
-                    },
-                    |result| {
-                        settings::done_message(
-                            "Old worlds deleted.",
-                            "system.worlds-delete",
-                            SettingsTab::System,
-                            Reload::None,
-                            result,
-                        )
-                    },
-                )
+                app::rpc_task(Some(shared.profile.clone()), request, |result| {
+                    settings::done_message(
+                        "Old worlds deleted.",
+                        "system.worlds-delete",
+                        SettingsTab::System,
+                        Reload::None,
+                        result,
+                    )
+                })
             }
         }
     }
@@ -454,49 +489,54 @@ impl Tab {
             ),
             None => "Automatic cleanup is off.".to_string(),
         };
-        let cleanup_card = card(
-            column![
-                text("World cleanup").size(17),
-                t_muted("Remove old worlds automatically when a session ends.").size(12),
-                toggler(self.world_cleanup_enabled)
-                    .label("Delete old worlds when the session ends")
-                    .on_toggle(Message::WorldCleanupEnabled),
-                t_muted(cleanup_status).size(11),
-                row![
-                    column![
-                        t_muted("World name regex"),
-                        text_input("^Random Speedrun ", &self.world_regex)
-                            .on_input(Message::WorldRegex)
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                    column![
-                        t_muted("Keep newest matching worlds"),
-                        text_input("50", &self.world_keep).on_input(Message::WorldKeep)
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
+        let mut cleanup_form = column![
+            text("World cleanup").size(17),
+            t_muted("Remove old worlds automatically when a session ends.").size(12),
+            toggler(self.world_cleanup_enabled)
+                .label("Delete old worlds when the session ends")
+                .on_toggle(Message::WorldCleanupEnabled),
+            t_muted(cleanup_status).size(11),
+            row![
+                column![
+                    t_muted("World name regex"),
+                    text_input("^Random Speedrun ", &self.world_regex)
+                        .on_input(Message::WorldRegex)
                 ]
-                .spacing(12),
-                row![
-                    tip(
-                        button(text("Save cleanup settings"))
-                            .on_press(Message::WorldCleanupSave)
-                            .style(style::primary_button),
-                        "Save automatic cleanup and remove the legacy onDestroy entry.",
-                    ),
-                    tip(
-                        button(text("Delete old worlds now"))
-                            .on_press(Message::RequestDeleteWorlds)
-                            .style(style::danger_button),
-                        "Delete matching worlds immediately after confirmation.",
-                    ),
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    t_muted("Keep newest matching worlds"),
+                    text_input("50", &self.world_keep).on_input(Message::WorldKeep)
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+                .spacing(4)
+                .width(Length::Fill),
             ]
             .spacing(12),
-        );
+            row![
+                tip(
+                    button(text("Save cleanup settings"))
+                        .on_press(Message::WorldCleanupSave)
+                        .style(style::primary_button),
+                    "Save automatic cleanup and remove the legacy onDestroy entry.",
+                ),
+                tip(
+                    button(text("Delete old worlds now"))
+                        .on_press(Message::RequestDeleteWorlds)
+                        .style(style::danger_button),
+                    "Delete matching worlds immediately after confirmation.",
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12);
+        if let Some(error) = &self.world_error {
+            cleanup_form = cleanup_form.push(t_danger(error.clone()).size(12));
+        }
+        if let Some(warning) = self.keep_zero_warning() {
+            cleanup_form = cleanup_form.push(t_warn(warning).size(12));
+        }
+        let cleanup_card = card(cleanup_form);
 
         let version = self
             .version
@@ -585,5 +625,173 @@ mod tests {
                 "custom-sink".to_string()
             ]
         );
+    }
+
+    fn cleanup_tab(regex: &str, keep: &str) -> Tab {
+        Tab {
+            world_cleanup_enabled: true,
+            world_regex: regex.to_string(),
+            world_keep: keep.to_string(),
+            ..Tab::default()
+        }
+    }
+
+    #[test]
+    fn world_cleanup_save_preserves_regex_spaces() {
+        let mut tab = cleanup_tab("^Random Speedrun ", "50");
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::WorldCleanupSave, &mut data, &mut shared);
+
+        assert!(shared.busy, "{}", shared.error_text());
+        assert!(tab.world_error.is_none());
+        let cleanup = data
+            .config
+            .as_ref()
+            .and_then(|profile| profile.world_cleanup.as_ref())
+            .expect("worldCleanup");
+        assert_eq!(cleanup.regex(), "^Random Speedrun ");
+        assert_eq!(cleanup.keep(), 50);
+    }
+
+    #[test]
+    fn invalid_world_keep_is_rejected_inline_without_saving() {
+        for invalid in ["abc", "-1", "4294967296", "", "   ", "1.5", "+1"] {
+            let mut tab = cleanup_tab("^Random Speedrun ", invalid);
+            let mut data = Data {
+                config: Some(Profile {
+                    on_destroy: vec![hyprmcsr_core::config::Command::Simple(
+                        "$HYPRMCSR delete-old-worlds \"Old .*\" 50".to_string(),
+                    )],
+                    ..Profile::default()
+                }),
+                ..Data::default()
+            };
+            let mut shared = Shared::default();
+
+            let _ = tab.update(Message::WorldCleanupSave, &mut data, &mut shared);
+
+            assert!(
+                !shared.busy,
+                "keep {invalid:?} must not start a save: {}",
+                shared.error_text()
+            );
+            assert!(
+                tab.world_error.is_some(),
+                "keep {invalid:?} needs an inline error"
+            );
+            let profile = data.config.as_ref().expect("profile");
+            assert!(
+                profile.world_cleanup.is_none(),
+                "keep {invalid:?} must not be saved"
+            );
+            assert_eq!(
+                profile.on_destroy.len(),
+                1,
+                "legacy cleanup must stay untouched on invalid input"
+            );
+            assert!(shared.error_text().is_empty());
+        }
+    }
+
+    #[test]
+    fn world_keep_zero_is_saved_with_visible_warning() {
+        let mut tab = cleanup_tab("^Random Speedrun ", "0");
+        assert_eq!(
+            tab.keep_zero_warning(),
+            Some("Keep is 0: all matching worlds will be deleted.")
+        );
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+
+        let _ = tab.update(Message::WorldCleanupSave, &mut data, &mut shared);
+
+        assert!(shared.busy, "{}", shared.error_text());
+        assert!(tab.world_error.is_none());
+        let cleanup = data
+            .config
+            .as_ref()
+            .and_then(|profile| profile.world_cleanup.as_ref())
+            .expect("worldCleanup");
+        assert_eq!(cleanup.keep(), 0);
+        assert!(tab.keep_zero_warning().is_some());
+        assert!(cleanup_tab("^Run ", "1").keep_zero_warning().is_none());
+    }
+
+    #[test]
+    fn delete_now_validates_before_opening_confirm_and_keeps_exact_regex() {
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+
+        let mut invalid_regex = cleanup_tab("[", "50");
+        let _ = invalid_regex.update(Message::RequestDeleteWorlds, &mut data, &mut shared);
+        assert!(data.confirm.is_none());
+        assert!(invalid_regex.world_error.is_some());
+
+        let mut invalid_keep = cleanup_tab("^Run ", "abc");
+        let _ = invalid_keep.update(Message::RequestDeleteWorlds, &mut data, &mut shared);
+        assert!(data.confirm.is_none());
+        assert!(invalid_keep.world_error.is_some());
+
+        let mut zero = cleanup_tab("^Random Speedrun ", "0");
+        let _ = zero.update(Message::RequestDeleteWorlds, &mut data, &mut shared);
+        let (prompt, _) = data.confirm.as_ref().expect("confirm prompt");
+        assert!(prompt.contains("“^Random Speedrun ”"), "{prompt}");
+        assert!(
+            prompt.contains("all matching worlds will be deleted"),
+            "{prompt}"
+        );
+        assert!(zero.world_error.is_none());
+
+        let mut keeping = cleanup_tab("^Random Speedrun ", "2");
+        let _ = keeping.update(Message::RequestDeleteWorlds, &mut data, &mut shared);
+        let (prompt, _) = data.confirm.as_ref().expect("confirm prompt");
+        assert!(prompt.contains("“^Random Speedrun ”"), "{prompt}");
+        assert!(prompt.contains("keeping the 2 newest"), "{prompt}");
+        assert!(!prompt.contains("all matching worlds"), "{prompt}");
+    }
+
+    #[test]
+    fn confirm_delete_validates_and_uses_exact_regex() {
+        let mut invalid = cleanup_tab("^Run ", "abc");
+        let mut data = Data {
+            confirm: Some((
+                "Delete old worlds now?".to_string(),
+                crate::settings::ConfirmAction::Worlds,
+            )),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let _ = invalid.update(Message::ConfirmDeleteWorlds, &mut data, &mut shared);
+        assert!(data.confirm.is_none());
+        assert!(invalid.world_error.is_some());
+        assert!(!shared.busy);
+
+        let mut valid = cleanup_tab("^Random Speedrun ", "0");
+        match valid
+            .world_delete_request()
+            .expect("validated delete request")
+        {
+            Request::WorldsDelete {
+                regex,
+                keep,
+                minecraft_root,
+            } => {
+                assert_eq!(regex, "^Random Speedrun ");
+                assert_eq!(keep, 0);
+                assert!(minecraft_root.is_none());
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+        let _ = valid.update(Message::ConfirmDeleteWorlds, &mut data, &mut shared);
+        assert!(valid.world_error.is_none());
+        assert!(shared.busy);
     }
 }

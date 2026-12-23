@@ -1141,7 +1141,11 @@ logic as `hyprmcsr delete-old-worlds` and the `worlds.delete` RPC.
 
 Only directories directly inside the instance's `saves` folder are considered.
 The oldest matching worlds are deleted first. Invalid `regex` values and a
-negative or too-large `keep` are typed profile validation errors.
+negative or too-large `keep` are typed profile validation errors. The GUI keeps
+the regex exactly as entered, including leading and trailing spaces, and treats
+an empty or whitespace-only field as `.*`. It rejects non-numeric, negative or
+too-large `keep` values inline without saving; `keep: 0` is allowed but warned
+about, because every matching world is deleted.
 
 Older profiles may still contain the managed legacy command
 `$HYPRMCSR delete-old-worlds "<regex>" <keep>` in `onDestroy`. When
