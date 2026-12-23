@@ -1219,7 +1219,10 @@ The GUI's **Monitors** tab configures each detected monitor directly: a
 when it ends). Both are written to `startLayout`/`restoreLayout`, with one entry
 per output. There is deliberately no primary/secondary pair: with three or more
 displays those roles stop making sense. `gameMonitor` is the only named role
-and marks where Minecraft should run.
+and marks where Minecraft should run. In the advanced editor, invalid field
+text stays in the input with an inline error and does not change the draft;
+**Reset to automatic** clears only the active layout tab (session or restore)
+and leaves the other unchanged.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|

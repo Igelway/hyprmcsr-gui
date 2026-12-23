@@ -1816,6 +1816,46 @@ pub fn world_cleanup_from_form(enabled: bool, regex: &str, keep: &str) -> Result
     Ok(cleanup)
 }
 
+/// Parses one monitor mode field from the GUI. Modes are `WxH` or `WxH@Hz`
+/// with a positive integer width/height and a positive finite refresh rate.
+/// Empty input is rejected so a partially cleared field never reaches a draft.
+pub fn parse_monitor_mode(value: &str) -> Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Config(format!(
+            "invalid monitor mode {value:?}: expected \"WxH\" or \"WxH@Hz\""
+        )));
+    }
+    validate_monitor_mode_value(trimmed)
+        .map_err(|reason| Error::Config(format!("invalid monitor mode {value:?}: {reason}")))?;
+    Ok(trimmed.to_string())
+}
+
+/// Parses one monitor position axis (X or Y) from the GUI. Hyprland positions
+/// are integer pixels, matching `position` validation in the config.
+pub fn parse_monitor_coordinate(value: &str) -> Result<i32> {
+    parse_monitor_coordinate_value(value).map_err(|reason| {
+        Error::Config(format!(
+            "invalid monitor position coordinate {value:?}: {reason}"
+        ))
+    })
+}
+
+/// Parses one monitor scale field from the GUI. Only positive finite numbers
+/// are accepted; zero, negative, NaN and infinity stay in the field as errors.
+pub fn parse_monitor_scale(value: &str) -> Result<f64> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|scale| valid_monitor_scale(*scale))
+        .ok_or_else(|| {
+            Error::Config(format!(
+                "invalid monitor scale {value:?}: expected a positive number"
+            ))
+        })
+}
+
 pub fn validate_monitors(monitors: &Monitors) -> Result<()> {
     if let Some(game_monitor) = monitors.game_monitor() {
         validate_monitor_name("monitors.gameMonitor", game_monitor)?;
@@ -1845,7 +1885,7 @@ pub fn validate_monitors(monitors: &Monitors) -> Result<()> {
                 validate_monitor_position(&format!("{field}.position"), position)?;
             }
             if let Some(scale) = output.scale {
-                if !scale.is_finite() || scale <= 0.0 {
+                if !valid_monitor_scale(scale) {
                     return Err(Error::Config(format!(
                         "invalid {field}.scale {scale:?}: expected a positive number"
                     )));
@@ -1870,31 +1910,30 @@ fn validate_monitor_name(field: &str, value: &str) -> Result<()> {
 }
 
 fn validate_monitor_mode(field: &str, value: &str) -> Result<()> {
+    validate_monitor_mode_value(value)
+        .map_err(|reason| Error::Config(format!("invalid {field} {value:?}: {reason}")))
+}
+
+fn validate_monitor_mode_value(value: &str) -> std::result::Result<(), &'static str> {
     let (size, rate) = match value.split_once('@') {
         Some((size, rate)) => (size, Some(rate)),
         None => (value, None),
     };
     let Some((width, height)) = size.split_once('x') else {
-        return Err(Error::Config(format!(
-            "invalid {field} {value:?}: expected \"WxH\" or \"WxH@Hz\""
-        )));
+        return Err("expected \"WxH\" or \"WxH@Hz\"");
     };
     let positive = |text: &str| text.parse::<u32>().ok().filter(|value| *value > 0);
     if positive(width).is_none() || positive(height).is_none() {
-        return Err(Error::Config(format!(
-            "invalid {field} {value:?}: width and height must be positive integers"
-        )));
+        return Err("width and height must be positive integers");
     }
     if let Some(rate) = rate {
         if rate
             .parse::<f64>()
             .ok()
-            .filter(|value| *value > 0.0)
+            .filter(|value| value.is_finite() && *value > 0.0)
             .is_none()
         {
-            return Err(Error::Config(format!(
-                "invalid {field} {value:?}: refresh rate must be a positive number"
-            )));
+            return Err("refresh rate must be a positive number");
         }
     }
     Ok(())
@@ -1906,12 +1945,23 @@ fn validate_monitor_position(field: &str, value: &str) -> Result<()> {
             "invalid {field} {value:?}: expected \"XxY\""
         )));
     };
-    if x.parse::<i32>().is_err() || y.parse::<i32>().is_err() {
+    if parse_monitor_coordinate_value(x).is_err() || parse_monitor_coordinate_value(y).is_err() {
         return Err(Error::Config(format!(
             "invalid {field} {value:?}: X and Y must be integers"
         )));
     }
     Ok(())
+}
+
+fn parse_monitor_coordinate_value(value: &str) -> std::result::Result<i32, &'static str> {
+    value
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| "expected an integer")
+}
+
+fn valid_monitor_scale(scale: f64) -> bool {
+    scale.is_finite() && scale > 0.0
 }
 
 pub fn validate_size(size: &str) -> Result<()> {
@@ -2577,6 +2627,49 @@ mod tests {
             assert!(
                 validate_profile(&profile).is_err(),
                 "expected error for {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn monitor_editor_field_parsers_reject_invalid_and_partial_values() {
+        assert_eq!(
+            parse_monitor_mode(" 1920x1080@144 ").unwrap(),
+            "1920x1080@144"
+        );
+        assert_eq!(parse_monitor_mode("2560x1440").unwrap(), "2560x1440");
+        for invalid in [
+            "",
+            "   ",
+            "bogus",
+            "1920",
+            "1920x",
+            "0x1080",
+            "1920x0@144",
+            "1920x1080@",
+            "1920x1080@inf",
+            "1920x1080@0",
+        ] {
+            assert!(
+                parse_monitor_mode(invalid).is_err(),
+                "{invalid:?} must be rejected"
+            );
+        }
+
+        assert_eq!(parse_monitor_coordinate(" -12 ").unwrap(), -12);
+        assert_eq!(parse_monitor_coordinate("2560").unwrap(), 2560);
+        for invalid in ["", "abc", "1.5", "2x0", "1e3"] {
+            assert!(
+                parse_monitor_coordinate(invalid).is_err(),
+                "{invalid:?} must be rejected"
+            );
+        }
+
+        assert_eq!(parse_monitor_scale(" 1.25 ").unwrap(), 1.25);
+        for invalid in ["", "abc", "0", "-1", "inf", "NaN"] {
+            assert!(
+                parse_monitor_scale(invalid).is_err(),
+                "{invalid:?} must be rejected"
             );
         }
     }
