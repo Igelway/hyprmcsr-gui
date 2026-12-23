@@ -261,6 +261,7 @@ pub fn start(
     let bind_report = binds::install_binds(hypr, profile, &binary, &paths.profile)?;
     report.binds_applied = bind_report.applied;
     report.binds_errors = bind_report.errors;
+    store.set_binds_enabled(true)?;
 
     let backend = profile.minecraft.launcher();
     let prism_ctx = PrismContext::resolve(profile, &paths.env);
