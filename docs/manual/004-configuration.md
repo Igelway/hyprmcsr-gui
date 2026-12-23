@@ -92,6 +92,18 @@ Modes are edited in the GUI **Modes** tab (with their hotkeys) or in the profile
 JSON. Switching is deliberately hotkey-only; the GUI has no mode-switch
 buttons.
 
+Bind specs (`binds.toggleBinds`, values in `binds.modeSwitch`, keys in
+`binds.custom`) use Hyprland's `MODIFIERS,KEY` syntax: optional space-separated
+modifiers (`SHIFT`, `CTRL`, `ALT`, `SUPER`, `MOD1`–`MOD5`, …), a comma, then an
+XKB key name such as `h`, `F9`, `Return` or `HOME`, a mouse key or `code:<n>`.
+Examples: `",h"`, `",F9"`, `"SUPER,Return"`, `"SUPER SHIFT, Q"`, `",HOME"`.
+Invalid specs (for example `bad hotkey`, `not a hotkey!`, `,,`, newlines or
+unknown modifiers/keys) are rejected by validation, `binds.set` and the GUI;
+the GUI keeps the form values and leaves the profile unchanged. A mode hotkey is
+optional: leaving it empty saves the mode without a `binds.modeSwitch` entry
+and the Modes tab shows `no hotkey`. See [../CONFIG.md](../CONFIG.md) for the
+full syntax.
+
 ### Command syntax: string or object
 
 All command fields (`onStart`, `onDestroy`, `onToggleBinds`,

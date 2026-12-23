@@ -299,6 +299,29 @@ for every command.
 Sensitivity accepts string or number and is re-emitted in the same JSON shape.
 It is only passed to Hyprland when configured (not empty and not `null`).
 
+### Bind specs (`binds.*`)
+
+`binds.toggleBinds`, the values of `binds.modeSwitch` and the keys of
+`binds.custom` are Hyprland bind specs in the `MODIFIERS,KEY` form:
+
+- `MODIFIERS` is empty or a space-separated list of `SHIFT`, `CAPS`, `CTRL`
+  (`CONTROL`), `ALT`, `MOD1`–`MOD5`, `SUPER` (`WIN`, `LOGO`, `META`).
+- `KEY` is an XKB keysym name (`h`, `Q`, `F1`–`F35`, `Return`, `HOME`, `space`,
+  `XF86AudioMute`, …), a single ASCII letter or digit, a mouse key
+  (`mouse:272`, `mouse_left`, `mouse:wheel_up`) or a keycode (`code:10`).
+- Examples: `",h"`, `",F9"`, `"SUPER,Return"`, `"SUPER SHIFT, Q"`, `",HOME"`.
+
+The validator rejects empty or malformed specs, multiple commas, whitespace or
+control characters in the key part, newlines, unknown modifiers and unknown
+keys. It is shared by profile validation (`config validate`, `config.replace`),
+the `binds.set` RPC and the GUI Modes tab. A bare key without a comma (for
+example `"HOME"`) is accepted as a key-only spec; an empty toggle bind is not.
+
+A mode hotkey is optional: leaving the hotkey field empty in the Modes tab
+saves the mode without a `binds.modeSwitch` entry, and the mode list shows
+`no hotkey`. A stored `binds.modeSwitch` value must still be a non-empty valid
+bind spec.
+
 ### Mode sizes (`modeSwitch.*.size`)
 
 `size` is the game's pixel size, not a Hyprland window size: `384x16384` means

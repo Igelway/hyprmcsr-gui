@@ -41,9 +41,16 @@ behaviour described in [../JINGLE.md](../JINGLE.md).
   `",F1"`); the value is either one command or a list of commands that run in
   parallel.
 
-Bind syntax is the same as in Hyprland. See the
-[Hyprland Wiki on binds](https://wiki.hyprland.org/Configuring/Binds/) for the
-modifier/key format.
+Bind syntax is the same as in Hyprland: optional space-separated modifiers
+(`SHIFT`, `CAPS`, `CTRL`/`CONTROL`, `ALT`, `MOD1`–`MOD5`, `SUPER`/`WIN`/`LOGO`/
+`META`), a comma, then an XKB key name (`h`, `Q`, `F1`–`F35`, `Return`, `HOME`,
+`space`, `XF86…`), a mouse key (`mouse:272`, `mouse_left`, `mouse:wheel_up`) or
+a keycode (`code:10`). Examples: `",h"`, `",F9"`, `"SUPER,Return"`,
+`"SUPER SHIFT, Q"`, `",HOME"`. Empty specs, multiple commas, whitespace or
+newlines in the key part and unknown modifiers or keys are rejected by profile
+validation, the RPC and the GUI forms. See the
+[Hyprland Wiki on binds](https://wiki.hyprland.org/Configuring/Binds/) and
+[../CONFIG.md](../CONFIG.md#bind-specs-binds) for the full rules.
 
 ### Toggle-bind hooks
 
@@ -132,9 +139,12 @@ hyprmcsr mode apply tall --json
 The **Modes** tab lists, adds, edits and deletes modes together with their
 hotkeys. It also edits the binds-toggle key and the custom binds: the
 custom-bind form takes a Hyprland key and one command per line (one line is
-stored as a string, several as the array form). Switching itself is
-deliberately **hotkey-only**: the GUI edits modes and binds but has no
-mode-switch buttons. This matches [../JINGLE.md](../JINGLE.md).
+stored as a string, several as the array form). Invalid hotkeys are rejected
+inline; the form keeps its values and the profile stays unchanged. A mode
+hotkey is optional: leaving it empty saves the mode without a bind and the
+list shows `no hotkey`. Switching itself is deliberately **hotkey-only**: the
+GUI edits modes and binds but has no mode-switch buttons. This matches
+[../JINGLE.md](../JINGLE.md).
 
 While a session is running, bind and mode edits are reinstalled immediately by
 the daemon; profile editing in the GUI stays locked until the session stops.

@@ -449,6 +449,65 @@ fn config_validate_with_unknown_profile_reports_invalid() {
 }
 
 #[test]
+fn config_validate_rejects_invalid_bind_specs() {
+    let (_dir, paths) = fixture();
+    let (socket, handle) = start_daemon(&paths);
+
+    for value in [
+        json!({"binds": {"toggleBinds": "bad hotkey"}}),
+        json!({"binds": {"modeSwitch": {"tall": "not a hotkey!"}}}),
+        json!({"binds": {"custom": {",,": "echo hi"}}}),
+    ] {
+        let validate = send_raw(
+            &socket,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "config.validateValue",
+                "params": {"value": value}
+            })
+            .to_string(),
+        );
+        assert!(validate.get("error").is_none(), "{validate}");
+        assert_eq!(validate["result"]["valid"], false, "{validate}");
+    }
+
+    let valid = send_raw(
+        &socket,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "config.validateValue",
+            "params": {"value": {
+                "binds": {
+                    "toggleBinds": ",F9",
+                    "modeSwitch": {"tall": "SUPER SHIFT, Q"},
+                    "custom": {",F1": "echo hi"}
+                }
+            }}
+        })
+        .to_string(),
+    );
+    assert!(valid.get("error").is_none(), "{valid}");
+    assert_eq!(valid["result"]["valid"], true, "{valid}");
+
+    let replace = send_raw(
+        &socket,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "config.replace",
+            "params": {"value": {"binds": {"custom": {"bad hotkey": "echo hi"}}}}
+        })
+        .to_string(),
+    );
+    assert_eq!(replace["error"]["code"], -32002);
+    assert_eq!(replace["error"]["data"]["kind"], "Config");
+
+    stop_daemon(&socket, handle);
+}
+
+#[test]
 fn live_state_and_state_watch_expose_legacy_fields() {
     let _env = ENV_LOCK
         .lock()
