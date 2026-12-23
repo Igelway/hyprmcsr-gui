@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -316,6 +317,71 @@ pub fn set_main_no_frame_rule(enabled: bool) {
     );
 }
 
+/// Serializes and cancels main-window configure jobs. Each request gets a
+/// monotonically increasing ticket; only the latest ticket may apply IPC calls.
+/// The mutex ensures a slow older job can never land after a newer one.
+#[derive(Clone, Default)]
+pub struct ConfigureGate {
+    state: Arc<ConfigureState>,
+}
+
+#[derive(Default)]
+struct ConfigureState {
+    generation: AtomicU64,
+    ipc_lock: Mutex<()>,
+}
+
+/// Identifies one requested main-window configure job.
+#[derive(Clone)]
+pub struct ConfigureTicket {
+    gate: ConfigureGate,
+    generation: u64,
+}
+
+impl ConfigureGate {
+    pub fn request(&self) -> ConfigureTicket {
+        let generation = self
+            .state
+            .generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        ConfigureTicket {
+            gate: self.clone(),
+            generation,
+        }
+    }
+
+    pub fn current_generation(&self) -> u64 {
+        self.state.generation.load(Ordering::SeqCst)
+    }
+}
+
+impl ConfigureTicket {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.gate.current_generation() == self.generation
+    }
+
+    /// Runs `apply` under the IPC lock only while this ticket is still the
+    /// latest request. The ticket is checked again after waiting for the lock,
+    /// so a queued older worker never applies after a newer one.
+    pub fn run_serialized<R>(&self, apply: impl FnOnce(&ConfigureTicket) -> R) -> Option<R> {
+        let _guard = self
+            .gate
+            .state
+            .ipc_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.is_current() {
+            return None;
+        }
+        Some(apply(self))
+    }
+}
+
 /// Applies the floating/tiling state to the hyprmcsr windows of this process.
 /// Works with both the legacy `hyprctl dispatch` and the Lua IPC provider,
 /// because the command builders come from `hyprmcsr-core`. Call it off the UI
@@ -323,11 +389,18 @@ pub fn set_main_no_frame_rule(enabled: bool) {
 /// open) are visible in `hyprctl clients`, so a freshly opened window is not
 /// left tiled after the already-known window is found first.
 pub fn float_current(enabled: bool, expected: usize) {
+    float_current_until(enabled, expected, || true);
+}
+
+fn float_current_until(enabled: bool, expected: usize, is_current: impl Fn() -> bool) {
     let hypr = hyprmcsr_core::hyprland::Hyprland::process();
     let pid = std::process::id() as i64;
     let expected = expected.max(1);
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..60 {
+        if !is_current() {
+            return;
+        }
         let Ok(clients) = hypr.clients() else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
@@ -337,6 +410,9 @@ pub fn float_current(enabled: bool, expected: usize) {
             .filter(|client| client.pid == Some(pid))
             .collect();
         for client in ours {
+            if !is_current() {
+                return;
+            }
             seen.insert(client.address.clone());
             let _ = if enabled {
                 hypr.set_floating(&client.address)
@@ -377,21 +453,61 @@ pub fn capture_main_window_anchor() -> Option<WindowAnchor> {
         .map(anchor_from_at)
 }
 
-/// Applies floating/tiling and an optional exact size to the running main
-/// window, leaving it on the monitor it already occupies. Call it off the UI
-/// thread: it waits briefly for Hyprland to list the window after a map.
+/// Applies floating/tiling and an optional exact size to the main window,
+/// leaving it on the monitor it already occupies. Call it off the UI thread:
+/// it waits briefly for Hyprland to list the window after a map. Returns
+/// whether the job was still current when it finished.
 pub fn configure_main_window(
+    ticket: &ConfigureTicket,
     floating: bool,
     size: Option<(u32, u32)>,
     anchor: Option<WindowAnchor>,
-) {
+) -> bool {
+    ticket
+        .run_serialized(|ticket| configure_main_window_locked(ticket, floating, size, anchor))
+        .unwrap_or(false)
+}
+
+/// Switches the floating/tiling state of every GUI window and then configures
+/// the main window as one serialized, cancellable job.
+pub fn float_and_configure_main_window(
+    ticket: &ConfigureTicket,
+    enabled: bool,
+    expected: usize,
+    floating: bool,
+    size: Option<(u32, u32)>,
+    anchor: Option<WindowAnchor>,
+) -> bool {
+    ticket
+        .run_serialized(|ticket| {
+            float_current_until(enabled, expected, || ticket.is_current());
+            if !ticket.is_current() {
+                return false;
+            }
+            configure_main_window_locked(ticket, floating, size, anchor)
+        })
+        .unwrap_or(false)
+}
+
+fn configure_main_window_locked(
+    ticket: &ConfigureTicket,
+    floating: bool,
+    size: Option<(u32, u32)>,
+    anchor: Option<WindowAnchor>,
+) -> bool {
     let hypr = Hyprland::process();
     let pid = std::process::id() as i64;
     for _ in 0..60 {
+        if !ticket.is_current() {
+            return false;
+        }
         let Ok(clients) = hypr.clients() else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
+        if !ticket.is_current() {
+            return false;
+        }
         let Some(client) = clients
             .into_iter()
             .find(|client| is_main_gui_client(client, pid))
@@ -404,57 +520,69 @@ pub fn configure_main_window(
         // fullscreen/maximized state explicitly through Hyprland IPC instead of
         // asking the Wayland client to do it.
         if client.fullscreen != 0 {
+            if !ticket.is_current() {
+                return false;
+            }
             let _ = hypr.unset_fullscreen(&client.address);
+        }
+        if !ticket.is_current() {
+            return false;
         }
         let _ = if floating {
             hypr.set_floating(&client.address)
         } else {
             hypr.set_tiled(&client.address)
         };
-        if floating {
-            if let Some((width, height)) = size {
-                // The compositor may still be processing the fresh min/max
-                // hints from winit when this thread starts. Retry the exact
-                // resize briefly until Hyprland reports the requested size.
-                for _ in 0..10 {
+        if let Some((width, height)) = size {
+            // The compositor may still be processing the fresh min/max hints
+            // from winit when this thread starts. Retry the exact resize
+            // briefly until Hyprland reports the requested size. Tiled
+            // windows keep their compositor-managed position, so only floating
+            // windows are moved back to the captured top-left anchor.
+            for _ in 0..10 {
+                if !ticket.is_current() {
+                    return false;
+                }
+                let _ = if floating {
                     match anchor {
-                        Some(anchor) => {
-                            let _ = hypr.resize_and_place(
-                                &client.address,
-                                width,
-                                height,
-                                WindowPlacement::Corner {
-                                    x: anchor.x,
-                                    y: anchor.y,
-                                },
-                            );
-                        }
-                        None => {
-                            let _ = hypr.resize_window(&client.address, width, height);
-                        }
+                        Some(anchor) => hypr.resize_and_place(
+                            &client.address,
+                            width,
+                            height,
+                            WindowPlacement::Corner {
+                                x: anchor.x,
+                                y: anchor.y,
+                            },
+                        ),
+                        None => hypr.resize_window(&client.address, width, height),
                     }
-                    std::thread::sleep(Duration::from_millis(40));
-                    let matches = hypr
-                        .clients()
-                        .ok()
-                        .and_then(|clients| {
-                            clients
-                                .into_iter()
-                                .find(|candidate| candidate.address == client.address)
-                        })
-                        .and_then(|candidate| candidate.size)
-                        .is_some_and(|(w, h)| {
-                            (w - f64::from(width)).abs() <= 1.0
-                                && (h - f64::from(height)).abs() <= 1.0
-                        });
-                    if matches {
-                        break;
-                    }
+                } else {
+                    hypr.resize_window(&client.address, width, height)
+                };
+                std::thread::sleep(Duration::from_millis(40));
+                if !ticket.is_current() {
+                    return false;
+                }
+                let matches = hypr
+                    .clients()
+                    .ok()
+                    .and_then(|clients| {
+                        clients
+                            .into_iter()
+                            .find(|candidate| candidate.address == client.address)
+                    })
+                    .and_then(|candidate| candidate.size)
+                    .is_some_and(|(w, h)| {
+                        (w - f64::from(width)).abs() <= 1.0 && (h - f64::from(height)).abs() <= 1.0
+                    });
+                if matches {
+                    break;
                 }
             }
         }
-        return;
+        return ticket.is_current();
     }
+    false
 }
 
 fn is_main_gui_client(client: &Client, pid: i64) -> bool {
@@ -483,7 +611,11 @@ pub fn open_url(url: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GuiSettings, WindowAnchor, anchor_from_at};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::{ConfigureGate, GuiSettings, WindowAnchor, anchor_from_at};
     use crate::quick_launch::QuickLaunchBar;
 
     #[test]
@@ -529,5 +661,55 @@ mod tests {
         );
         assert_eq!(anchor_from_at((10.6, 20.4)), WindowAnchor { x: 11, y: 20 });
         assert_eq!(anchor_from_at((-5.6, -0.4)), WindowAnchor { x: -6, y: 0 });
+    }
+
+    #[test]
+    fn newer_configure_ticket_cancels_older_ones() {
+        let gate = ConfigureGate::default();
+        let first = gate.request();
+        let second = gate.request();
+
+        assert!(!first.is_current());
+        assert!(second.is_current());
+        assert_eq!(second.generation(), first.generation() + 1);
+        assert_eq!(gate.current_generation(), second.generation());
+
+        let mut applied = Vec::new();
+        assert!(first.run_serialized(|_| applied.push("stale")).is_none());
+        assert_eq!(applied, Vec::<&str>::new());
+
+        assert_eq!(
+            second.run_serialized(|ticket| {
+                assert!(ticket.is_current());
+                applied.push("latest");
+                7
+            }),
+            Some(7)
+        );
+        assert_eq!(applied, vec!["latest"]);
+    }
+
+    #[test]
+    fn stale_ticket_is_rejected_after_waiting_for_the_ipc_lock() {
+        let gate = ConfigureGate::default();
+        let first = gate.request();
+        let guard = gate.state.ipc_lock.lock().unwrap();
+        let applied = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let applied = applied.clone();
+            let first = first.clone();
+            std::thread::spawn(move || {
+                first
+                    .run_serialized(|_| applied.store(true, Ordering::SeqCst))
+                    .is_some()
+            })
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        let latest = gate.request();
+        drop(guard);
+
+        assert!(!worker.join().unwrap());
+        assert!(!applied.load(Ordering::SeqCst));
+        assert_eq!(latest.run_serialized(|_| true), Some(true));
     }
 }
