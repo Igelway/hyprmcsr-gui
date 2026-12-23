@@ -80,6 +80,12 @@ start/stop pair in the current profile; it does not touch your global
   in **Advanced / raw config** (the managed visual config does not define
   `deflocalkeys`). Typing in the target field is not treated as a trigger.
   Invalid rows are blocked inline before Apply.
+- **Clear list** asks for confirmation before removing all remaps from the
+  draft. **Cancel** keeps the list unchanged; **Confirm** empties the draft,
+  which does not change the saved config until **Apply**. **Refresh** reloads
+  the saved shared config; if the editor has unsaved Kanata changes it asks
+  **Discard unsaved Kanata changes and reload the saved config?** first, and
+  **Cancel** keeps the draft.
 - The generated config always contains a **default layer** (active at startup)
   and a **remap layer**. The toggle key (default `f8`) switches between them,
   so remaps only apply while the remap layer is on. The toggle field validates
@@ -113,10 +119,17 @@ start/stop pair in the current profile; it does not touch your global
   escape hatch for other layer formats, macros, `deflocalkeys` and tap-hold,
   which do not belong in the simple visual editor. You can also use the manual
   profile integration below. The visual and raw views are alternatives, not
-  merged.
-- **Export a copy** is a secondary, collapsed section. It saves the preview to a
-  path you choose (or pick a folder with **Browse…**) and refuses to overwrite an
-  existing file.
+  merged: **Edit raw config** switches visibly to the raw editor (with an inline
+  raw-mode note), and **Switch to visual editor** returns to the visual editor
+  when the text maps back. A raw config the visual editor cannot represent stays
+  in the raw view and says why inline. Switching back to raw regenerates the
+  preview from the current visual list; switching views without edits does not
+  mark the draft as changed.
+- **Export a copy** is a secondary, collapsed section. The export field shows an
+  editable default inside the config directory:
+  `$CONFIG_ROOT/kanata/hyprmcsr-export.kbd`. Leaving the field empty uses that
+  default; **Browse…** picks another location explicitly, and the success message
+  shows the actual path. Export refuses to overwrite an existing file.
 
 The generated config enables `process-unmapped-keys yes`, so keys outside the
 remap list keep working. The toggle key must be a known physical key and differ

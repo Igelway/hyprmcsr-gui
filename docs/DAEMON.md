@@ -73,11 +73,11 @@ inspection of other profiles.
 | `state.watch` | `{}` | `{subscribed: true}` → `event.state` |
 | `observer.start` / `observer.stop` | `{}` | `{observing}` |
 | `programs.preview` | `{name?, command, rememberPid?}` | `{name, onStart, onDestroy}` (Kanata PID pattern, no write) |
-| `kanata.status` | `{}` | `{available, enabled, configPath, managed, applied, config?, setup, warnings, installHint, permissionHint, executable?, executableSource, customExecutable?, version?, permissions, legacyConfig?}` |
+| `kanata.status` | `{}` | `{available, enabled, configPath, defaultExportPath, managed, applied, config?, setup, warnings, installHint, permissionHint, executable?, executableSource, customExecutable?, version?, permissions, legacyConfig?}` (raw managed configs return `setup.raw`) |
 | `kanata.validate` | `{setup: {toggleKey, remaps, raw?}}` | `{available, valid, output, installHint}` (runs `kanata --check`; a visual `setup` renders default + remap layers, `raw` is checked unchanged) |
 | `kanata.apply` | `{setup}` | `{configPath, onStart, onDestroy, backupPath?}` (validates first, writes `$CONFIG_ROOT/kanata/hyprmcsr.kbd`, manages the PID pair, sets the global toggle on) |
 | `kanata.disable` | `{}` | `{removed, configRemoved, stopped}` (removes managed commands, stops the tracked process and deletes the marked shared config; legacy per-profile files are kept) |
-| `kanata.export` | `{path, setup}` | `{path}` (refuses to overwrite an existing file) |
+| `kanata.export` | `{path, setup}` | `{path}` (empty path uses `$CONFIG_ROOT/kanata/hyprmcsr-export.kbd`; refuses to overwrite an existing file) |
 | `kanata.setEnabled` | `{enabled}` | `{enabled, removed, stopped}` (global toggle; enabling restores the managed pair from the existing shared config, disabling pauses: removes the pair and stops the process but keeps the config) |
 | `kanata.setExecutable` | `{path}` | `{executable?, source, version?}` (empty path clears the custom executable) |
 | `kanata.stop` | `{}` | `true`/`false` (stops only the process tracked by the managed PID file) |

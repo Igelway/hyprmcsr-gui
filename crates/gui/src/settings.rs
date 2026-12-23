@@ -104,6 +104,8 @@ pub enum ConfirmAction {
     CustomBind(String),
     Repo(String),
     Worlds,
+    InputClearRemaps,
+    InputRefresh,
 }
 
 impl ConfirmAction {
@@ -122,6 +124,10 @@ impl ConfirmAction {
                 Message::ToolsTab(tools_tab::Message::ConfirmDeleteRepo(name.clone()))
             }
             ConfirmAction::Worlds => Message::SystemTab(system_tab::Message::ConfirmDeleteWorlds),
+            ConfirmAction::InputClearRemaps => {
+                Message::InputTab(input_tab::Message::ConfirmClearRemaps)
+            }
+            ConfirmAction::InputRefresh => Message::InputTab(input_tab::Message::ConfirmRefresh),
         }
     }
 }
@@ -923,6 +929,7 @@ impl Settings {
                 }
             }
             Message::Refresh => {
+                self.input_tab.request_refresh(&mut self.data);
                 Task::batch([app::core_tasks(&shared.profile), tasks(&shared.profile)])
             }
             Message::Close => {
@@ -2853,5 +2860,195 @@ mod tests {
             .notices
             .expire(std::time::Instant::now() + std::time::Duration::from_secs(3600));
         assert!(shared.notices.items().is_empty());
+    }
+
+    #[test]
+    fn refresh_with_dirty_input_draft_asks_before_discarding() {
+        let mut settings = Settings {
+            tab: SettingsTab::Input,
+            ..Settings::default()
+        };
+        settings.input_tab.dirty = true;
+        settings.input_tab.remaps = vec![super::input_tab::RemapRow {
+            label: "Caps Lock".to_string(),
+            source: "caps".to_string(),
+            target: "esc".to_string(),
+        }];
+        let mut shared = Shared::default();
+        let _ = settings.update(Message::Refresh, &mut shared);
+        assert!(settings.data.confirm.is_some());
+        assert!(settings.input_tab.dirty);
+        assert_eq!(settings.input_tab.remaps.len(), 1);
+        assert_eq!(settings.input_tab.remaps[0].target, "esc");
+    }
+
+    #[test]
+    fn refresh_with_clean_input_reloads_the_baseline() {
+        let mut settings = Settings {
+            tab: SettingsTab::Input,
+            ..Settings::default()
+        };
+        let mut shared = Shared::default();
+        let profile = shared.profile.clone();
+        let status = |target: &str| {
+            Message::InputTab(super::input_tab::Message::StatusLoaded {
+                profile: profile.clone(),
+                result: Box::new(Ok(hyprmcsr_core::protocol::KanataStatusReport {
+                    available: true,
+                    enabled: true,
+                    setup: hyprmcsr_core::kanata::Setup {
+                        toggle_key: "f8".to_string(),
+                        remaps: vec![hyprmcsr_core::kanata::Remap {
+                            source: "caps".to_string(),
+                            target: target.to_string(),
+                        }],
+                        raw: None,
+                    },
+                    ..Default::default()
+                })),
+            })
+        };
+        let _ = settings.update(status("esc"), &mut shared);
+        assert_eq!(settings.input_tab.remaps[0].target, "esc");
+        let _ = settings.update(Message::Refresh, &mut shared);
+        let _ = settings.update(status("ret"), &mut shared);
+        assert_eq!(settings.input_tab.remaps.len(), 1);
+        assert_eq!(settings.input_tab.remaps[0].target, "ret");
+        assert!(!settings.input_tab.dirty);
+    }
+
+    #[test]
+    fn cancelling_refresh_keeps_the_dirty_input_draft() {
+        let mut settings = Settings {
+            tab: SettingsTab::Input,
+            ..Settings::default()
+        };
+        settings.input_tab.dirty = true;
+        settings.input_tab.remaps = vec![super::input_tab::RemapRow {
+            label: "Caps Lock".to_string(),
+            source: "caps".to_string(),
+            target: "esc".to_string(),
+        }];
+        let mut shared = Shared::default();
+        let _ = settings.update(Message::Refresh, &mut shared);
+        assert!(settings.data.confirm.is_some());
+        let _ = settings.update(Message::ConfirmCancel, &mut shared);
+        assert!(settings.data.confirm.is_none());
+        assert!(settings.input_tab.dirty);
+        assert_eq!(settings.input_tab.remaps.len(), 1);
+        assert_eq!(settings.input_tab.remaps[0].target, "esc");
+    }
+
+    #[test]
+    fn cancelling_clear_list_keeps_the_remaps() {
+        let mut settings = Settings {
+            tab: SettingsTab::Input,
+            ..Settings::default()
+        };
+        let mut shared = Shared::default();
+        let _ = settings.update(
+            Message::InputTab(super::input_tab::Message::StatusLoaded {
+                profile: shared.profile.clone(),
+                result: Box::new(Ok(hyprmcsr_core::protocol::KanataStatusReport {
+                    available: true,
+                    enabled: true,
+                    setup: hyprmcsr_core::kanata::Setup {
+                        toggle_key: "f8".to_string(),
+                        remaps: vec![hyprmcsr_core::kanata::Remap {
+                            source: "caps".to_string(),
+                            target: "ret".to_string(),
+                        }],
+                        raw: None,
+                    },
+                    ..Default::default()
+                })),
+            }),
+            &mut shared,
+        );
+        let _ = settings.update(
+            Message::InputTab(super::input_tab::Message::ClearRemaps),
+            &mut shared,
+        );
+        assert!(settings.data.confirm.is_some());
+        let _ = settings.update(Message::ConfirmCancel, &mut shared);
+        assert!(settings.data.confirm.is_none());
+        assert_eq!(settings.input_tab.remaps.len(), 1);
+        assert_eq!(settings.input_tab.remaps[0].target, "ret");
+    }
+
+    #[test]
+    fn refresh_after_clear_confirms_and_restores_the_baseline() {
+        let mut settings = Settings {
+            tab: SettingsTab::Input,
+            ..Settings::default()
+        };
+        let mut shared = Shared::default();
+        let profile = shared.profile.clone();
+        let status = Message::InputTab(super::input_tab::Message::StatusLoaded {
+            profile,
+            result: Box::new(Ok(hyprmcsr_core::protocol::KanataStatusReport {
+                available: true,
+                enabled: true,
+                setup: hyprmcsr_core::kanata::Setup {
+                    toggle_key: "f8".to_string(),
+                    remaps: vec![hyprmcsr_core::kanata::Remap {
+                        source: "caps".to_string(),
+                        target: "ret".to_string(),
+                    }],
+                    raw: None,
+                },
+                ..Default::default()
+            })),
+        });
+        let _ = settings.update(status, &mut shared);
+        let _ = settings.update(
+            Message::InputTab(super::input_tab::Message::ClearRemaps),
+            &mut shared,
+        );
+        let _ = settings.update(
+            Message::InputTab(super::input_tab::Message::ConfirmClearRemaps),
+            &mut shared,
+        );
+        assert!(settings.input_tab.remaps.is_empty());
+        assert!(settings.input_tab.dirty);
+
+        let _ = settings.update(Message::Refresh, &mut shared);
+        assert!(settings.data.confirm.is_some());
+        let _ = settings.update(
+            Message::InputTab(super::input_tab::Message::ConfirmRefresh),
+            &mut shared,
+        );
+        assert!(settings.data.confirm.is_none());
+        assert!(!settings.input_tab.dirty);
+        assert!(
+            settings
+                .input_tab
+                .load_status
+                .as_deref()
+                .is_some_and(|status| status.contains("Draft discarded"))
+        );
+
+        let _ = settings.update(
+            Message::InputTab(super::input_tab::Message::StatusLoaded {
+                profile: shared.profile.clone(),
+                result: Box::new(Ok(hyprmcsr_core::protocol::KanataStatusReport {
+                    available: true,
+                    enabled: true,
+                    setup: hyprmcsr_core::kanata::Setup {
+                        toggle_key: "f8".to_string(),
+                        remaps: vec![hyprmcsr_core::kanata::Remap {
+                            source: "caps".to_string(),
+                            target: "ret".to_string(),
+                        }],
+                        raw: None,
+                    },
+                    ..Default::default()
+                })),
+            }),
+            &mut shared,
+        );
+        assert_eq!(settings.input_tab.remaps.len(), 1);
+        assert_eq!(settings.input_tab.remaps[0].target, "ret");
+        assert!(!settings.input_tab.dirty);
     }
 }

@@ -53,11 +53,17 @@ $CONFIG_ROOT/kanata/hyprmcsr.kbd
 The file is managed by hyprmcsr: it starts with the marker comment
 `;; Managed by hyprmcsr (Settings > Input)`. Applying refuses to overwrite an
 existing file without that marker, so a user-owned config is never replaced.
-Export writes a copy to a path you choose and refuses to overwrite an existing
-file. A previous managed config is copied to `hyprmcsr.kbd.bak` before it is
-replaced. Reading the setup — opening the Input tab, switching profiles, or
-seeding the starter list into the editor — never writes; only an explicit
-**Apply** replaces the file.
+Export writes a copy to the path shown in the UI and refuses to overwrite an
+existing file. Its default is
+`$CONFIG_ROOT/kanata/hyprmcsr-export.kbd` (inside the config directory and
+editable in the field); an empty export path uses that default, and the success
+message names the actual written path. Any other location is only used when
+you enter or pick it explicitly. **Clear list** asks for confirmation before
+clearing the draft, and **Refresh** reloads the saved config (asking before it
+discards unsaved Kanata changes). A previous managed config is copied to
+`hyprmcsr.kbd.bak` before it is replaced. Reading the setup — opening the Input
+tab, switching profiles, or seeding the starter list into the editor — never
+writes; only an explicit **Apply** replaces the file.
 
 A small GUI-only metadata file stores the global **Use Kanata** state and the
 optional custom executable path:
