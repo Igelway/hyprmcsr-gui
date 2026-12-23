@@ -781,6 +781,39 @@ fn compact_counter<'a>(tools: &[QuickTool]) -> Element<'a, Message> {
     tip(button, format!("Show quick launch\n{} tools", tools.len()))
 }
 
+const COMPACT_OUTER_PADDING: f32 = 9.0 + 13.0;
+const COMPACT_STRIPE_AND_GAP: f32 = 4.0 + 13.0;
+const COMPACT_ROW_GAP: f32 = 8.0;
+const COMPACT_PROFILE_DOT_AND_GAP: f32 = 10.0 + 8.0;
+const COMPACT_PROFILE_CHAR_WIDTH: f32 = 9.0;
+const COMPACT_DIVIDER_WIDTH: f32 = 1.0 + 3.0 + 3.0;
+const COMPACT_STOP_WIDTH: f32 = 80.0;
+const COMPACT_ACTION_WIDTH: f32 = 36.0;
+const COMPACT_TILE_WIDTH: f32 = 42.0;
+const COMPACT_TILE_GAP: f32 = 8.0;
+
+/// Width left for tool tiles in the expanded compact bar after reserving the
+/// profile, Stop, collapse and expand controls inside the fitted window. The
+/// view wraps the tiles in a bounded horizontal scrollable using this budget
+/// so many tools never clip the controls out of the 605 px window.
+pub fn compact_expanded_tool_viewport(profile_chars: usize) -> f32 {
+    let window = crate::app::compact_main_size(QuickLaunchBar::Expanded, profile_chars).width;
+    let crow_width = window - COMPACT_OUTER_PADDING - COMPACT_STRIPE_AND_GAP;
+    let profile_width =
+        COMPACT_PROFILE_DOT_AND_GAP + profile_chars as f32 * COMPACT_PROFILE_CHAR_WIDTH;
+    // crow has six children: profile, divider, quick area, divider, Stop and
+    // the expand chevron.
+    let chrome = profile_width
+        + 2.0 * COMPACT_DIVIDER_WIDTH
+        + COMPACT_STOP_WIDTH
+        + COMPACT_ACTION_WIDTH
+        + 5.0 * COMPACT_ROW_GAP;
+    let quick_width = (crow_width - chrome).max(0.0);
+    // The quick area holds Minecraft, the tool viewport, the collapse chevron
+    // and two gaps.
+    (quick_width - COMPACT_TILE_WIDTH - COMPACT_ACTION_WIDTH - 2.0 * COMPACT_TILE_GAP).max(0.0)
+}
+
 fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
     let color = profile_color(shared)
         .map(style::profile_stripe_color)
@@ -805,15 +838,34 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
     } else {
         match shared.gui.quick_launch_bar {
             QuickLaunchBar::Expanded => {
-                quick.push(minecraft_tile(shared, true));
+                let mut tool_row = row![].spacing(COMPACT_TILE_GAP).align_y(Alignment::Center);
                 for tool in &tools {
-                    quick.push(tool_tile(tool, shared, true));
+                    tool_row = tool_row.push(tool_tile(tool, shared, true));
                 }
-                quick.push(compact_action(
-                    Icon::ChevronLeft,
-                    "Collapse quick launch",
-                    Message::SetQuickLaunchBar(QuickLaunchBar::Collapsed),
-                ));
+                let viewport = compact_expanded_tool_viewport(shared.profile.chars().count());
+                let tools_scroll = scrollable(tool_row)
+                    .horizontal()
+                    .height(Length::Fixed(42.0));
+                let tools_view: Element<'a, Message> = container(tools_scroll)
+                    .width(Fill)
+                    .max_width(viewport)
+                    .clip(true)
+                    .into();
+                quick.push(
+                    row![
+                        minecraft_tile(shared, true),
+                        tools_view,
+                        compact_action(
+                            Icon::ChevronLeft,
+                            "Collapse quick launch",
+                            Message::SetQuickLaunchBar(QuickLaunchBar::Collapsed),
+                        ),
+                    ]
+                    .spacing(COMPACT_TILE_GAP)
+                    .align_y(Alignment::Center)
+                    .width(Fill)
+                    .into(),
+                );
             }
             QuickLaunchBar::Collapsed => {
                 quick.push(minecraft_tile(shared, true));
@@ -825,8 +877,10 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
         }
     }
     let notice_shown = notice.is_some();
+    let expanded_without_notice =
+        !notice_shown && shared.gui.quick_launch_bar == QuickLaunchBar::Expanded;
     let mut quick_row = row![].spacing(8).align_y(Alignment::Center);
-    if notice_shown {
+    if notice_shown || expanded_without_notice {
         quick_row = quick_row.width(Fill);
     }
     for child in quick {
@@ -1473,5 +1527,29 @@ mod tests {
         let title = compact_notice_title(notice);
         assert_eq!(title.chars().count(), 40);
         assert!(title.ends_with('…'));
+    }
+
+    #[test]
+    fn expanded_compact_bar_reserves_controls_and_scrolls_many_tools() {
+        for profile_chars in [1, 4, 5, 12, 24] {
+            let window = crate::app::compact_main_size(QuickLaunchBar::Expanded, profile_chars);
+            let viewport = compact_expanded_tool_viewport(profile_chars);
+            assert!(
+                viewport >= COMPACT_TILE_WIDTH,
+                "profile {profile_chars} leaves no tile viewport: {viewport}"
+            );
+            assert!(viewport < window.width);
+            assert!(
+                window.width - viewport > COMPACT_STOP_WIDTH + COMPACT_ACTION_WIDTH,
+                "profile {profile_chars} clips Stop/expand controls: {viewport}"
+            );
+        }
+
+        let viewport = compact_expanded_tool_viewport(5);
+        let two_tiles = 2.0 * COMPACT_TILE_WIDTH + COMPACT_TILE_GAP;
+        let twenty_tiles = 20.0 * COMPACT_TILE_WIDTH + 19.0 * COMPACT_TILE_GAP;
+        assert!(viewport > two_tiles);
+        assert!(twenty_tiles > viewport);
+        assert!(viewport < two_tiles + 6.0 * (COMPACT_TILE_WIDTH + COMPACT_TILE_GAP));
     }
 }

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use iced::{Size, Task, Theme, window};
 use serde::de::DeserializeOwned;
 
-use crate::client::{self, CallError, GuiSettings};
+use crate::client::{self, CallError, ConfigureGate, GuiSettings};
 use crate::data::{self, JarsInfo, ProfileEntry, Status};
 use crate::main_screen;
 use crate::notice::{Level, Notices, Origin, Place};
@@ -310,7 +310,7 @@ pub struct App {
     pub main: main_screen::Main,
     pub settings: settings::Settings,
     pub main_window_layout: Option<MainWindowLayout>,
-    pub main_window_configure_generation: u64,
+    pub main_window_configure: ConfigureGate,
     pub compact_expand_generation: u64,
     pub compact_launch_hovered: bool,
 }
@@ -410,10 +410,7 @@ fn main_window_geometry(
             Some(size_pixels(compact_layout_size(bar, profile_chars, notice))),
         ),
         MainWindowLayout::ExpandedRunning => (true, Some(size_pixels(FULL_RUNNING_SIZE))),
-        MainWindowLayout::Stopped => (
-            float_window,
-            float_window.then(|| size_pixels(FULL_STOPPED_SIZE)),
-        ),
+        MainWindowLayout::Stopped => (float_window, Some(size_pixels(FULL_STOPPED_SIZE))),
     }
 }
 
@@ -562,6 +559,10 @@ impl App {
         )
     }
 
+    fn main_window_configure_is_current(&self, generation: u64) -> bool {
+        generation == self.main_window_configure.current_generation()
+    }
+
     fn invalidate_compact_auto_collapse(&mut self) {
         self.compact_expand_generation = self.compact_expand_generation.wrapping_add(1);
     }
@@ -609,7 +610,7 @@ impl App {
             }
         );
         self.main_window_layout = Some(next);
-        if !matches!(next, MainWindowLayout::Compact { .. }) {
+        if !next_compact_expanded {
             self.compact_launch_hovered = false;
         }
         let auto_collapse = if next_compact_expanded && !was_compact_expanded {
@@ -625,14 +626,16 @@ impl App {
             }
             Task::none()
         };
+        // Request the ticket before any early return so layout tests without
+        // a live window still observe the generation bump. A newer request
+        // cancels this job and the IPC lock orders overlapping jobs.
+        let ticket = self.main_window_configure.request();
+        let generation = ticket.generation();
         let Some(id) = self.main_id else {
             return auto_collapse;
         };
         let (floating, hypr_size) = main_window_geometry(next, self.shared.gui.float_window);
         let anchor = client::capture_main_window_anchor();
-        self.main_window_configure_generation =
-            self.main_window_configure_generation.wrapping_add(1);
-        let generation = self.main_window_configure_generation;
         // Relax the old iced size hints first. Keeping the previous compact
         // max/min (or applying the new ones early) makes Hyprland clamp the
         // floating window around its centre before the IPC resize+move lands,
@@ -642,8 +645,11 @@ impl App {
         let configure = Task::perform(
             async move {
                 tokio::time::sleep(Duration::from_millis(30)).await;
+                if !ticket.is_current() {
+                    return;
+                }
                 let _ = tokio::task::spawn_blocking(move || {
-                    client::configure_main_window(floating, hypr_size, anchor);
+                    client::configure_main_window(&ticket, floating, hypr_size, anchor);
                 })
                 .await;
             },
@@ -954,17 +960,14 @@ impl App {
                 self.shared.gui.save();
                 client::set_float_rule(value);
                 let expected = self.open_window_count();
-                let running_layout = self
-                    .shared
-                    .locked()
-                    .then(|| self.desired_main_window_layout());
+                let layout = self.desired_main_window_layout();
                 let anchor = client::capture_main_window_anchor();
+                let ticket = self.main_window_configure.request();
                 std::thread::spawn(move || {
-                    client::float_current(value, expected);
-                    if let Some(layout) = running_layout {
-                        let (floating, size) = main_window_geometry(layout, value);
-                        client::configure_main_window(floating, size, anchor);
-                    }
+                    let (floating, size) = main_window_geometry(layout, value);
+                    client::float_and_configure_main_window(
+                        &ticket, value, expected, floating, size, anchor,
+                    );
                 });
                 self.shared.notify(
                     Level::Info,
@@ -1034,7 +1037,7 @@ impl App {
                 Task::none()
             }
             Message::MainWindowConfigured(generation) => {
-                if generation != self.main_window_configure_generation {
+                if !self.main_window_configure_is_current(generation) {
                     return Task::none();
                 }
                 let (Some(id), Some(layout)) = (self.main_id, self.main_window_layout) else {
@@ -1513,7 +1516,7 @@ mod tests {
 
         let (floating, size) = main_window_geometry(MainWindowLayout::Stopped, false);
         assert!(!floating);
-        assert!(size.is_none());
+        assert_eq!(size, Some(size_pixels(FULL_STOPPED_SIZE)));
 
         let (floating, size) = main_window_geometry(MainWindowLayout::Stopped, true);
         assert!(floating);
@@ -1679,6 +1682,139 @@ mod tests {
                 profile_chars,
                 notice: true,
             })
+        );
+    }
+
+    fn status_with(status: hyprmcsr_core::protocol::SessionStatus) -> Status {
+        Status {
+            session: hyprmcsr_core::protocol::SessionInfo {
+                status,
+                started_ms: Some(1),
+            },
+            ..Status::default()
+        }
+    }
+
+    #[test]
+    fn stale_main_window_configured_generation_is_ignored() {
+        let mut app = App {
+            main_id: Some(window::Id::unique()),
+            main_window_layout: Some(MainWindowLayout::Stopped),
+            ..App::default()
+        };
+        let stale = app.main_window_configure.request();
+        let latest = app.main_window_configure.request();
+
+        let _ = app.update(Message::MainWindowConfigured(stale.generation()));
+
+        assert!(!app.main_window_configure_is_current(stale.generation()));
+        assert!(app.main_window_configure_is_current(latest.generation()));
+        assert_eq!(
+            app.main_window_configure.current_generation(),
+            latest.generation()
+        );
+    }
+
+    #[test]
+    fn stop_from_compact_passes_through_notice_to_stopped_full_layout() {
+        let mut app = App::default();
+        app.shared.profile = "teams".to_string();
+        app.shared.gui.compact_main_window = true;
+        app.shared.gui.quick_launch_bar = QuickLaunchBar::Expanded;
+        app.shared.gui.float_window = false;
+        app.shared.status = Some(status_with(hyprmcsr_core::protocol::SessionStatus::Running));
+        app.main_window_layout = Some(MainWindowLayout::Compact {
+            bar: QuickLaunchBar::Expanded,
+            profile_chars: 5,
+            notice: false,
+        });
+        app.compact_launch_hovered = true;
+        let before = app.main_window_configure.current_generation();
+
+        // Stop reports success while the cached status is still running: the
+        // stop toast replaces the quick-launch row in the compact layout.
+        let _ = app.update(Message::Main(main_screen::Message::SessionDone {
+            start: false,
+            result: Ok(main_screen::SessionOutcome::default()),
+        }));
+        let after_toast = app.main_window_configure.current_generation();
+        assert!(after_toast > before);
+        assert_eq!(
+            app.main_window_layout,
+            Some(MainWindowLayout::Compact {
+                bar: QuickLaunchBar::Expanded,
+                profile_chars: 5,
+                notice: true,
+            })
+        );
+
+        // The status poll then reports Stopped and must win over the toast
+        // layout, cancelling its pending resize and restoring the full size.
+        let _ = app.update(Message::StatusLoaded(Ok(status_with(
+            hyprmcsr_core::protocol::SessionStatus::Stopped,
+        ))));
+        let after_stopped = app.main_window_configure.current_generation();
+        assert!(after_stopped > after_toast);
+        assert_eq!(app.main_window_layout, Some(MainWindowLayout::Stopped));
+        assert!(!app.compact_launch_hovered);
+
+        let (floating, size) = main_window_geometry(MainWindowLayout::Stopped, false);
+        assert!(!floating);
+        assert_eq!(size, Some(size_pixels(FULL_STOPPED_SIZE)));
+        assert_eq!(size, Some((900, 400)));
+        assert_ne!(
+            size,
+            Some(size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5)))
+        );
+        assert_eq!(
+            main_window_constraints(MainWindowLayout::Stopped),
+            (FULL_STOPPED_SIZE, FULL_STOPPED_SIZE, None)
+        );
+        assert!(app.main_window_configure_is_current(after_stopped));
+        assert!(!app.main_window_configure_is_current(after_toast));
+
+        // Dismissing the stop toast afterwards must not start a compact resize.
+        let toast = app
+            .shared
+            .notices
+            .toasts(Origin::Main)
+            .find(|notice| notice.action == "session.stop")
+            .expect("stop toast");
+        let toast_id = toast.id;
+        let _ = app.update(Message::Main(main_screen::Message::NoticeDismiss(toast_id)));
+        assert_eq!(app.main_window_layout, Some(MainWindowLayout::Stopped));
+        assert_eq!(
+            app.main_window_configure.current_generation(),
+            after_stopped
+        );
+    }
+
+    #[test]
+    fn stop_from_expanded_running_restores_stopped_constraints_and_tiled_size() {
+        let mut app = App::default();
+        app.shared.profile = "teams".to_string();
+        app.shared.gui.compact_main_window = false;
+        app.shared.gui.float_window = false;
+        app.shared.status = Some(status_with(hyprmcsr_core::protocol::SessionStatus::Running));
+        app.main_window_layout = Some(MainWindowLayout::ExpandedRunning);
+        let before = app.main_window_configure.current_generation();
+
+        let _ = app.update(Message::StatusLoaded(Ok(status_with(
+            hyprmcsr_core::protocol::SessionStatus::Stopped,
+        ))));
+
+        assert!(app.main_window_configure.current_generation() > before);
+        assert_eq!(app.main_window_layout, Some(MainWindowLayout::Stopped));
+        let (floating, size) = main_window_geometry(MainWindowLayout::Stopped, false);
+        assert!(!floating);
+        assert_eq!(size, Some((900, 400)));
+        assert_eq!(
+            main_window_constraints(MainWindowLayout::Stopped),
+            (FULL_STOPPED_SIZE, FULL_STOPPED_SIZE, None)
+        );
+        assert_ne!(
+            size,
+            Some(size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5)))
         );
     }
 }
