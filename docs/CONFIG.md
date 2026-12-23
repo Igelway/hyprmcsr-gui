@@ -1071,7 +1071,8 @@ a virtual output is used without `obs-gamecapture` in the wrapper (see
   are used only in the deprecated path. New profiles created without a base
   profile (`Profile::minimal`) default to `enabled: true`; profiles that omit
   the block or set `enabled: false` keep manual wrapper configuration and are
-  not modified.
+  not modified. Profiles created without a base profile also include an
+  editable `normal` mode with `size: "fullscreen"` as the fallback.
 
 ### MCSR Launcher backend (`launcher`, `mcsrLauncher`)
 

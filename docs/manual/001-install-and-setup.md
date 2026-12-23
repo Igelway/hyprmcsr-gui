@@ -142,9 +142,10 @@ hyprmcsr -h default setup
 - `--force` rewrites without asking first.
 
 The GUI can also create, duplicate, select and delete profiles in its **Profile**
-tab. Profiles created there start from a minimal profile without preset modes;
-add modes explicitly in the GUI Modes tab or the profile JSON. The Profile tab
-has a **Detect** action for the MCSR base folder and entry point.
+tab. Profiles created there start from a minimal profile with an editable
+`normal` mode (`fullscreen`) and no other preset modes; change it or add modes
+in the GUI Modes tab or the profile JSON. The Profile tab has a **Detect**
+action for the MCSR base folder and entry point.
 
 For MCSR Launcher, a start script used as the launch entry point must forward
 its arguments (`"$@"`); otherwise MCSR ignores `--launch`. On Linux, either use

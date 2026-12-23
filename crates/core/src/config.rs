@@ -273,9 +273,10 @@ impl Profile {
         warnings
     }
 
-    /// Profile created by the daemon/GUI wizard: no built-in mode sizes or
-    /// preset mode binds. The user adds modes and sizes explicitly in Advanced.
-    /// The CLI setup keeps using [`Profile::template`] for reference parity.
+    /// Profile created by the daemon/GUI wizard: an editable `normal` mode at
+    /// `fullscreen` as the fallback, without other preset modes or mode binds.
+    /// The user changes or adds modes in the GUI Modes tab or Advanced. The CLI
+    /// setup keeps using [`Profile::template`] for reference parity.
     ///
     /// The wrapper is managed by default (like [`Profile::template`]), because
     /// without it the instance may keep a stale wrapper for another profile and
@@ -283,7 +284,23 @@ impl Profile {
     /// set `autoReplaceWrapperCommand.enabled = false` stay manual and are left
     /// untouched (see [`crate::prism::wrapper_plan`]).
     pub fn minimal() -> Self {
+        let mut modes = BTreeMap::new();
+        modes.insert(
+            "normal".to_string(),
+            ModeConfig {
+                size: Some("fullscreen".to_string()),
+                ..ModeConfig::default()
+            },
+        );
         Self {
+            mode_switch: ModeSwitch {
+                default: ModeConfig {
+                    size: Some("fullscreen".to_string()),
+                    ..ModeConfig::default()
+                },
+                modes,
+                extra: BTreeMap::new(),
+            },
             minecraft: Minecraft {
                 window_class_regex: Some("Minecraft".to_string()),
                 window_title_regex: Some("Minecraft".to_string()),
@@ -2056,10 +2073,28 @@ mod tests {
     }
 
     #[test]
-    fn minimal_profile_has_no_mode_presets_or_sizes() {
+    fn minimal_profile_has_editable_normal_fullscreen_mode() {
         let profile = Profile::minimal();
-        assert!(profile.mode_switch.modes.is_empty());
-        assert!(profile.mode_switch.default.size.is_none());
+        assert_eq!(
+            profile
+                .mode_switch
+                .modes
+                .get("normal")
+                .and_then(|mode| mode.size.as_deref()),
+            Some("fullscreen")
+        );
+        assert_eq!(
+            profile.mode_switch.default.size.as_deref(),
+            Some("fullscreen")
+        );
+        assert_eq!(profile.mode_switch.modes.len(), 1);
+        assert_eq!(
+            crate::modes::resolved_mode(&profile, "normal")
+                .size
+                .as_deref(),
+            Some("fullscreen"),
+            "toggling a mode off must resolve normal to fullscreen"
+        );
         assert!(profile.binds.mode_switch.is_empty());
         assert!(profile.binds.toggle_binds.is_none());
         assert_eq!(
