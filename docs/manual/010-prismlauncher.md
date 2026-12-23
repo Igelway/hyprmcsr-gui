@@ -159,6 +159,11 @@ manually in the PrismLauncher GUI; it will be overwritten.
 `false`, then configure the wrapper in the PrismLauncher GUI. The wrapper chain
 must include `hyprmcsr -h <profile> instance-wrapper`.
 
+New profiles created through the GUI or `profiles.create` without a base
+profile enable automatic configuration by default. A profile that explicitly
+sets `enabled` to `false` (or omits the block) is treated as manual
+configuration: hyprmcsr leaves its `instance.cfg` wrapper untouched.
+
 The wrapper is written as
 `hyprmcsr -h <profile> instance-wrapper [innerCommand]`. If PrismLauncher is
 running, the wrapper update is skipped with a warning. Close the launcher and

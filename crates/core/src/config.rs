@@ -276,6 +276,12 @@ impl Profile {
     /// Profile created by the daemon/GUI wizard: no built-in mode sizes or
     /// preset mode binds. The user adds modes and sizes explicitly in Advanced.
     /// The CLI setup keeps using [`Profile::template`] for reference parity.
+    ///
+    /// The wrapper is managed by default (like [`Profile::template`]), because
+    /// without it the instance may keep a stale wrapper for another profile and
+    /// a running Minecraft window cannot be detected. Profiles that explicitly
+    /// set `autoReplaceWrapperCommand.enabled = false` stay manual and are left
+    /// untouched (see [`crate::prism::wrapper_plan`]).
     pub fn minimal() -> Self {
         Self {
             minecraft: Minecraft {
@@ -287,7 +293,7 @@ impl Profile {
                 }),
                 prism_launcher: Some(PrismLauncher {
                     auto_replace_wrapper_command: Some(AutoReplaceWrapper {
-                        enabled: Some(false),
+                        enabled: Some(true),
                         inner_command: None,
                         extra: BTreeMap::new(),
                     }),
@@ -1921,6 +1927,7 @@ pub fn profile_file_for_name(paths: &Paths, name: &str) -> Result<std::path::Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::Env;
     use std::collections::BTreeMap;
 
     fn roundtrip(raw: &str) -> Value {
@@ -2055,7 +2062,49 @@ mod tests {
         assert!(profile.mode_switch.default.size.is_none());
         assert!(profile.binds.mode_switch.is_empty());
         assert!(profile.binds.toggle_binds.is_none());
+        assert_eq!(
+            profile
+                .minecraft
+                .prism_launcher
+                .as_ref()
+                .and_then(|launcher| launcher.auto_replace_wrapper_command.as_ref())
+                .and_then(|wrapper| wrapper.enabled),
+            Some(true),
+            "new profiles must manage the wrapper so the launched instance is followed"
+        );
         validate_profile(&profile).unwrap();
+    }
+
+    #[test]
+    fn explicit_manual_wrapper_disables_the_wrapper_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env {
+            config_home: Some(dir.path().join("cfg")),
+            home: Some(dir.path().join("home")),
+            ..Env::default()
+        };
+        let paths = Paths::discover(None, env).unwrap();
+        let mut profile = Profile::minimal();
+        profile
+            .minecraft
+            .prism_launcher
+            .as_mut()
+            .unwrap()
+            .auto_replace_wrapper_command
+            .as_mut()
+            .unwrap()
+            .enabled = Some(false);
+        profile
+            .minecraft
+            .prism_launcher
+            .as_mut()
+            .unwrap()
+            .instance_id = Some("1.16.1".into());
+        let plan = crate::prism::wrapper_plan(&paths, &profile, "/bin/hyprmcsr").unwrap();
+        assert!(
+            !plan.enabled,
+            "manual wrapper configuration stays untouched"
+        );
     }
 
     #[test]

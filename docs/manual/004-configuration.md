@@ -223,7 +223,8 @@ warning.
 - **`prismLauncher.autoLaunch`** (default `false`): start the instance when the
   session starts.
 - **`prismLauncher.autoReplaceWrapperCommand`**: `enabled` and optional
-  `innerCommand` (for example `obs-gamecapture`).
+  `innerCommand` (for example `obs-gamecapture`). New profiles default to
+  `enabled: true`; `enabled: false` keeps a manual wrapper untouched.
 
 Data directory priority:
 

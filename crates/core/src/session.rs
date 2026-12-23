@@ -214,6 +214,38 @@ fn launch_env(
     Ok(env)
 }
 
+fn configure_wrapper_for_session(
+    paths: &Paths,
+    profile: &Profile,
+    hypr: &Hyprland,
+    prism_ctx: &PrismContext,
+    binary: &str,
+    close_prism: bool,
+) -> (usize, Vec<String>) {
+    match profile.minecraft.launcher() {
+        LauncherBackend::Mcsr => match mcsrlauncher::configure_wrapper(paths, profile, binary) {
+            Ok(outcome) => (outcome.updated, outcome.warning.into_iter().collect()),
+            Err(err) => (
+                0,
+                vec![format!("could not configure MCSR Launcher wrapper: {err}")],
+            ),
+        },
+        LauncherBackend::Prism => {
+            match prism::configure_wrapper(paths, profile, prism_ctx, hypr, binary, close_prism) {
+                Ok(updated) => (updated, Vec::new()),
+                Err(Error::PrismRunning) => (
+                    0,
+                    vec!["PrismLauncher is running; wrapper command was not updated".to_string()],
+                ),
+                Err(err) => (
+                    0,
+                    vec![format!("could not configure PrismLauncher wrapper: {err}")],
+                ),
+            }
+        }
+    }
+}
+
 pub fn start(
     paths: &Paths,
     profile: &Profile,
@@ -265,37 +297,16 @@ pub fn start(
 
     let backend = profile.minecraft.launcher();
     let prism_ctx = PrismContext::resolve(profile, &paths.env);
-    match backend {
-        LauncherBackend::Mcsr => match mcsrlauncher::configure_wrapper(paths, profile, &binary) {
-            Ok(outcome) => {
-                report.wrapper_updated = outcome.updated;
-                if let Some(warning) = outcome.warning {
-                    report.warnings.push(warning);
-                }
-            }
-            Err(err) => report
-                .warnings
-                .push(format!("could not configure MCSR Launcher wrapper: {err}")),
-        },
-        LauncherBackend::Prism => {
-            match prism::configure_wrapper(
-                paths,
-                profile,
-                &prism_ctx,
-                hypr,
-                &binary,
-                options.close_prism,
-            ) {
-                Ok(updated) => report.wrapper_updated = updated,
-                Err(Error::PrismRunning) => report
-                    .warnings
-                    .push("PrismLauncher is running; wrapper command was not updated".to_string()),
-                Err(err) => report
-                    .warnings
-                    .push(format!("could not configure PrismLauncher wrapper: {err}")),
-            }
-        }
-    }
+    let (wrapper_updated, wrapper_warnings) = configure_wrapper_for_session(
+        paths,
+        profile,
+        hypr,
+        &prism_ctx,
+        &binary,
+        options.close_prism,
+    );
+    report.wrapper_updated = wrapper_updated;
+    report.warnings.extend(wrapper_warnings);
 
     let env = launch_env(paths, profile, store, &prism_ctx)?;
     let log_dir = paths.log_dir()?;
@@ -357,6 +368,7 @@ pub fn start(
             match launch_minecraft(&plan, &env, &log_dir) {
                 Ok(launched) => {
                     report.autolaunch = Some(launched.instance_id);
+                    report.warnings.extend(launched.warnings);
                     info!(launcher = label, "autolaunched Minecraft instance");
                 }
                 Err(err) => report
@@ -770,9 +782,19 @@ pub fn launch_minecraft_session(
         )
     })?;
     let prism_ctx = PrismContext::resolve(&profile, &engine.paths.env);
+    let (_, wrapper_warnings) = configure_wrapper_for_session(
+        &engine.paths,
+        &profile,
+        &engine.hypr,
+        &prism_ctx,
+        &binary_path(),
+        false,
+    );
     let env = launch_env(&engine.paths, &profile, &engine.store, &prism_ctx)?;
     let log_dir = engine.paths.log_dir()?;
-    launch_minecraft(&plan, &env, &log_dir)
+    let mut report = launch_minecraft(&plan, &env, &log_dir)?;
+    report.warnings.extend(wrapper_warnings);
+    Ok(report)
 }
 
 pub fn stop_session(

@@ -205,6 +205,30 @@ fn hermes_state(root: &Path, raw: &str) {
     fs::write(root.join("hermes/state.json"), raw).unwrap();
 }
 
+fn minimal_prism_fixture(profile_setup: impl FnOnce(&mut Profile)) -> (Fixture, PathBuf) {
+    let fixture = fixture(|_| {});
+    write_executable(
+        &fixture._dir.path().join("bin").join("pgrep"),
+        "#!/bin/sh\nexit 1\n",
+    );
+    let prism = fixture._dir.path().join("prism");
+    let instance_dir = prism.join("instances/1.16.1");
+    fs::create_dir_all(instance_dir.join("minecraft")).unwrap();
+    fs::write(
+        instance_dir.join("instance.cfg"),
+        "[General]\nInstanceType=OneSix\nname=1.16.1\nWrapperCommand=/old/hyprmcsr -h default instance-wrapper\n",
+    )
+    .unwrap();
+    let mut profile = Profile::minimal();
+    let launcher = profile.minecraft.prism_launcher.as_mut().unwrap();
+    launcher.prism_prefix = Some(prism.display().to_string());
+    launcher.instance_id = Some("1.16.1".into());
+    launcher.auto_launch = Some(false);
+    profile_setup(&mut profile);
+    config::save_profile(&fixture.paths, &profile).unwrap();
+    (fixture, instance_dir)
+}
+
 fn tick(engine: &mut Engine) -> Option<hyprmcsr_core::observer::ObserverEvent> {
     engine.tick(SystemTime::now()).unwrap()
 }
@@ -716,6 +740,101 @@ fn session_start_enables_binds_and_guards_until_stop() {
     assert!(engine.store.binds_enabled().unwrap());
     session::stop_session(&mut engine, &mut installed).unwrap();
     assert!(!engine.store.binds_enabled().unwrap());
+}
+
+#[test]
+fn minimal_prism_profile_configures_wrapper_on_session_start() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (fixture, instance_dir) = minimal_prism_fixture(|_| {});
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    let store = StateStore::from_paths(&fixture.paths);
+    let report = session::start(
+        &fixture.paths,
+        &profile,
+        &hypr,
+        &store,
+        &StartOptions {
+            start_tools: false,
+            close_prism: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.wrapper_updated, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let cfg = fs::read_to_string(instance_dir.join("instance.cfg")).unwrap();
+    let expected = format!(
+        "WrapperCommand={} -h test instance-wrapper",
+        session::binary_path()
+    );
+    assert!(cfg.contains(&expected), "{cfg}");
+    assert!(!cfg.contains("-h default"), "{cfg}");
+}
+
+#[test]
+fn quick_launch_configures_prism_wrapper_before_starting() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (fixture, instance_dir) = minimal_prism_fixture(|_| {});
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let mut engine = Engine::new(fixture.paths.clone(), profile, Hyprland::process());
+    let report = session::launch_minecraft_session(&mut engine, true).unwrap();
+    assert_eq!(report.instance_id, "1.16.1");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let cfg = fs::read_to_string(instance_dir.join("instance.cfg")).unwrap();
+    assert!(
+        cfg.contains("-h test instance-wrapper"),
+        "quick-launch must configure the wrapper for the session profile: {cfg}"
+    );
+    assert!(!cfg.contains("-h default"), "{cfg}");
+}
+
+#[test]
+fn quick_launch_reports_running_prism_warning() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (fixture, instance_dir) = minimal_prism_fixture(|_| {});
+    fs::write(
+        fixture._dir.path().join("clients.json"),
+        r#"[{"address":"0x9","pid":7,"class":"org.prismlauncher.PrismLauncher","title":"Prism Launcher","monitor":0}]"#,
+    )
+    .unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let mut engine = Engine::new(fixture.paths.clone(), profile, Hyprland::process());
+    let report = session::launch_minecraft_session(&mut engine, true).unwrap();
+    assert_eq!(report.instance_id, "1.16.1");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("PrismLauncher is running")),
+        "expected a PrismRunning warning in {:?}",
+        report.warnings
+    );
+    let cfg = fs::read_to_string(instance_dir.join("instance.cfg")).unwrap();
+    assert!(cfg.contains("-h default instance-wrapper"), "{cfg}");
+}
+
+#[test]
+fn wrapper_monitor_detects_running_minecraft_window() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    write_executable(
+        &fixture._dir.path().join("bin").join("pgrep"),
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"java\" ]; then echo 4242; exit 0; fi\ndone\nexit 1\n",
+    );
+    fs::write(
+        fixture._dir.path().join("clients.json"),
+        r#"[{"address":"0x2","pid":4242,"class":"Minecraft* 1.16.1","title":"Minecraft* 1.16.1","monitor":0}]"#,
+    )
+    .unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let hypr = Hyprland::process();
+    hyprmcsr_core::wrapper::monitor(&fixture.paths, &profile, &hypr).unwrap();
+    let store = StateStore::from_paths(&fixture.paths);
+    assert_eq!(
+        store.window_address().unwrap().as_deref(),
+        Some("0x2"),
+        "wrapper monitor must persist the detected Minecraft window"
+    );
 }
 
 #[test]
