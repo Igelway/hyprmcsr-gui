@@ -4,8 +4,8 @@ use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::keyboard::{self, key};
 use iced::widget::{
-    Stack, button, column, container, row, rule, scrollable, space, text, text_editor, text_input,
-    toggler,
+    Stack, button, column, container, opaque, row, rule, scrollable, space, text, text_editor,
+    text_input, toggler,
 };
 use iced::{Alignment, Element, Fill, Font, Length, Task};
 
@@ -177,6 +177,7 @@ pub struct Editor {
     source: String,
     target: String,
     advanced: bool,
+    capturing: bool,
     message: Option<String>,
 }
 
@@ -309,6 +310,8 @@ pub enum Message {
     EditorSourceFocused(bool),
     EditorTargetFocused(bool),
     KeyEvent(keyboard::Event),
+    RecordKey,
+    StopCapture,
     ToggleAdvancedEditor,
     SaveEditor,
     CancelEditor,
@@ -671,6 +674,7 @@ impl Tab {
                 .map(|row| row.target.clone())
                 .unwrap_or_default(),
             advanced: false,
+            capturing: false,
             message: None,
         });
     }
@@ -848,6 +852,7 @@ impl Tab {
             Message::EditorSource(value) => {
                 if let Some(editor) = self.editor.as_mut() {
                     editor.source = value;
+                    editor.capturing = false;
                     editor.message = None;
                 }
                 Task::none()
@@ -855,6 +860,7 @@ impl Tab {
             Message::EditorTarget(value) => {
                 if let Some(editor) = self.editor.as_mut() {
                     editor.target = value;
+                    editor.capturing = false;
                     editor.message = None;
                 }
                 Task::none()
@@ -862,19 +868,26 @@ impl Tab {
             Message::EditorSourceFocused(focused) => {
                 if self.editor.is_some() {
                     self.editor_source_focused = focused;
+                    if focused {
+                        if let Some(editor) = self.editor.as_mut() {
+                            editor.capturing = false;
+                        }
+                    }
                 }
                 Task::none()
             }
             Message::EditorTargetFocused(focused) => {
                 if self.editor.is_some() {
                     self.editor_target_focused = focused;
+                    if focused {
+                        if let Some(editor) = self.editor.as_mut() {
+                            editor.capturing = false;
+                        }
+                    }
                 }
                 Task::none()
             }
             Message::KeyEvent(event) => {
-                let Some(editor) = self.editor.as_ref() else {
-                    return Task::none();
-                };
                 let keyboard::Event::KeyPressed {
                     key,
                     physical_key,
@@ -887,15 +900,29 @@ impl Tab {
                 if repeat {
                     return Task::none();
                 }
-                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
-                    self.close_editor();
+                let escape = matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape));
+                let Some(editor) = self.editor.as_ref() else {
+                    if escape && self.picker.is_some() {
+                        self.picker = None;
+                    }
+                    return Task::none();
+                };
+                if escape {
+                    if editor.capturing {
+                        if let Some(editor) = self.editor.as_mut() {
+                            editor.capturing = false;
+                        }
+                    } else {
+                        self.close_editor();
+                    }
                     return Task::none();
                 }
-                if editor.advanced || self.editor_source_focused || self.editor_target_focused {
+                if !editor.capturing {
                     return Task::none();
                 }
                 let Some(code) = captured_key(&key, physical_key) else {
                     if let Some(editor) = self.editor.as_mut() {
+                        editor.capturing = false;
                         editor.message = Some(
                             "That key is not supported by the Kanata catalog. Turn on Manual key names to type a known Kanata key name."
                                 .to_string(),
@@ -905,16 +932,36 @@ impl Tab {
                 };
                 if let Some(editor) = self.editor.as_mut() {
                     editor.source = code.to_string();
+                    editor.capturing = false;
                     editor.message = None;
+                }
+                Task::none()
+            }
+            Message::RecordKey => {
+                if let Some(editor) = self.editor.as_mut() {
+                    if !editor.advanced {
+                        editor.capturing = true;
+                        editor.message = None;
+                        self.editor_source_focused = false;
+                        self.editor_target_focused = false;
+                    }
+                }
+                Task::none()
+            }
+            Message::StopCapture => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.capturing = false;
                 }
                 Task::none()
             }
             Message::ToggleAdvancedEditor => {
                 if let Some(editor) = self.editor.as_mut() {
                     editor.advanced = !editor.advanced;
+                    editor.capturing = false;
                     editor.message = None;
                 }
                 self.editor_source_focused = false;
+                self.editor_target_focused = false;
                 Task::none()
             }
             Message::SaveEditor => {
@@ -1590,17 +1637,19 @@ impl Tab {
     }
 
     /// The binding editor or file picker as a modal layer. It sits over the
-    /// whole Settings window so editing is visibly the active task.
+    /// whole Settings window so editing is visibly the active task. Backdrop
+    /// and blank-card clicks are blocked without dismissing; only the explicit
+    /// Cancel action or Escape closes it.
     pub fn modal(&self) -> Option<Element<'_, Message>> {
         if let Some(editor) = self.editor.as_ref() {
             let card = container(self.editor_view(editor))
                 .padding(18)
-                .width(Length::Fixed(560.0))
+                .width(Length::Fixed(600.0))
                 .style(style::card);
-            return Some(modal_layer(card.into(), Message::CancelEditor));
+            return Some(modal_layer(opaque(card)));
         }
         if let Some(picker) = self.picker.as_ref() {
-            return Some(modal_layer(picker_card(picker), Message::PickerCancel));
+            return Some(modal_layer(opaque(picker_card(picker))));
         }
         None
     }
@@ -2417,31 +2466,101 @@ impl Tab {
 
     fn editor_view(&self, editor: &Editor) -> Element<'_, Message> {
         let (source_error, target_error) = self.editor_errors(editor);
-        let source = if editor.source.trim().is_empty() {
-            "Press a key".to_string()
+        let source: Element<'_, Message> = if editor.source.trim().is_empty() {
+            t_muted("No trigger recorded yet").size(14).into()
         } else {
-            format!("{} ({})", human_label(&editor.source), editor.source)
+            text(format!(
+                "{} ({})",
+                human_label(&editor.source),
+                editor.source
+            ))
+            .size(16)
+            .into()
         };
-        let source_controls: Element<'_, Message> = if editor.advanced {
+
+        let trigger_controls: Element<'_, Message> = if editor.advanced {
             column![
                 FocusWatch::new(
                     text_input("e.g. caps, lsft, kp5, lctl", &editor.source)
                         .on_input(Message::EditorSource),
                     Message::EditorSourceFocused,
                 ),
-                t_muted("Built-in Kanata key name. Names from deflocalkeys belong in Advanced / raw config.",)
-                    .size(10),
+                t_muted("Built-in Kanata key name. Names from deflocalkeys belong in Advanced / raw config.")
+                    .size(11),
             ]
-            .spacing(4)
+            .spacing(6)
+            .into()
+        } else if editor.capturing {
+            column![
+                container(
+                    column![
+                        t_warn("Waiting for a key…").size(12),
+                        t_muted(
+                            "Press the physical key to use as the trigger. Escape cancels recording and keeps this editor open."
+                        )
+                        .size(11),
+                    ]
+                    .spacing(4),
+                )
+                .padding(10)
+                .width(Fill)
+                .style(style::banner_lock),
+                button(text("Cancel recording"))
+                    .on_press(Message::StopCapture)
+                    .style(style::secondary_button),
+            ]
+            .spacing(6)
             .into()
         } else {
-            t_muted(
-                "Usually just press the key. Manual key names is for keys the keyboard does not draw.",
-            )
+            column![
+                button(text("Record key"))
+                    .on_press(Message::RecordKey)
+                    .style(style::secondary_button),
+                t_muted(
+                    "Click Record key, then press the physical key. Escape closes the editor when recording is not active."
+                )
+                .size(11),
+            ]
+            .spacing(6)
             .into()
         };
 
+        let mut trigger_section = column![
+            text("Trigger (physical key)").size(13),
+            source,
+            trigger_controls,
+            t_muted("The stored Kanata name stays the same in every legend layout.").size(11),
+        ]
+        .spacing(6)
+        .width(Fill);
+        if let Some(error) = source_error {
+            if !editor.source.trim().is_empty() {
+                trigger_section =
+                    trigger_section.push(t_danger(format!("Trigger: {error}")).size(11));
+            }
+        }
+
         let suggestions = suggestion_grid(&target_suggestions(&editor.target));
+        let mut send_section = column![
+            text("Send (target)").size(13),
+            FocusWatch::new(
+                text_input("e.g. Enter, ret, S-1, kp+", &editor.target)
+                    .on_input(Message::EditorTarget),
+                Message::EditorTargetFocused,
+            ),
+            t_muted(
+                "Type to filter or enter a known Kanata key name; output chords such as S-1 or kp+ are allowed."
+            )
+            .size(11),
+            suggestions,
+        ]
+        .spacing(6)
+        .width(Fill);
+        if let Some(error) = target_error {
+            if !editor.target.trim().is_empty() {
+                send_section = send_section.push(t_danger(format!("Target: {error}")).size(11));
+            }
+        }
 
         let mut content = column![
             text(if editor.index.is_some() {
@@ -2450,60 +2569,61 @@ impl Tab {
                 "New binding"
             })
             .size(17),
+            t_muted(
+                "Stage this remap in the draft. Nothing changes until you press Apply changes."
+            )
+            .size(11),
             row![
-                column![
-                    t_muted("Trigger (physical key)"),
-                    text(source).size(14),
-                    t_warn("Press a key to set the trigger. Escape cancels this binding.").size(11),
-                    t_muted("The stored Kanata name stays the same in every legend layout.")
-                        .size(11),
-                    source_controls,
-                ]
-                .spacing(6)
-                .width(Fill),
-                column![
-                    t_muted("Send (target)"),
-                    FocusWatch::new(
-                        text_input("e.g. Enter, ret, S-1, kp+", &editor.target)
-                            .on_input(Message::EditorTarget),
-                        Message::EditorTargetFocused,
-                    ),
-                    t_muted("Type to filter. Pick a suggestion or enter a known Kanata key name.",)
-                        .size(11),
-                    suggestions,
-                ]
-                .spacing(6)
-                .width(Fill),
+                container(trigger_section)
+                    .padding(12)
+                    .width(Fill)
+                    .style(style::inset),
+                container(send_section)
+                    .padding(12)
+                    .width(Fill)
+                    .style(style::inset),
             ]
-            .spacing(12),
+            .spacing(10)
+            .align_y(Alignment::Start),
         ]
         .spacing(10);
-        if let Some(error) = source_error {
-            content = content.push(t_danger(format!("Trigger: {error}")).size(11));
-        }
-        if let Some(error) = target_error {
-            content = content.push(t_danger(format!("Target: {error}")).size(11));
-        }
+
         if let Some(message) = &editor.message {
-            content = content.push(t_danger(message.clone()).size(12));
+            content = content.push(
+                container(t_danger(message.clone()).size(12))
+                    .padding(10)
+                    .width(Fill)
+                    .style(style::banner_error),
+            );
         }
-        content = content.push(
-            t_muted(if editor.advanced {
-                "Manual key names is on: type built-in Kanata key names or output chords such as lctl or S-1. Macros, layer actions and deflocalkeys belong in Advanced / raw config."
+
+        let manual_hint = if editor.advanced {
+            "Manual key names is on: type the trigger in the Trigger field and the target as a Kanata key name or output chord. Key presses no longer set the trigger."
+        } else if editor.capturing {
+            "Recording is active: press the next key to set the trigger. Escape cancels recording only; Cancel leaves the editor."
+        } else {
+            "Manual key names is off: use Record key to set the trigger. Typing in other fields never changes it."
+        };
+        let manual_row = row![
+            button(text(if editor.advanced {
+                "Manual key names: on"
             } else {
-                "Manual key names is off: press a key to set the trigger. Turn it on to type built-in Kanata key names that are not on the keyboard."
-            })
-            .size(11),
+                "Manual key names: off"
+            }))
+            .on_press(Message::ToggleAdvancedEditor)
+            .style(style::secondary_button),
+            t_muted(manual_hint).size(11),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        content = content.push(
+            container(manual_row)
+                .padding(10)
+                .width(Fill)
+                .style(style::inset),
         );
         content = content.push(
             row![
-                button(text(if editor.advanced {
-                    "Manual key names: on"
-                } else {
-                    "Manual key names: off"
-                }))
-                .on_press(Message::ToggleAdvancedEditor)
-                .style(style::secondary_button),
                 space::horizontal(),
                 button(text("Save binding"))
                     .on_press(Message::SaveEditor)
@@ -3258,13 +3378,13 @@ where
     }
 }
 
-fn modal_layer<'a>(content: Element<'a, Message>, close: Message) -> Element<'a, Message> {
-    let scrim: Element<'a, Message> = button(text(""))
-        .width(Fill)
-        .height(Fill)
-        .on_press(close)
-        .style(style::scrim)
-        .into();
+fn modal_layer<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    let scrim: Element<'a, Message> = opaque(
+        container(text(""))
+            .width(Fill)
+            .height(Fill)
+            .style(style::scrim_layer),
+    );
     let layer: Element<'a, Message> = container(content)
         .width(Fill)
         .height(Fill)
@@ -3420,6 +3540,7 @@ mod tests {
                 source: "lctl".to_string(),
                 target: String::new(),
                 advanced: true,
+                capturing: false,
                 message: None,
             }),
             ..Tab::default()
@@ -3463,6 +3584,7 @@ mod tests {
                 source: "f3".to_string(),
                 target: "ret".to_string(),
                 advanced: true,
+                capturing: false,
                 message: None,
             }),
             ..Tab::default()
@@ -3542,6 +3664,7 @@ mod tests {
                 source: "lctl".to_string(),
                 target: String::new(),
                 advanced: false,
+                capturing: false,
                 message: None,
             }),
             ..Tab::default()
@@ -3579,15 +3702,56 @@ mod tests {
             &mut data,
             &mut shared,
         );
+        assert_eq!(tab.editor.as_ref().unwrap().source, "lctl");
+
+        let _ = tab.update(Message::RecordKey, &mut data, &mut shared);
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F13),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
         assert_eq!(tab.editor.as_ref().unwrap().source, "f13");
     }
 
     #[test]
-    fn key_routing_still_captures_f13_in_manual_off() {
+    fn key_press_without_explicit_recording_does_not_change_trigger() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "lctl".to_string(),
+                target: "ret".to_string(),
+                advanced: false,
+                capturing: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F13),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "lctl");
+        assert!(editor.message.is_none());
+    }
+
+    #[test]
+    fn key_routing_captures_f13_only_after_record_key() {
         let mut app = App::default();
         open_input_editor(&mut app);
         let id = app.settings_id.expect("settings window id");
-        let _ = app.update(app::Message::KeyRouting {
+        let f13 = || app::Message::KeyRouting {
             window: id,
             event: key_pressed(
                 iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
@@ -3595,7 +3759,22 @@ mod tests {
                 iced::keyboard::Modifiers::NONE,
             ),
             listened: true,
-        });
+        };
+        let _ = app.update(f13());
+        let editor = app
+            .settings
+            .input_tab
+            .editor
+            .as_ref()
+            .expect("editor stays open");
+        assert!(editor.source.is_empty());
+        assert!(!editor.capturing);
+
+        let _ = app.update(app::Message::Settings(crate::settings::Message::InputTab(
+            Message::RecordKey,
+        )));
+        assert!(app.settings.input_tab.editor.as_ref().unwrap().capturing);
+        let _ = app.update(f13());
         let editor = app
             .settings
             .input_tab
@@ -3603,7 +3782,214 @@ mod tests {
             .as_ref()
             .expect("editor stays open");
         assert_eq!(editor.source, "f13");
+        assert!(!editor.capturing);
         assert!(editor.message.is_none());
+    }
+
+    #[test]
+    fn record_key_captures_one_key_then_stops() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "lctl".to_string(),
+                target: "ret".to_string(),
+                advanced: false,
+                capturing: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::RecordKey, &mut data, &mut shared);
+        assert!(tab.editor.as_ref().unwrap().capturing);
+
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F13),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "f13");
+        assert!(!editor.capturing);
+
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::F14),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F14),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.editor.as_ref().unwrap().source, "f13");
+    }
+
+    #[test]
+    fn escape_while_recording_only_cancels_recording() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "lctl".to_string(),
+                target: "ret".to_string(),
+                advanced: false,
+                capturing: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::RecordKey, &mut data, &mut shared);
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Escape),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert!(!editor.capturing);
+        assert_eq!(editor.source, "lctl");
+
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Escape),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.editor.is_none());
+    }
+
+    #[test]
+    fn typing_keys_or_target_text_never_changes_the_trigger_without_recording() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "lctl".to_string(),
+                target: String::new(),
+                advanced: false,
+                capturing: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::EditorTargetFocused(true), &mut data, &mut shared);
+        for key in [
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Shift),
+            iced::keyboard::Key::Character("S".into()),
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+        ] {
+            let _ = tab.update(
+                Message::KeyEvent(key_pressed(
+                    key,
+                    iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyS),
+                    iced::keyboard::Modifiers::SHIFT,
+                )),
+                &mut data,
+                &mut shared,
+            );
+        }
+        let _ = tab.update(
+            Message::EditorTarget("S-1".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "lctl");
+        assert_eq!(editor.target, "S-1");
+        assert!(!editor.capturing);
+    }
+
+    #[test]
+    fn record_key_is_ignored_while_manual_key_names_is_on() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "lctl".to_string(),
+                target: "ret".to_string(),
+                advanced: true,
+                capturing: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::RecordKey, &mut data, &mut shared);
+        assert!(!tab.editor.as_ref().unwrap().capturing);
+    }
+
+    #[test]
+    fn cancel_save_and_escape_close_or_commit_the_editor() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "a".to_string(),
+                target: "ret".to_string(),
+                advanced: false,
+                capturing: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let before = tab.remaps.len();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::CancelEditor, &mut data, &mut shared);
+        assert!(tab.editor.is_none());
+        assert_eq!(tab.remaps.len(), before);
+
+        let _ = tab.update(Message::OpenNewRemap, &mut data, &mut shared);
+        tab.editor.as_mut().unwrap().source = "b".to_string();
+        tab.editor.as_mut().unwrap().target = "esc".to_string();
+        let _ = tab.update(Message::SaveEditor, &mut data, &mut shared);
+        assert!(tab.editor.is_none());
+        assert_eq!(tab.remaps.len(), before + 1);
+        assert_eq!(tab.remaps.last().unwrap().source, "b");
+
+        let _ = tab.update(Message::OpenNewRemap, &mut data, &mut shared);
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Escape),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.editor.is_none());
+    }
+
+    #[test]
+    fn escape_closes_the_picker_modal() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        tab.open_picker(super::PickerMode::Import);
+        assert!(tab.picker.is_some());
+        let _ = tab.update(
+            Message::KeyEvent(key_pressed(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Escape),
+                iced::keyboard::Modifiers::NONE,
+            )),
+            &mut data,
+            &mut shared,
+        );
+        assert!(tab.picker.is_none());
+        assert!(tab.modal().is_none());
     }
 
     #[test]
@@ -3726,6 +4112,7 @@ mod tests {
                 source: "bogus".to_string(),
                 target: "ret".to_string(),
                 advanced: true,
+                capturing: false,
                 message: None,
             }),
             ..Tab::default()
@@ -3754,6 +4141,7 @@ mod tests {
                 source: "b".to_string(),
                 target: "bogus".to_string(),
                 advanced: true,
+                capturing: false,
                 message: None,
             }),
             ..Tab::default()
@@ -3782,6 +4170,7 @@ mod tests {
                 source: "b".to_string(),
                 target: "not_a_key".to_string(),
                 advanced: false,
+                capturing: false,
                 message: None,
             }),
             ..Tab::default()
@@ -3808,6 +4197,7 @@ mod tests {
                 source: "a".to_string(),
                 target: "ret".to_string(),
                 advanced: false,
+                capturing: true,
                 message: None,
             }),
             ..Tab::default()
@@ -3832,6 +4222,7 @@ mod tests {
         let editor = tab.editor.as_ref().expect("editor stays open");
         assert_eq!(editor.source, "a");
         assert!(editor.message.is_some());
+        assert!(!editor.capturing);
     }
 
     #[test]
@@ -3842,6 +4233,7 @@ mod tests {
                 source: "a".to_string(),
                 target: "ret".to_string(),
                 advanced: false,
+                capturing: true,
                 message: None,
             }),
             ..Tab::default()
@@ -3863,6 +4255,7 @@ mod tests {
         );
         let editor = tab.editor.as_ref().expect("editor stays open");
         assert_eq!(editor.source, "f13");
+        assert!(!editor.capturing);
         assert!(editor.message.is_none());
     }
 
@@ -3921,6 +4314,7 @@ mod tests {
             source: "caps".to_string(),
             target: "ret".to_string(),
             advanced: false,
+            capturing: false,
             message: None,
         });
         let _ = tab.update(Message::SaveEditor, &mut data, &mut shared);
