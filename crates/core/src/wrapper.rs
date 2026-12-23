@@ -97,6 +97,7 @@ pub fn instance_wrapper(paths: &Paths, store: &StateStore, args: &[String]) -> R
 /// The detached half of `instance_wrapper.sh`: window discovery, window props,
 /// audio split and `minecraft.onStart`.
 pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> {
+    info!(profile = %paths.profile, "wrapper monitor started");
     let store = StateStore::from_paths(paths);
     let before_pids: BTreeSet<u32> = std::env::var("HYPRMCSR_BEFORE_JAVA_PIDS")
         .ok()
@@ -119,6 +120,7 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
     let mut found: Option<Client> = None;
 
     for elapsed in 0..20 {
+        info!(attempt = elapsed, "searching for Minecraft window");
         let clients = hypr.clients().unwrap_or_default();
         if elapsed < 15 {
             let after = java_pids();
@@ -170,7 +172,10 @@ pub fn monitor(paths: &Paths, profile: &Profile, hypr: &Hyprland) -> Result<()> 
     } else {
         // The reference still performs audio routing and minecraft.onStart when
         // window detection fails (e.g. xwayland titles that never match).
-        warn!("Minecraft window not found within 20s");
+        warn!(
+            profile = %paths.profile,
+            "Minecraft window not found within 20s (timeout)"
+        );
     }
 
     if audio::config_path(&paths.env)?.is_file() {
@@ -359,5 +364,18 @@ mod tests {
         assert!(matcher.matches(&client(Some("Minecraft"), Some("Minecraft 1.16.1"))));
         assert!(!matcher.matches(&client(Some("Minecraft"), Some("Other"))));
         assert!(!matcher.matches(&client(Some("Other"), Some("Minecraft 1.16.1"))));
+    }
+
+    #[test]
+    fn default_regex_matches_prism_class_and_title() {
+        let matcher = WindowMatcher {
+            class: Some(Regex::new("Minecraft").unwrap()),
+            title: Some(Regex::new("Minecraft").unwrap()),
+        };
+        assert!(matcher.matches(&client(
+            Some("Minecraft* 1.16.1"),
+            Some("Minecraft* 1.16.1")
+        )));
+        assert!(matcher.matches(&client(Some("Minecraft"), Some("Minecraft* 1.16.1"))));
     }
 }

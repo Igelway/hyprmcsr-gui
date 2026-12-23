@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -41,6 +42,56 @@ fn fixture() -> (tempfile::TempDir, Paths) {
     let paths = Paths::discover(Some("test"), env).unwrap();
     config::save_profile(&paths, &Profile::template()).unwrap();
     (dir, paths)
+}
+
+#[test]
+fn wrapper_monitor_initializes_tracing_and_logs_search() {
+    let (dir, paths) = fixture();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let hyprctl = bin.join("hyprctl");
+    std::fs::write(
+        &hyprctl,
+        r#"#!/bin/sh
+case "$1" in
+  systeminfo) echo "configProvider: hyprlang" ;;
+  clients) echo "[]" ;;
+  monitors) echo "[]" ;;
+  getoption) echo '{"float": 0.5}' ;;
+  *) exit 0 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &hyprctl,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let path = format!("{}:{}", bin.display(), old_path.to_string_lossy());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hyprmcsr"))
+        .args(["-h", "test", "__wrapper-monitor"])
+        .env("HOME", paths.env.home.as_ref().unwrap())
+        .env("XDG_CONFIG_HOME", paths.env.config_home.as_ref().unwrap())
+        .env("XDG_RUNTIME_DIR", paths.env.runtime_dir.as_ref().unwrap())
+        .env("XDG_CACHE_HOME", paths.env.cache_home.as_ref().unwrap())
+        .env("XDG_DATA_HOME", paths.env.data_home.as_ref().unwrap())
+        .env("PATH", path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn wrapper monitor");
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = child.kill();
+    let output = child.wait_with_output().expect("wrapper monitor output");
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(log.contains("wrapper monitor started"), "{log}");
+    assert!(log.contains("searching for Minecraft window"), "{log}");
 }
 
 #[test]

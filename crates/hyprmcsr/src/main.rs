@@ -460,7 +460,7 @@ fn paths() -> Result<Paths> {
     Paths::discover(None, Env::from_process())
 }
 
-fn serve_daemon() -> std::result::Result<i32, Box<dyn std::error::Error>> {
+fn init_tracing() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -468,6 +468,10 @@ fn serve_daemon() -> std::result::Result<i32, Box<dyn std::error::Error>> {
         )
         .with_target(false)
         .try_init();
+}
+
+fn serve_daemon() -> std::result::Result<i32, Box<dyn std::error::Error>> {
+    init_tracing();
     let paths = paths()?;
     let exit = hyprmcsr::server::spawn_blocking_server(paths)?;
     match exit {
@@ -1626,6 +1630,7 @@ fn cmd_instance_wrapper(args: &[String]) -> std::result::Result<i32, Box<dyn std
 }
 
 fn cmd_wrapper_monitor() -> std::result::Result<i32, Box<dyn std::error::Error>> {
+    init_tracing();
     let paths = paths()?;
     let profile = config::load_profile(&paths)?;
     let hypr = Hyprland::process();

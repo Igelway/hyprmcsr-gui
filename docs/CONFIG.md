@@ -1068,7 +1068,10 @@ a virtual output is used without `obs-gamecapture` in the wrapper (see
   `~` is expanded.
 - Wrapper source: `prismLauncher.autoReplaceWrapperCommand.enabled` first; if
   false, `prismWrapperCommand.autoReplace`. `prismWrapperCommand` instance ids
-  are used only in the deprecated path.
+  are used only in the deprecated path. New profiles created without a base
+  profile (`Profile::minimal`) default to `enabled: true`; profiles that omit
+  the block or set `enabled: false` keep manual wrapper configuration and are
+  not modified.
 
 ### MCSR Launcher backend (`launcher`, `mcsrLauncher`)
 
