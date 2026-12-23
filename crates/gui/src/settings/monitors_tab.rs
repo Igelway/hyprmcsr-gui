@@ -13,8 +13,11 @@ use crate::data::{self, MonitorData};
 use crate::monitor_editor::{LayoutEditor, MonitorBox};
 use crate::settings::{self, Data, Reload, SettingsTab, json_editor};
 use crate::style;
-use crate::ui::{card, monitor_field, status_dot, t_accent, t_muted, t_warn, tip};
-use hyprmcsr_core::config::{MonitorLayout, MonitorOutput, Monitors};
+use crate::ui::{card, monitor_field, status_dot, t_accent, t_danger, t_muted, t_warn, tip};
+use hyprmcsr_core::config::{
+    MonitorLayout, MonitorOutput, Monitors, parse_monitor_coordinate, parse_monitor_mode,
+    parse_monitor_scale, validate_monitors,
+};
 use hyprmcsr_core::protocol::Request;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -70,6 +73,10 @@ pub struct Editor {
     pub input_x: String,
     pub input_y: String,
     pub input_scale: String,
+    pub input_mode_error: Option<String>,
+    pub input_x_error: Option<String>,
+    pub input_y_error: Option<String>,
+    pub input_scale_error: Option<String>,
 }
 
 impl Default for Editor {
@@ -87,6 +94,10 @@ impl Default for Editor {
             input_x: String::new(),
             input_y: String::new(),
             input_scale: "1".to_string(),
+            input_mode_error: None,
+            input_x_error: None,
+            input_y_error: None,
+            input_scale_error: None,
         }
     }
 }
@@ -188,6 +199,20 @@ fn nonempty(value: String) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
+}
+
+fn monitor_field_with_error<'a>(
+    label: &str,
+    control: impl Into<Element<'a, Message>>,
+    error: Option<&str>,
+) -> Element<'a, Message> {
+    let mut field = column![monitor_field(label, control)]
+        .spacing(4)
+        .width(Fill);
+    if let Some(error) = error {
+        field = field.push(t_danger(error.to_string()).size(11));
+    }
+    field.into()
 }
 
 fn parse_position(value: &str) -> (f64, f64) {
@@ -545,6 +570,10 @@ impl Tab {
     }
 
     fn refresh_selected_inputs(&mut self) {
+        self.editor.input_mode_error = None;
+        self.editor.input_x_error = None;
+        self.editor.input_y_error = None;
+        self.editor.input_scale_error = None;
         match self.selected_monitor_box() {
             Some(monitor) => {
                 self.editor.input_mode = monitor.mode;
@@ -558,6 +587,31 @@ impl Tab {
                 self.editor.input_y.clear();
                 self.editor.input_scale = "1".to_string();
             }
+        }
+    }
+
+    fn apply_position_inputs(&mut self) {
+        let x = parse_monitor_coordinate(&self.editor.input_x);
+        let y = parse_monitor_coordinate(&self.editor.input_y);
+        self.editor.input_x_error = x.as_ref().err().map(ToString::to_string);
+        self.editor.input_y_error = y.as_ref().err().map(ToString::to_string);
+        if let (Ok(x), Ok(y)) = (x, y) {
+            self.edit_selected_output(|output| {
+                output.position = Some(format!("{x}x{y}"));
+            });
+        }
+    }
+
+    fn apply_mode_input(&mut self, value: String) {
+        self.editor.input_mode = value.clone();
+        match parse_monitor_mode(&value) {
+            Ok(mode) => {
+                self.editor.input_mode_error = None;
+                self.edit_selected_output(|output| {
+                    output.mode = Some(mode);
+                });
+            }
+            Err(err) => self.editor.input_mode_error = Some(err.to_string()),
         }
     }
 
@@ -678,12 +732,17 @@ impl Tab {
                 )
             }
             Message::MonitorModeSet { kind, name, mode } => {
-                let map = match kind {
-                    LayoutKind::Start => &mut self.editor.start,
-                    LayoutKind::Restore => &mut self.editor.restore,
-                };
-                map.entry(name).or_default().mode = nonempty(mode);
-                self.sync_monitor_layouts();
+                match parse_monitor_mode(&mode) {
+                    Ok(mode) => {
+                        let map = match kind {
+                            LayoutKind::Start => &mut self.editor.start,
+                            LayoutKind::Restore => &mut self.editor.restore,
+                        };
+                        map.entry(name).or_default().mode = Some(mode);
+                        self.sync_monitor_layouts();
+                    }
+                    Err(err) => self.editor.message = err.to_string(),
+                }
                 Task::none()
             }
             Message::MonitorAdvancedToggle => {
@@ -729,51 +788,31 @@ impl Tab {
                 Task::none()
             }
             Message::MonitorModeInput(value) => {
-                self.editor.input_mode = value.clone();
-                self.edit_selected_output(|output| {
-                    output.mode = nonempty(value);
-                });
+                self.apply_mode_input(value);
                 Task::none()
             }
             Message::MonitorModePick(value) => {
-                self.editor.input_mode = value.clone();
-                self.edit_selected_output(|output| {
-                    output.mode = nonempty(value);
-                });
+                self.apply_mode_input(value);
                 Task::none()
             }
             Message::MonitorXInput(value) => {
                 self.editor.input_x = value;
-                if let (Ok(x), Ok(y)) = (
-                    self.editor.input_x.trim().parse::<f64>(),
-                    self.editor.input_y.trim().parse::<f64>(),
-                ) {
-                    self.edit_selected_output(|output| {
-                        output.position =
-                            Some(format!("{}x{}", x.round() as i64, y.round() as i64));
-                    });
-                }
+                self.apply_position_inputs();
                 Task::none()
             }
             Message::MonitorYInput(value) => {
                 self.editor.input_y = value;
-                if let (Ok(x), Ok(y)) = (
-                    self.editor.input_x.trim().parse::<f64>(),
-                    self.editor.input_y.trim().parse::<f64>(),
-                ) {
-                    self.edit_selected_output(|output| {
-                        output.position =
-                            Some(format!("{}x{}", x.round() as i64, y.round() as i64));
-                    });
-                }
+                self.apply_position_inputs();
                 Task::none()
             }
             Message::MonitorScaleInput(value) => {
                 self.editor.input_scale = value.clone();
-                if let Ok(scale) = value.trim().parse::<f64>() {
-                    if scale.is_finite() && scale > 0.0 {
+                match parse_monitor_scale(&value) {
+                    Ok(scale) => {
+                        self.editor.input_scale_error = None;
                         self.edit_selected_output(|output| output.scale = Some(scale));
                     }
+                    Err(err) => self.editor.input_scale_error = Some(err.to_string()),
                 }
                 Task::none()
             }
@@ -809,14 +848,22 @@ impl Tab {
                 Task::none()
             }
             Message::MonitorResetLayout => {
-                self.editor.start.clear();
-                self.editor.restore.clear();
-                self.config.start_layout = None;
-                self.config.restore_layout = None;
+                match self.editor.kind {
+                    LayoutKind::Start => {
+                        self.editor.start.clear();
+                        self.config.start_layout = None;
+                    }
+                    LayoutKind::Restore => {
+                        self.editor.restore.clear();
+                        self.config.restore_layout = None;
+                    }
+                }
                 self.sync_monitor_json();
                 self.refresh_selected_inputs();
-                self.editor.message =
-                    "Layout reset in the editor. Save to write the automatic layout.".to_string();
+                self.editor.message = format!(
+                    "{} reset in the editor. Save to write the automatic layout.",
+                    self.editor.kind.label()
+                );
                 Task::none()
             }
             Message::MonitorJsonAction(action) => {
@@ -824,7 +871,12 @@ impl Tab {
                 Task::none()
             }
             Message::MonitorJsonApply => {
-                match serde_json::from_str::<Monitors>(&self.json.text()) {
+                match serde_json::from_str::<Monitors>(&self.json.text())
+                    .map_err(|err| err.to_string())
+                    .and_then(|config| {
+                        validate_monitors(&config).map_err(|err| err.to_string())?;
+                        Ok(config)
+                    }) {
                     Ok(config) => {
                         self.config = config;
                         self.editor.start =
@@ -1134,7 +1186,8 @@ impl Tab {
                         button(text("Reset to automatic"))
                             .on_press(Message::MonitorResetLayout)
                             .style(style::secondary_button),
-                        "Clear the manual layout and fall back to automatic placement.",
+                        "Clear only the selected layout tab and fall back to automatic \
+                         placement for it; the other layout stays unchanged.",
                     ),
                 ]
                 .spacing(8)
@@ -1145,10 +1198,15 @@ impl Tab {
             let selected_panel: Element<'_, Message> = match self.selected_monitor_box() {
                 Some(monitor) => {
                     let mode = self.editor.input_mode.clone();
+                    let detected = monitor.mode.clone();
                     let modes = monitor.modes.clone();
                     let x = self.editor.input_x.clone();
                     let y = self.editor.input_y.clone();
                     let scale = self.editor.input_scale.clone();
+                    let mode_error = self.editor.input_mode_error.clone();
+                    let x_error = self.editor.input_x_error.clone();
+                    let y_error = self.editor.input_y_error.clone();
+                    let scale_error = self.editor.input_scale_error.clone();
                     let status: Element<Message> = if monitor.connected {
                         t_muted("connected").size(11).into()
                     } else {
@@ -1169,14 +1227,15 @@ impl Tab {
                             .spacing(8)
                             .align_y(Alignment::Center),
                             row![
-                                monitor_field(
+                                monitor_field_with_error(
                                     "Mode",
                                     text_input("1920x1080@144", &mode)
                                         .on_input(Message::MonitorModeInput),
+                                    mode_error.as_deref(),
                                 ),
                                 monitor_field(
                                     "Detected",
-                                    pick_list(modes, Some(mode.clone()), Message::MonitorModePick)
+                                    pick_list(modes, Some(detected), Message::MonitorModePick)
                                         .placeholder("Choose a mode")
                                         .style(style::dropdown)
                                         .menu_style(style::dropdown_menu),
@@ -1185,17 +1244,20 @@ impl Tab {
                             .spacing(12)
                             .width(Fill),
                             row![
-                                monitor_field(
+                                monitor_field_with_error(
                                     "Position X",
                                     text_input("0", &x).on_input(Message::MonitorXInput),
+                                    x_error.as_deref(),
                                 ),
-                                monitor_field(
+                                monitor_field_with_error(
                                     "Position Y",
                                     text_input("0", &y).on_input(Message::MonitorYInput),
+                                    y_error.as_deref(),
                                 ),
-                                monitor_field(
+                                monitor_field_with_error(
                                     "Scale",
                                     text_input("1.0", &scale).on_input(Message::MonitorScaleInput),
+                                    scale_error.as_deref(),
                                 ),
                             ]
                             .spacing(12)
@@ -1291,9 +1353,62 @@ fn add_current(mut options: Vec<String>, current: &str) -> Vec<String> {
 mod tests {
     use super::{HeaderLayout, LayoutKind, Message, Tab, header_layout};
     use crate::app::Shared;
-    use crate::data::MonitorData;
+    use crate::data::{MonitorData, MonitorInfo};
     use crate::settings::Data;
+    use hyprmcsr_core::config::Monitors;
     use iced::widget::text_editor;
+
+    fn tab_with_selected_monitor() -> Tab {
+        let mut tab = Tab::default();
+        tab.load(MonitorData {
+            config: None,
+            defaults: serde_json::to_value(Monitors::defaults()).expect("defaults"),
+            enabled: true,
+            monitors: vec![MonitorInfo {
+                id: "0".to_string(),
+                name: "DP-1".to_string(),
+                x: 2.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+                scale: 1.0,
+                refresh_rate: 144.0,
+                mode: "1920x1080@144".to_string(),
+                available_modes: vec!["1920x1080@144".to_string(), "2560x1440@144".to_string()],
+                ..MonitorInfo::default()
+            }],
+            ..MonitorData::default()
+        });
+        tab.editor.kind = LayoutKind::Start;
+        tab.editor.selected = Some("DP-1".to_string());
+        tab.refresh_selected_inputs();
+        tab
+    }
+
+    fn tab_with_both_modes() -> Tab {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::MonitorModeSet {
+                kind: LayoutKind::Start,
+                name: "DP-1".to_string(),
+                mode: "1920x1080@144".to_string(),
+            },
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::MonitorModeSet {
+                kind: LayoutKind::Restore,
+                name: "DP-1".to_string(),
+                mode: "2560x1440@144".to_string(),
+            },
+            &mut data,
+            &mut shared,
+        );
+        tab
+    }
 
     #[test]
     fn header_stacks_only_below_the_breakpoint() {
@@ -1378,6 +1493,184 @@ mod tests {
             "{}",
             tab.editor.message
         );
+    }
+
+    #[test]
+    fn invalid_mode_input_does_not_mutate_the_draft() {
+        let mut tab = tab_with_selected_monitor();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let before = tab.config.start_layout.clone().expect("start layout");
+
+        let _ = tab.update(
+            Message::MonitorModeInput("bogus".to_string()),
+            &mut data,
+            &mut shared,
+        );
+
+        assert_eq!(tab.config.start_layout, Some(before));
+        assert_eq!(tab.editor.input_mode, "bogus");
+        assert!(
+            tab.editor.input_mode_error.is_some(),
+            "invalid mode needs an inline error"
+        );
+        assert_eq!(
+            tab.selected_monitor_box().expect("box").mode,
+            "1920x1080@144",
+            "the detected picker must keep the draft mode"
+        );
+    }
+
+    #[test]
+    fn invalid_position_and_scale_inputs_do_not_mutate_the_draft() {
+        let mut tab = tab_with_selected_monitor();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::MonitorCanvasDrag {
+                name: "DP-1".to_string(),
+                position: "100x50".to_string(),
+            },
+            &mut data,
+            &mut shared,
+        );
+        let before = tab.config.start_layout.clone().expect("start layout");
+
+        let _ = tab.update(
+            Message::MonitorXInput("abc".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.config.start_layout, Some(before.clone()));
+        assert_eq!(tab.editor.input_x, "abc");
+        assert!(
+            tab.editor.input_x_error.is_some(),
+            "invalid X needs an inline error"
+        );
+        assert_eq!(tab.editor.input_y_error, None);
+        let boxed = tab.selected_monitor_box().expect("box");
+        assert_eq!((boxed.x, boxed.y), (100.0, 50.0));
+
+        let _ = tab.update(
+            Message::MonitorYInput("2abc".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.config.start_layout, Some(before));
+        assert!(tab.editor.input_y_error.is_some());
+
+        let _ = tab.update(
+            Message::MonitorScaleInput("abc".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.editor.input_scale, "abc");
+        assert!(
+            tab.editor.input_scale_error.is_some(),
+            "invalid scale needs an inline error"
+        );
+        let boxed = tab.selected_monitor_box().expect("box");
+        assert_eq!(boxed.scale, 1.0);
+        assert_eq!(boxed.mode, "1920x1080@144");
+    }
+
+    #[test]
+    fn valid_position_scale_and_mode_inputs_update_the_draft() {
+        let mut tab = tab_with_selected_monitor();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+
+        let _ = tab.update(
+            Message::MonitorModeInput("2560x1440@144".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::MonitorXInput("1280".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::MonitorYInput("720".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::MonitorScaleInput("1.25".to_string()),
+            &mut data,
+            &mut shared,
+        );
+
+        assert_eq!(tab.editor.input_mode_error, None);
+        assert_eq!(tab.editor.input_x_error, None);
+        assert_eq!(tab.editor.input_y_error, None);
+        assert_eq!(tab.editor.input_scale_error, None);
+        let start = tab.config.start_layout.clone().expect("start layout");
+        let output = &start.outputs["DP-1"];
+        assert_eq!(output.mode.as_deref(), Some("2560x1440@144"));
+        assert_eq!(output.position.as_deref(), Some("1280x720"));
+        assert_eq!(output.scale, Some(1.25));
+        let boxed = tab.selected_monitor_box().expect("box");
+        assert_eq!(boxed.mode, "2560x1440@144");
+        assert_eq!((boxed.x, boxed.y), (1280.0, 720.0));
+        assert_eq!(boxed.scale, 1.25);
+    }
+
+    #[test]
+    fn monitor_json_apply_rejects_invalid_layout_values() {
+        let mut tab = tab_with_selected_monitor();
+        let before = tab.config.clone();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        tab.json = text_editor::Content::with_text(
+            r#"{"startLayout":{"outputs":{"DP-1":{"mode":"bogus"}}}}"#,
+        );
+
+        let _ = tab.update(Message::MonitorJsonApply, &mut data, &mut shared);
+
+        assert!(
+            tab.editor.message.contains("Invalid monitor JSON"),
+            "{}",
+            tab.editor.message
+        );
+        assert_eq!(tab.config, before);
+    }
+
+    #[test]
+    fn reset_to_automatic_only_clears_the_active_layout() {
+        for active in [LayoutKind::Start, LayoutKind::Restore] {
+            let mut tab = tab_with_both_modes();
+            let mut data = Data::default();
+            let mut shared = Shared::default();
+
+            let _ = tab.update(Message::MonitorEditorKind(active), &mut data, &mut shared);
+            let _ = tab.update(Message::MonitorResetLayout, &mut data, &mut shared);
+
+            match active {
+                LayoutKind::Start => {
+                    assert!(tab.config.start_layout.is_none());
+                    assert!(tab.editor.start.is_empty());
+                    assert_eq!(
+                        tab.config.restore_layout.as_ref().expect("restore").outputs["DP-1"]
+                            .mode
+                            .as_deref(),
+                        Some("2560x1440@144")
+                    );
+                    assert!(tab.editor.restore.contains_key("DP-1"));
+                }
+                LayoutKind::Restore => {
+                    assert!(tab.config.restore_layout.is_none());
+                    assert!(tab.editor.restore.is_empty());
+                    assert_eq!(
+                        tab.config.start_layout.as_ref().expect("start").outputs["DP-1"]
+                            .mode
+                            .as_deref(),
+                        Some("1920x1080@144")
+                    );
+                    assert!(tab.editor.start.contains_key("DP-1"));
+                }
+            }
+        }
     }
 
     #[test]
