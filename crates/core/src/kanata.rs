@@ -19,6 +19,415 @@ const PID_NAME: &str = "hyprmcsr-kanata";
 const INSTALL_HINT: &str = "Install Kanata from https://github.com/jtroo/kanata (or your distribution's package manager) and make sure `kanata` is on PATH.";
 pub const DEFAULT_TOGGLE_KEY: &str = "f8";
 
+/// Common key names shown in the Input tab catalog. Every entry is also part of
+/// [`KNOWN_KEY_NAMES`], which is the authoritative validation set for Kanata
+/// key tokens in the managed visual editor.
+pub const KEY_CATALOG: &[&str] = &[
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
+    "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "esc",
+    "ret", "spc", "tab", "bspc", "del", "ins", "home", "end", "pgup", "pgdn", "up", "down", "left",
+    "rght", "caps", "lsft", "rsft", "lctl", "rctl", "lalt", "ralt", "lmet", "rmet", "menu",
+    "prtsc", "slck", "pause", "nlck", "-", "=", "[", "]", "\\", ";", "'", "`", ",", ".", "/", "f1",
+    "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15",
+    "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "kp0", "kp1", "kp2", "kp3",
+    "kp4", "kp5", "kp6", "kp7", "kp8", "kp9", "kp.", "kp+", "kp-", "kp*", "kp/", "kprt",
+];
+
+/// Built-in Kanata key names accepted by [`validate_key`]. Includes common
+/// short names, long/browser-style aliases, punctuation, media/mouse keys and
+/// function keys. Local names from `deflocalkeys` are intentionally not listed:
+/// they are only valid in raw configs that define them.
+const KNOWN_KEY_NAMES: &[&str] = &[
+    "'",
+    "+",
+    ",",
+    "-",
+    ".",
+    "/",
+    "0",
+    "1",
+    "102d",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    ";",
+    "<",
+    "=",
+    "AltLeft",
+    "AltRight",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "Backquote",
+    "Backslash",
+    "Backspace",
+    "BracketLeft",
+    "BracketRight",
+    "BrowserBack",
+    "BrowserForward",
+    "CapsLock",
+    "Comma",
+    "ContextMenu",
+    "ControlLeft",
+    "ControlRight",
+    "Delete",
+    "Dictation",
+    "Digit0",
+    "Digit1",
+    "Digit2",
+    "Digit3",
+    "Digit4",
+    "Digit5",
+    "Digit6",
+    "Digit7",
+    "Digit8",
+    "Digit9",
+    "DoNotDisturb",
+    "EjectCD",
+    "End",
+    "Enter",
+    "Equal",
+    "Escape",
+    "F1",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F14",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F2",
+    "F20",
+    "F21",
+    "F22",
+    "F23",
+    "F24",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "Home",
+    "Insert",
+    "IntlBackslash",
+    "IntlRo",
+    "KeyA",
+    "KeyB",
+    "KeyC",
+    "KeyD",
+    "KeyE",
+    "KeyF",
+    "KeyG",
+    "KeyH",
+    "KeyI",
+    "KeyJ",
+    "KeyK",
+    "KeyL",
+    "KeyM",
+    "KeyN",
+    "KeyO",
+    "KeyP",
+    "KeyQ",
+    "KeyR",
+    "KeyS",
+    "KeyT",
+    "KeyU",
+    "KeyV",
+    "KeyW",
+    "KeyX",
+    "KeyY",
+    "KeyZ",
+    "LaunchMail",
+    "LaunchPad",
+    "MediaPlayPause",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
+    "MetaLeft",
+    "MetaRight",
+    "Minus",
+    "MissionControl",
+    "NumLock",
+    "Numpad0",
+    "Numpad1",
+    "Numpad2",
+    "Numpad3",
+    "Numpad4",
+    "Numpad5",
+    "Numpad6",
+    "Numpad7",
+    "Numpad8",
+    "Numpad9",
+    "NumpadAdd",
+    "NumpadComma",
+    "NumpadDecimal",
+    "NumpadDivide",
+    "NumpadEnter",
+    "NumpadEqual",
+    "NumpadLeftParen",
+    "NumpadMultiply",
+    "NumpadRightParen",
+    "NumpadSubtract",
+    "PageDown",
+    "PageUp",
+    "Pause",
+    "Period",
+    "PrintScreen",
+    "Quote",
+    "RightShift",
+    "ScrollLock",
+    "Semicolon",
+    "ShiftLeft",
+    "ShiftRight",
+    "Slash",
+    "Space",
+    "SpotLightSearch",
+    "Tab",
+    "VolumeDown",
+    "VolumeMute",
+    "VolumeUp",
+    "WakeUp",
+    "[",
+    "\\",
+    "]",
+    "`",
+    "a",
+    "alt",
+    "altgr",
+    "apo",
+    "apos",
+    "apps",
+    "b",
+    "bck",
+    "bks",
+    "bksl",
+    "bldn",
+    "blup",
+    "brdn",
+    "brdown",
+    "brdwn",
+    "break",
+    "brk",
+    "bru",
+    "brup",
+    "bspc",
+    "c",
+    "calc",
+    "caps",
+    "clr",
+    "cmp",
+    "cmps",
+    "cnv",
+    "comm",
+    "comp",
+    "conv",
+    "ctl",
+    "d",
+    "del",
+    "dnd",
+    "down",
+    "dtn",
+    "e",
+    "eject",
+    "email",
+    "end",
+    "ent",
+    "enter",
+    "eql",
+    "esc",
+    "f",
+    "f1",
+    "f10",
+    "f11",
+    "f12",
+    "f13",
+    "f14",
+    "f15",
+    "f16",
+    "f17",
+    "f18",
+    "f19",
+    "f2",
+    "f20",
+    "f21",
+    "f22",
+    "f23",
+    "f24",
+    "f3",
+    "f4",
+    "f5",
+    "f6",
+    "f7",
+    "f8",
+    "f9",
+    "fn",
+    "fwd",
+    "g",
+    "grv",
+    "h",
+    "henk",
+    "henkan",
+    "hiragana",
+    "hmpg",
+    "hnk",
+    "home",
+    "homepage",
+    "i",
+    "ins",
+    "j",
+    "k",
+    "kana",
+    "katakana",
+    "katakanahiragana",
+    "kp*",
+    "kp+",
+    "kp,",
+    "kp-",
+    "kp.",
+    "kp/",
+    "kp0",
+    "kp1",
+    "kp2",
+    "kp3",
+    "kp4",
+    "kp5",
+    "kp6",
+    "kp7",
+    "kp8",
+    "kp9",
+    "kp=",
+    "kprt",
+    "l",
+    "lalt",
+    "lbrc",
+    "lctl",
+    "lctrl",
+    "left",
+    "leftparen",
+    "lft",
+    "lmet",
+    "lmeta",
+    "lpad",
+    "lpar",
+    "lsft",
+    "lsgt",
+    "lshft",
+    "lshift",
+    "m",
+    "mail",
+    "mbck",
+    "mctl",
+    "mdia",
+    "media",
+    "menu",
+    "met",
+    "mfwd",
+    "mhnk",
+    "min",
+    "mlft",
+    "mmid",
+    "mousebackward",
+    "mouseforward",
+    "mouseleft",
+    "mousemid",
+    "mouseright",
+    "mousewheeldown",
+    "mousewheelleft",
+    "mousewheelright",
+    "mousewheelup",
+    "mrgt",
+    "muhenkan",
+    "mute",
+    "mwd",
+    "mwl",
+    "mwr",
+    "mwu",
+    "n",
+    "ncnv",
+    "next",
+    "nlck",
+    "nlk",
+    "nonusbslash",
+    "nop0",
+    "nop1",
+    "nop2",
+    "nop3",
+    "nop4",
+    "nop5",
+    "nop6",
+    "nop7",
+    "nop8",
+    "nop9",
+    "nubs",
+    "o",
+    "p",
+    "pause",
+    "pgdn",
+    "pgup",
+    "player",
+    "plyr",
+    "power",
+    "powr",
+    "pp",
+    "prev",
+    "prnt",
+    "prtsc",
+    "q",
+    "r",
+    "ralt",
+    "rbrc",
+    "rctl",
+    "rctrl",
+    "ret",
+    "return",
+    "rght",
+    "rightparen",
+    "rmet",
+    "rmeta",
+    "ro",
+    "rpar",
+    "rsft",
+    "rshft",
+    "rshift",
+    "s",
+    "scln",
+    "scrlck",
+    "sft",
+    "shft",
+    "slck",
+    "sleep",
+    "sls",
+    "spc",
+    "ssrq",
+    "sys",
+    "t",
+    "tab",
+    "u",
+    "up",
+    "v",
+    "vold",
+    "voldwn",
+    "volu",
+    "w",
+    "wkup",
+    "x",
+    "y",
+    "z",
+    "zzz",
+    "{",
+    "}",
+];
+
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// One guided source-to-output remap. Both values are Kanata key names.
@@ -454,6 +863,10 @@ pub fn render(setup: &Setup) -> Result<String> {
     Ok(config)
 }
 
+pub fn key_catalog() -> &'static [&'static str] {
+    KEY_CATALOG
+}
+
 pub fn validate_setup(setup: &Setup) -> Result<()> {
     if let Some(raw) = &setup.raw {
         if raw.trim().is_empty() {
@@ -464,17 +877,28 @@ pub fn validate_setup(setup: &Setup) -> Result<()> {
         return Ok(());
     }
     validate_remaps(&setup.remaps)?;
-    let toggle = setup.toggle_key.trim();
+    validate_toggle_key(&setup.toggle_key, &setup.remaps)
+}
+
+/// Validates a toggle key: it must be a known physical Kanata key and differ
+/// from every remap trigger.
+pub fn validate_toggle_key(toggle_key: &str, remaps: &[Remap]) -> Result<()> {
+    let toggle = toggle_key.trim();
     if toggle.is_empty() {
         return Err(Error::Config("choose a toggle key".to_string()));
     }
-    if !is_key_token(toggle) {
-        return Err(Error::Config(format!(
-            "invalid Kanata toggle key {toggle:?}; use a default key name such as f8"
-        )));
+    if !is_trigger_key_token(toggle) {
+        return Err(Error::Config(if is_output_key_token(toggle) {
+            format!(
+                "invalid Kanata toggle key {toggle:?}; the toggle must be a physical key such as f8, not an output chord"
+            )
+        } else {
+            format!(
+                "invalid Kanata toggle key {toggle:?}; use a known key name such as f8, caps, ret or lctl"
+            )
+        }));
     }
-    if setup
-        .remaps
+    if remaps
         .iter()
         .any(|remap| remap.source.trim().eq_ignore_ascii_case(toggle))
     {
@@ -485,13 +909,62 @@ pub fn validate_setup(setup: &Setup) -> Result<()> {
     Ok(())
 }
 
+/// Validates a remap trigger against the known key set, the toggle key and
+/// the other triggers. `skip` ignores the row currently being edited.
+pub fn validate_remap_trigger(
+    source: &str,
+    toggle_key: &str,
+    remaps: &[Remap],
+    skip: Option<usize>,
+) -> Result<()> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err(Error::Config(
+            "each remap needs a physical (trigger) key".to_string(),
+        ));
+    }
+    validate_trigger_key(source)?;
+    let toggle = toggle_key.trim();
+    if !toggle.is_empty() && source.eq_ignore_ascii_case(toggle) {
+        return Err(Error::Config(format!(
+            "the key {source:?} is already the layer toggle key; choose another trigger"
+        )));
+    }
+    if remaps.iter().enumerate().any(|(index, remap)| {
+        Some(index) != skip && remap.source.trim().eq_ignore_ascii_case(source)
+    }) {
+        return Err(Error::Config(format!(
+            "the trigger key {source:?} is used more than once"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a physical Kanata key name (no output-chord prefix).
+pub fn validate_trigger_key(value: &str) -> Result<()> {
+    let normalized = value.trim();
+    if is_trigger_key_token(normalized) {
+        return Ok(());
+    }
+    if is_output_key_token(normalized) {
+        return Err(Error::Config(format!(
+            "invalid Kanata trigger key {normalized:?}; output chords like S-1 cannot be used as a physical trigger"
+        )));
+    }
+    Err(Error::Config(format!(
+        "invalid Kanata key name {normalized:?}; use a known key name such as caps, ret, lctl, f3 or S-1"
+    )))
+}
+
 /// Validates a single Kanata key/action token for inline editor feedback.
+/// Output chords such as `S-1` are allowed for remap targets.
 pub fn validate_key(value: &str) -> Result<()> {
-    if is_key_token(value) {
+    let normalized = value.trim();
+    if is_output_key_token(normalized) {
         Ok(())
     } else {
         Err(Error::Config(format!(
-            "invalid Kanata key name {value:?}; use a name such as caps, ret, f3 or S-1"
+            "invalid Kanata key name {normalized:?}; use a known key name such as caps, ret, lctl, f3 or S-1"
         )))
     }
 }
@@ -514,11 +987,12 @@ fn validate_remaps(remaps: &[Remap]) -> Result<()> {
         if target.is_empty() {
             return Err(Error::Config("each remap needs a key to send".to_string()));
         }
-        if !is_key_token(source) || !is_key_token(target) {
-            return Err(Error::Config(format!(
-                "invalid Kanata key name in {source:?} → {target:?}; use default Kanata key names such as caps, ret, f3 or S-1"
-            )));
-        }
+        validate_trigger_key(source)?;
+        validate_key(target).map_err(|_| {
+            Error::Config(format!(
+                "invalid Kanata key name {target:?} in remap {source:?} → {target:?}; use a known key name such as caps, ret, lctl, f3 or S-1"
+            ))
+        })?;
         if !seen.insert(source.to_ascii_lowercase()) {
             return Err(Error::Config(format!(
                 "the trigger key {source:?} is used more than once"
@@ -528,15 +1002,36 @@ fn validate_remaps(remaps: &[Remap]) -> Result<()> {
     Ok(())
 }
 
-fn is_key_token(value: &str) -> bool {
-    let normalized = value.trim();
-    !normalized.is_empty()
-        && !normalized.contains(";;")
-        && !normalized.starts_with("#|")
-        && normalized
-            .chars()
-            .all(|ch| !ch.is_whitespace() && !matches!(ch, '(' | ')' | '"'))
+fn is_trigger_key_token(value: &str) -> bool {
+    KNOWN_KEY_NAMES.contains(&value)
 }
+
+fn is_output_key_token(value: &str) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut base = value;
+    while let Some((prefix, modifier)) = OUTPUT_CHORD_PREFIXES
+        .iter()
+        .find(|(prefix, _)| base.starts_with(prefix))
+    {
+        if !seen.insert(*modifier) {
+            return false;
+        }
+        base = &base[prefix.len()..];
+    }
+    !base.is_empty() && is_trigger_key_token(base)
+}
+
+const OUTPUT_CHORD_PREFIXES: &[(&str, &str)] = &[
+    ("RC-", "right_ctrl"),
+    ("RA-", "right_alt"),
+    ("RS-", "right_shift"),
+    ("RM-", "right_meta"),
+    ("AG-", "right_alt"),
+    ("C-", "left_ctrl"),
+    ("A-", "left_alt"),
+    ("S-", "left_shift"),
+    ("M-", "left_meta"),
+];
 
 /// Parses the managed default/remap layers generated by [`render`].
 pub fn parse_setup(config: &str) -> Option<Setup> {
@@ -1469,11 +1964,81 @@ mod tests {
     }
 
     #[test]
+    fn validation_accepts_known_kanata_keys_and_output_chords() {
+        for token in KNOWN_KEY_NAMES {
+            assert!(validate_key(token).is_ok(), "{token} should be accepted");
+            assert!(
+                validate_trigger_key(token).is_ok(),
+                "{token} should be accepted as a trigger"
+            );
+        }
+        for token in [
+            "a", "z", "1", "0", "ret", "lctl", "lsft", "rmet", "menu", "f1", "f24", "F13", "kp+",
+            "kp,", "Enter", "grv", "<", "+", "{", "}", "mwu", "S-1", "C-S-1", "RA-a", "AG-a",
+            "RS-a", "M-a",
+        ] {
+            assert!(validate_key(token).is_ok(), "{token} should be accepted");
+        }
+        for chord in ["S-1", "C-S-1", "RA-a", "AG-a", "RS-a", "M-a", "S-;"] {
+            assert!(
+                validate_trigger_key(chord).is_err(),
+                "{chord} must not be accepted as a trigger"
+            );
+        }
+    }
+
+    #[test]
+    fn validation_rejects_unknown_kanata_key_names() {
+        for token in [
+            "bogus",
+            "key_z_oben",
+            "target_7",
+            "ß",
+            "ü",
+            "C-C-a",
+            "S-bogus",
+            "S-",
+            "CAPS",
+            "RET",
+            "ret ) (",
+            "a b",
+            "(macro a)",
+            "",
+        ] {
+            assert!(validate_key(token).is_err(), "{token} should be rejected");
+        }
+    }
+
+    #[test]
+    fn validation_rejects_unknown_setup_keys_and_chord_triggers() {
+        let with = |toggle: &str, source: &str, target: &str| Setup {
+            toggle_key: toggle.to_string(),
+            remaps: vec![Remap {
+                source: source.to_string(),
+                target: target.to_string(),
+            }],
+            raw: None,
+        };
+        assert!(validate_setup(&with("f8", "bogus", "ret")).is_err());
+        assert!(validate_setup(&with("f8", "caps", "bogus")).is_err());
+        assert!(validate_setup(&with("bogus", "caps", "ret")).is_err());
+        assert!(validate_setup(&with("f8", "S-1", "ret")).is_err());
+        assert!(validate_setup(&with("S-1", "caps", "ret")).is_err());
+        assert!(validate_setup(&with("f8", "key_z_oben", "ret")).is_err());
+        assert!(validate_setup(&with("f8", "lctl", "S-1")).is_ok());
+        assert!(validate_setup(&with("f8", "caps", "ret")).is_ok());
+    }
+
+    #[test]
     fn validation_key_tokens_are_shared_with_the_gui() {
         assert!(validate_key("S-1").is_ok());
         assert!(validate_key("ret").is_ok());
-        for token in ["ß", "ü", "ö", "ä", "´", "<", "^", "key_z_oben", "target_7"] {
+        assert!(validate_key("<").is_ok());
+        for token in KEY_CATALOG {
             assert!(validate_key(token).is_ok(), "{token} should be accepted");
+        }
+        for token in ["ß", "ü", "ö", "ä", "´", "^", "key_z_oben", "target_7"] {
+            assert!(validate_key(token).is_err(), "{token} should be rejected");
         }
         assert!(validate_key("ret ) (").is_err());
         assert!(validate_key("a b").is_err());

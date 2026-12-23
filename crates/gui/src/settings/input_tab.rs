@@ -554,25 +554,18 @@ impl Tab {
         });
     }
 
-    fn target_is_known(value: &str) -> bool {
-        catalog()
-            .iter()
-            .any(|entry| entry.eq_ignore_ascii_case(value.trim()))
-    }
-
     fn editor_errors(&self, editor: &Editor) -> (Option<String>, Option<String>) {
         let source = editor.source.trim();
         let target = editor.target.trim();
         let source_error = if source.is_empty() {
             Some("Press a key or choose one on the keyboard.".to_string())
-        } else if let Err(err) = kanata::validate_key(source) {
+        } else if let Err(err) = kanata::validate_remap_trigger(
+            source,
+            &self.toggle_key,
+            &self.visual_setup().remaps,
+            editor.index,
+        ) {
             Some(err.to_string())
-        } else if source.eq_ignore_ascii_case(self.toggle_key.trim()) {
-            Some("This key is already the layer toggle key; choose another trigger.".to_string())
-        } else if self.remaps.iter().enumerate().any(|(index, row)| {
-            Some(index) != editor.index && row.source.eq_ignore_ascii_case(source)
-        }) {
-            Some("Another remap already uses this trigger key.".to_string())
         } else {
             None
         };
@@ -580,15 +573,16 @@ impl Tab {
             Some("Choose or type the key Kanata should send.".to_string())
         } else if let Err(err) = kanata::validate_key(target) {
             Some(err.to_string())
-        } else if !editor.advanced && !Self::target_is_known(target) {
-            Some(
-                "Not a common key. Turn on manual key names to use any Kanata key name."
-                    .to_string(),
-            )
         } else {
             None
         };
         (source_error, target_error)
+    }
+
+    fn toggle_error(&self) -> Option<String> {
+        kanata::validate_toggle_key(&self.toggle_key, &self.visual_setup().remaps)
+            .err()
+            .map(|err| err.to_string())
     }
 
     fn save_editor(&mut self) {
@@ -744,6 +738,12 @@ impl Tab {
                     return Task::none();
                 }
                 let Some(code) = captured_key(&key, physical_key) else {
+                    if let Some(editor) = self.editor.as_mut() {
+                        editor.message = Some(
+                            "That key is not supported by the Kanata catalog. Turn on Manual key names to type a known Kanata key name."
+                                .to_string(),
+                        );
+                    }
                     return Task::none();
                 };
                 if let Some(editor) = self.editor.as_mut() {
@@ -2117,17 +2117,21 @@ impl Tab {
     }
 
     fn list_view(&self) -> Element<'_, Message> {
+        let mut toggle = column![
+            t_muted("Toggle key (always present)"),
+            text_input("e.g. f8", &self.toggle_key).on_input(Message::ToggleKey),
+        ]
+        .spacing(4)
+        .width(Length::Fixed(220.0));
+        if let Some(error) = self.toggle_error() {
+            toggle = toggle.push(t_danger(error).size(11));
+        }
         let mut list = column![
             text("Remaps").size(17),
             t_muted("The toggle key switches to the remap layer; remaps apply while it is on.")
                 .size(11),
             row![
-                column![
-                    t_muted("Toggle key (always present)"),
-                    text_input("e.g. f8", &self.toggle_key).on_input(Message::ToggleKey),
-                ]
-                .spacing(4)
-                .width(Length::Fixed(220.0)),
+                toggle,
                 t_muted("Must differ from every trigger key.").size(11),
             ]
             .spacing(12)
@@ -2188,9 +2192,9 @@ impl Tab {
         };
         let source_controls: Element<'_, Message> = if editor.advanced {
             column![
-                text_input("e.g. caps, lsft, kp5, key_z_oben", &editor.source)
+                text_input("e.g. caps, lsft, kp5, lctl", &editor.source)
                     .on_input(Message::EditorSource),
-                t_muted("Physical key name as Kanata sees it, including names from deflocalkeys.",)
+                t_muted("Built-in Kanata key name. Names from deflocalkeys belong in Advanced / raw config.",)
                     .size(10),
             ]
             .spacing(4)
@@ -2224,9 +2228,9 @@ impl Tab {
                 .width(Fill),
                 column![
                     t_muted("Send (target)"),
-                    text_input("e.g. Enter, ret, S-1, kp+, ß", &editor.target)
+                    text_input("e.g. Enter, ret, S-1, kp+", &editor.target)
                         .on_input(Message::EditorTarget),
-                    t_muted("Type to filter. Pick a suggestion or enter any Kanata key name.",)
+                    t_muted("Type to filter. Pick a suggestion or enter a known Kanata key name.",)
                         .size(11),
                     suggestions,
                 ]
@@ -2247,9 +2251,9 @@ impl Tab {
         }
         content = content.push(
             t_muted(if editor.advanced {
-                "Manual key names is on: type unusual Kanata key names directly. Macros and layer actions belong in Advanced / raw config."
+                "Manual key names is on: type built-in Kanata key names or output chords such as lctl or S-1. Macros, layer actions and deflocalkeys belong in Advanced / raw config."
             } else {
-                "Manual key names is off: pressing keys is preferred. Turn it on only for keys that are not on the keyboard."
+                "Manual key names is off: press a key to set the trigger. Turn it on to type built-in Kanata key names that are not on the keyboard."
             })
             .size(11),
         );
@@ -2419,17 +2423,7 @@ fn legend_short(code: &str, layout: LegendLayout) -> String {
 }
 
 fn catalog() -> &'static [&'static str] {
-    &[
-        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
-        "s", "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-        "esc", "ret", "spc", "tab", "bspc", "del", "ins", "home", "end", "pgup", "pgdn", "up",
-        "down", "left", "rght", "caps", "lsft", "rsft", "lctl", "rctl", "lalt", "ralt", "lmet",
-        "rmet", "menu", "prtsc", "slck", "pause", "nlck", "-", "=", "[", "]", "\\", ";", "'", "`",
-        ",", ".", "/", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
-        "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "kp0",
-        "kp1", "kp2", "kp3", "kp4", "kp5", "kp6", "kp7", "kp8", "kp9", "kp.", "kp+", "kp-", "kp*",
-        "kp/", "kprt",
-    ]
+    kanata::key_catalog()
 }
 
 fn target_suggestions(search: &str) -> Vec<&'static str> {
@@ -3067,6 +3061,198 @@ mod tests {
         let _ = tab.update(Message::KeyClicked("a".to_string()), &mut data, &mut shared);
         let editor = tab.editor.as_ref().expect("editor");
         assert_eq!(editor.source, "a");
+    }
+
+    #[test]
+    fn manual_key_names_reject_unknown_trigger_without_mutating_remaps() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "bogus".to_string(),
+                target: "ret".to_string(),
+                advanced: true,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let before = tab.remaps.clone();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::SaveEditor, &mut data, &mut shared);
+        assert_eq!(tab.remaps.len(), before.len());
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "bogus");
+        assert_eq!(editor.target, "ret");
+        assert!(
+            editor
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("invalid Kanata"))
+        );
+    }
+
+    #[test]
+    fn manual_key_names_reject_unknown_target_without_mutating_remaps() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "b".to_string(),
+                target: "bogus".to_string(),
+                advanced: true,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let before = tab.remaps.clone();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::SaveEditor, &mut data, &mut shared);
+        assert_eq!(tab.remaps.len(), before.len());
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "b");
+        assert_eq!(editor.target, "bogus");
+        assert!(
+            editor
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("invalid Kanata"))
+        );
+    }
+
+    #[test]
+    fn manual_off_unknown_target_is_reported_inline_without_saving() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "b".to_string(),
+                target: "not_a_key".to_string(),
+                advanced: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let before = tab.remaps.clone();
+        let (_, target_error) = tab
+            .editor_errors(tab.editor.as_ref().expect("editor"))
+            .clone();
+        assert!(target_error.is_some());
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(Message::SaveEditor, &mut data, &mut shared);
+        assert_eq!(tab.remaps.len(), before.len());
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.target, "not_a_key");
+        assert!(editor.message.is_some());
+    }
+
+    #[test]
+    fn unsupported_key_event_reports_inline_feedback() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "a".to_string(),
+                target: "ret".to_string(),
+                advanced: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::KeyEvent(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Unidentified,
+                modified_key: iced::keyboard::Key::Unidentified,
+                physical_key: iced::keyboard::key::Physical::Unidentified(
+                    iced::keyboard::key::NativeCode::Unidentified,
+                ),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::NONE,
+                text: None,
+                repeat: false,
+            }),
+            &mut data,
+            &mut shared,
+        );
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "a");
+        assert!(editor.message.is_some());
+    }
+
+    #[test]
+    fn f13_key_event_sets_the_trigger_instead_of_being_ignored() {
+        let mut tab = Tab {
+            editor: Some(Editor {
+                index: None,
+                source: "a".to_string(),
+                target: "ret".to_string(),
+                advanced: false,
+                message: None,
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::KeyEvent(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+                modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F13),
+                physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F13),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::NONE,
+                text: None,
+                repeat: false,
+            }),
+            &mut data,
+            &mut shared,
+        );
+        let editor = tab.editor.as_ref().expect("editor stays open");
+        assert_eq!(editor.source, "f13");
+        assert!(editor.message.is_none());
+    }
+
+    #[test]
+    fn default_toggle_key_has_no_inline_error() {
+        let tab = Tab::default();
+        assert!(tab.toggle_error().is_none());
+    }
+
+    #[test]
+    fn invalid_or_conflicting_toggle_key_blocks_apply_with_inline_error() {
+        let mut tab = Tab {
+            status: Some(KanataStatusReport {
+                available: true,
+                enabled: true,
+                applied: true,
+                ..KanataStatusReport::default()
+            }),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::ToggleKey("bogus".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        assert!(
+            tab.toggle_error()
+                .as_deref()
+                .is_some_and(|error| error.contains("toggle"))
+        );
+        let _ = tab.update(Message::Apply, &mut data, &mut shared);
+        assert!(!shared.busy);
+        assert!(tab.message.is_some());
+
+        let _ = tab.update(Message::ToggleKey("f1".to_string()), &mut data, &mut shared);
+        assert!(
+            tab.toggle_error()
+                .as_deref()
+                .is_some_and(|error| error.contains("toggle"))
+        );
+        let _ = tab.update(Message::Apply, &mut data, &mut shared);
+        assert!(!shared.busy);
+        assert!(tab.message.as_deref().is_some_and(|m| m.contains("toggle")));
     }
 
     #[test]
