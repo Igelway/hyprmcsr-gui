@@ -29,6 +29,10 @@ pub struct BindReport {
 pub fn planned_binds(profile: &Profile, binary: &str, profile_name: &str) -> Vec<BindPlan> {
     let mut plans = Vec::new();
     for (mode, key) in &profile.binds.mode_switch {
+        if let Err(err) = config::validate_bind_spec(key) {
+            tracing::warn!(%err, mode, key, "skipping invalid mode bind");
+            continue;
+        }
         plans.push(BindPlan {
             key: key.clone(),
             command: format!("{binary} -h {profile_name} toggle_mode {mode}"),
@@ -41,13 +45,21 @@ pub fn planned_binds(profile: &Profile, binary: &str, profile_name: &str) -> Vec
         .as_deref()
         .filter(|key| !key.trim().is_empty())
     {
-        plans.push(BindPlan {
-            key: key.to_string(),
-            command: format!("{binary} -h {profile_name} toggle-binds"),
-            flags: String::new(),
-        });
+        if let Err(err) = config::validate_bind_spec(key) {
+            tracing::warn!(%err, key, "skipping invalid toggle bind");
+        } else {
+            plans.push(BindPlan {
+                key: key.to_string(),
+                command: format!("{binary} -h {profile_name} toggle-binds"),
+                flags: String::new(),
+            });
+        }
     }
     for key in profile.binds.custom.keys() {
+        if let Err(err) = config::validate_bind_spec(key) {
+            tracing::warn!(%err, key, "skipping invalid custom bind");
+            continue;
+        }
         plans.push(BindPlan {
             key: key.clone(),
             command: format!(
@@ -435,5 +447,54 @@ mod tests {
 
         let report = remove(&mut engine, false, &mut installed_binds, "toggle", None).unwrap();
         assert!(report.toggle_binds.is_none());
+    }
+
+    #[test]
+    fn planned_binds_skips_specs_rejected_by_the_validation_helper() {
+        let mut profile = profile();
+        profile.binds.toggle_binds = Some(",,".into());
+        profile
+            .binds
+            .mode_switch
+            .insert("broken".into(), "bad hotkey".into());
+        profile
+            .binds
+            .custom
+            .insert("not a hotkey!".into(), BindCommands::One("noop".into()));
+
+        let plans = planned_binds(&profile, "/opt/hyprmcsr", "default");
+        let keys: Vec<_> = plans.iter().map(|plan| plan.key.as_str()).collect();
+        assert!(keys.contains(&",H"), "{keys:?}");
+        assert!(keys.contains(&",J"), "{keys:?}");
+        assert!(keys.contains(&",F1"), "{keys:?}");
+        assert!(keys.contains(&",F2"), "{keys:?}");
+        assert!(!keys.contains(&",,"), "{keys:?}");
+        assert!(!keys.contains(&"bad hotkey"), "{keys:?}");
+        assert!(!keys.contains(&"not a hotkey!"), "{keys:?}");
+    }
+
+    #[test]
+    fn set_rejects_invalid_bind_specs_without_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = engine(dir.path());
+        let mut installed_binds = Vec::new();
+        let before = config::load_profile(&engine.paths).unwrap();
+
+        for (kind, key, value) in [
+            ("toggle", "bad hotkey", None),
+            ("mode", "tall", Some(serde_json::json!("not a hotkey!"))),
+            ("custom", ",,", Some(serde_json::json!("echo one"))),
+        ] {
+            assert!(
+                set(&mut engine, false, &mut installed_binds, kind, key, value).is_err(),
+                "{kind} bind {key:?} must be rejected"
+            );
+            let after = config::load_profile(&engine.paths).unwrap();
+            assert_eq!(
+                serde_json::to_value(&after).unwrap(),
+                serde_json::to_value(&before).unwrap(),
+                "{kind} rejection must leave the profile unchanged"
+            );
+        }
     }
 }

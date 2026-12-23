@@ -1956,22 +1956,309 @@ pub fn validate_bind_spec(key: &str) -> Result<()> {
             "bind key {key:?} contains a newline"
         )));
     }
+    if key.chars().any(char::is_control) {
+        return Err(Error::Config(format!(
+            "bind key {key:?} contains a control character"
+        )));
+    }
     let commas = key.matches(',').count();
     if commas > 1 {
         return Err(Error::Config(format!(
             "bind key {key:?} contains more than one comma"
         )));
     }
-    if commas == 1 {
-        let (_, key_part) = key.rsplit_once(',').unwrap_or((key, ""));
-        if key_part.trim().is_empty() {
+    let (mods, key_part) = match key.split_once(',') {
+        Some((mods, key_part)) => (mods, key_part),
+        None => ("", key),
+    };
+    let key_part = key_part.trim();
+    if key_part.is_empty() {
+        return Err(Error::Config(format!(
+            "bind key {key:?} has an empty key part"
+        )));
+    }
+    if key_part.chars().any(char::is_whitespace) {
+        return Err(Error::Config(format!(
+            "bind key {key:?} has whitespace in the key part"
+        )));
+    }
+    if !is_hyprland_key(key_part) {
+        return Err(Error::Config(format!(
+            "bind key {key:?} has an unknown key {key_part:?}"
+        )));
+    }
+    for modifier in mods.split_whitespace() {
+        if !is_hyprland_modifier(modifier) {
             return Err(Error::Config(format!(
-                "bind key {key:?} has an empty key part"
+                "bind key {key:?} has an unknown modifier {modifier:?}"
             )));
         }
     }
     Ok(())
 }
+
+fn is_hyprland_modifier(token: &str) -> bool {
+    matches!(
+        token.to_ascii_uppercase().as_str(),
+        "SHIFT"
+            | "CAPS"
+            | "CTRL"
+            | "CONTROL"
+            | "ALT"
+            | "MOD1"
+            | "MOD2"
+            | "MOD3"
+            | "MOD4"
+            | "MOD5"
+            | "SUPER"
+            | "WIN"
+            | "LOGO"
+            | "META"
+    )
+}
+
+fn is_hyprland_key(key: &str) -> bool {
+    if key.chars().count() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return true;
+    }
+    let lower = key.to_ascii_lowercase();
+    if let Some(code) = lower.strip_prefix("code:") {
+        return !code.is_empty()
+            && code.chars().all(|c| c.is_ascii_digit())
+            && code.parse::<u32>().is_ok_and(|code| code > 0);
+    }
+    if let Some(button) = lower.strip_prefix("mouse:") {
+        return matches!(
+            button,
+            "wheel_up" | "wheel_down" | "wheel_left" | "wheel_right"
+        ) || (!button.is_empty()
+            && button.chars().all(|c| c.is_ascii_digit())
+            && button.parse::<u32>().is_ok_and(|button| button > 0));
+    }
+    if let Some(number) = lower.strip_prefix('f') {
+        if !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+            && number
+                .parse::<u8>()
+                .is_ok_and(|number| (1..=35).contains(&number))
+        {
+            return true;
+        }
+    }
+    HYPRLAND_KEY_NAMES
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(name))
+}
+
+const HYPRLAND_KEY_NAMES: &[&str] = &[
+    "Escape",
+    "Esc",
+    "Tab",
+    "ISO_Left_Tab",
+    "BackSpace",
+    "Return",
+    "Enter",
+    "Linefeed",
+    "Delete",
+    "Insert",
+    "Home",
+    "End",
+    "Page_Up",
+    "Page_Down",
+    "Prior",
+    "Next",
+    "Pause",
+    "Print",
+    "Sys_Req",
+    "Menu",
+    "Caps_Lock",
+    "Num_Lock",
+    "Scroll_Lock",
+    "Shift_L",
+    "Shift_R",
+    "Control_L",
+    "Control_R",
+    "Alt_L",
+    "Alt_R",
+    "Meta_L",
+    "Meta_R",
+    "Super_L",
+    "Super_R",
+    "Hyper_L",
+    "Hyper_R",
+    "Mode_switch",
+    "ISO_Level3_Shift",
+    "Multi_key",
+    "Compose",
+    "Help",
+    "Undo",
+    "Redo",
+    "Begin",
+    "Find",
+    "Select",
+    "Cancel",
+    "Clear",
+    "Power",
+    "Sleep",
+    "WakeUp",
+    "Left",
+    "Right",
+    "Up",
+    "Down",
+    "KP_0",
+    "KP_1",
+    "KP_2",
+    "KP_3",
+    "KP_4",
+    "KP_5",
+    "KP_6",
+    "KP_7",
+    "KP_8",
+    "KP_9",
+    "KP_Enter",
+    "KP_Add",
+    "KP_Subtract",
+    "KP_Multiply",
+    "KP_Divide",
+    "KP_Decimal",
+    "KP_Separator",
+    "KP_Tab",
+    "KP_Home",
+    "KP_End",
+    "KP_Page_Up",
+    "KP_Page_Down",
+    "KP_Insert",
+    "KP_Delete",
+    "KP_Begin",
+    "KP_Equal",
+    "KP_Left",
+    "KP_Right",
+    "KP_Up",
+    "KP_Down",
+    "KP_Space",
+    "space",
+    "exclam",
+    "quotedbl",
+    "numbersign",
+    "dollar",
+    "percent",
+    "ampersand",
+    "apostrophe",
+    "parenleft",
+    "parenright",
+    "asterisk",
+    "plus",
+    "comma",
+    "minus",
+    "period",
+    "slash",
+    "colon",
+    "semicolon",
+    "less",
+    "equal",
+    "greater",
+    "question",
+    "at",
+    "bracketleft",
+    "backslash",
+    "bracketright",
+    "asciicircum",
+    "underscore",
+    "grave",
+    "braceleft",
+    "bar",
+    "braceright",
+    "asciitilde",
+    "dead_grave",
+    "dead_acute",
+    "dead_circumflex",
+    "dead_tilde",
+    "dead_macron",
+    "dead_breve",
+    "dead_abovedot",
+    "dead_diaeresis",
+    "dead_abovering",
+    "dead_doubleacute",
+    "dead_caron",
+    "dead_cedilla",
+    "dead_ogonek",
+    "dead_iota",
+    "dead_hook",
+    "dead_horn",
+    "dead_stroke",
+    "dead_belowcomma",
+    "mouse_up",
+    "mouse_down",
+    "mouse_left",
+    "mouse_right",
+    "XF86AudioMute",
+    "XF86AudioMicMute",
+    "XF86AudioLowerVolume",
+    "XF86AudioRaiseVolume",
+    "XF86AudioPlay",
+    "XF86AudioPause",
+    "XF86AudioStop",
+    "XF86AudioNext",
+    "XF86AudioPrev",
+    "XF86AudioRecord",
+    "XF86AudioRewind",
+    "XF86AudioForward",
+    "XF86AudioRepeat",
+    "XF86AudioRandomPlay",
+    "XF86AudioMedia",
+    "XF86MonBrightnessUp",
+    "XF86MonBrightnessDown",
+    "XF86KbdBrightnessUp",
+    "XF86KbdBrightnessDown",
+    "XF86KbdLightOnOff",
+    "XF86Display",
+    "XF86TouchpadToggle",
+    "XF86TouchpadOn",
+    "XF86TouchpadOff",
+    "XF86Sleep",
+    "XF86WakeUp",
+    "XF86PowerOff",
+    "XF86Eject",
+    "XF86Calculator",
+    "XF86Mail",
+    "XF86WWW",
+    "XF86HomePage",
+    "XF86Back",
+    "XF86Forward",
+    "XF86Search",
+    "XF86Favorites",
+    "XF86Refresh",
+    "XF86Stop",
+    "XF86Copy",
+    "XF86Cut",
+    "XF86Paste",
+    "XF86Open",
+    "XF86Save",
+    "XF86Print",
+    "XF86Launch0",
+    "XF86Launch1",
+    "XF86Launch2",
+    "XF86Launch3",
+    "XF86Launch4",
+    "XF86Launch5",
+    "XF86Launch6",
+    "XF86Launch7",
+    "XF86Launch8",
+    "XF86Launch9",
+    "XF86WLAN",
+    "XF86Bluetooth",
+    "XF86Camera",
+    "XF86Explorer",
+    "XF86Go",
+    "XF86Info",
+    "XF86Shop",
+    "XF86Tools",
+    "XF86Terminal",
+    "XF86Documents",
+    "XF86Music",
+    "XF86Pictures",
+    "XF86Videos",
+];
 
 pub fn profile_file_for_name(paths: &Paths, name: &str) -> Result<std::path::PathBuf> {
     validate_profile_name(name)?;
@@ -2092,12 +2379,93 @@ mod tests {
 
     #[test]
     fn bind_validation() {
-        assert!(validate_bind_spec(",HOME").is_ok());
-        assert!(validate_bind_spec("SUPER SHIFT, Q").is_ok());
-        assert!(validate_bind_spec("HOME").is_ok());
-        assert!(validate_bind_spec("").is_err());
-        assert!(validate_bind_spec(",,").is_err());
-        assert!(validate_bind_spec("A,\nB").is_err());
+        for valid in [
+            ",h",
+            "h",
+            ",F9",
+            "SUPER,Return",
+            "SUPER SHIFT, Q",
+            ",HOME",
+            "HOME",
+            "CTRL ALT, Delete",
+            "MOD4, Q",
+            "SHIFT, Tab",
+            ",F24",
+            ",space",
+            ",KP_Enter",
+            ",mouse:272",
+            ",mouse_left",
+            ",code:10",
+            ",XF86AudioMute",
+            "  SUPER SHIFT,  Q  ",
+        ] {
+            assert!(
+                validate_bind_spec(valid).is_ok(),
+                "{valid:?} should be a valid bind spec"
+            );
+        }
+        for invalid in [
+            "",
+            "   ",
+            "not a hotkey!",
+            "bad hotkey",
+            ",,",
+            ",",
+            "SUPER,",
+            ",h,",
+            "SUPER,,Q",
+            "A,\nB",
+            "SUPER, Q\n",
+            "SUPER\tSHIFT, Q",
+            "FOO, Q",
+            "SUPER, bad key",
+            "SUPER SHIFT, Q R",
+            "SUPER, NotAKey",
+            "SUPER, F0",
+            "SUPER, F36",
+            "SUPER, code:",
+            "SUPER, code:abc",
+            "SUPER, code:0",
+            "SUPER, mouse:",
+            "SUPER, mouse:foo",
+        ] {
+            assert!(
+                validate_bind_spec(invalid).is_err(),
+                "{invalid:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_validation_checks_toggle_mode_and_custom_binds() {
+        let valid: Profile = serde_json::from_str(
+            r#"{
+              "binds": {
+                "toggleBinds": ",F9",
+                "modeSwitch": {"tall": "SUPER SHIFT, Q"},
+                "custom": {",F1": "echo one"}
+              }
+            }"#,
+        )
+        .unwrap();
+        validate_profile(&valid).unwrap();
+
+        for raw in [
+            r#"{"binds":{"toggleBinds":"bad hotkey"}}"#,
+            r#"{"binds":{"modeSwitch":{"tall":"not a hotkey!"}}}"#,
+            r#"{"binds":{"modeSwitch":{"tall":",,"}}}"#,
+            r#"{"binds":{"custom":{"bad hotkey":"echo one"}}}"#,
+            r#"{"binds":{"custom":{",F1\n":"echo one"}}}"#,
+            r#"{"binds":{"custom":{",F1":"echo one"},"toggleBinds":"SUPER, Q R"}}"#,
+        ] {
+            let profile: Profile = serde_json::from_str(raw).unwrap();
+            assert!(
+                validate_profile(&profile).is_err(),
+                "expected invalid profile for {raw}"
+            );
+            let report = validate_value(&serde_json::to_value(&profile).unwrap());
+            assert!(!report.valid, "validate_value should reject {raw}");
+        }
     }
 
     #[test]

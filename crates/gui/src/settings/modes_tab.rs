@@ -7,7 +7,7 @@ use crate::app::{self, Shared};
 use crate::data::Binds;
 use crate::settings::{self, ConfirmAction, Data, Reload, SettingsTab};
 use crate::style;
-use crate::ui::{card, delete_button, edit_button, t_muted, tip};
+use crate::ui::{card, delete_button, edit_button, t_danger, t_muted, tip};
 use hyprmcsr_core::config::{BindCommands, ModeConfig, ProjectorLayout, Sensitivity};
 use hyprmcsr_core::protocol::Request;
 
@@ -92,6 +92,19 @@ pub struct ModeRow {
     pub extras: String,
 }
 
+fn mode_details(row: &ModeRow) -> String {
+    let size = if row.size.is_empty() {
+        "default size"
+    } else {
+        &row.size
+    };
+    if row.hotkey.is_empty() {
+        format!("{size} · no hotkey")
+    } else {
+        format!("{size} · {}", row.hotkey)
+    }
+}
+
 /// Editor state for one entry of `binds.custom`: a Hyprland bind spec plus the
 /// commands that run when it is pressed (one per line).
 pub struct CustomBindForm {
@@ -116,6 +129,9 @@ pub struct Tab {
     pub toggle_key: String,
     pub mode_form: ModeForm,
     pub custom_form: CustomBindForm,
+    pub mode_error: Option<String>,
+    pub custom_error: Option<String>,
+    pub toggle_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -306,6 +322,7 @@ impl Tab {
             }
             Message::ModeHotkey(value) => {
                 self.mode_form.hotkey = value;
+                self.mode_error = None;
                 Task::none()
             }
             Message::ModeEdit(name) => {
@@ -325,10 +342,12 @@ impl Tab {
                         .cloned()
                         .unwrap_or_default(),
                 };
+                self.mode_error = None;
                 Task::none()
             }
             Message::ModeReset => {
                 self.mode_form = ModeForm::default();
+                self.mode_error = None;
                 Task::none()
             }
             Message::ModeSave => {
@@ -348,6 +367,14 @@ impl Tab {
                         "Invalid size. Use WxH (e.g. 350x750) or fullscreen.",
                     );
                 }
+                let hotkey = self.mode_form.hotkey.trim().to_string();
+                if !hotkey.is_empty() {
+                    if let Err(err) = hyprmcsr_core::config::validate_bind_spec(&hotkey) {
+                        self.mode_error = Some(format!("Invalid hotkey: {err}"));
+                        return Task::none();
+                    }
+                }
+                self.mode_error = None;
                 let Some(profile) = data.config.as_ref() else {
                     return shared.fail_settings(
                         SettingsTab::Modes,
@@ -357,7 +384,6 @@ impl Tab {
                 };
                 let original = self.mode_form.original.clone();
                 let sensitivity = self.mode_form.sensitivity.trim().to_string();
-                let hotkey = self.mode_form.hotkey.trim().to_string();
 
                 let editing_same = original.as_deref() == Some(name.as_str());
                 if !editing_same && profile.mode_switch.modes.contains_key(&name) {
@@ -395,6 +421,7 @@ impl Tab {
                 }
                 data.sync_advanced();
                 self.mode_form = ModeForm::default();
+                self.mode_error = None;
                 settings::save_config(
                     shared,
                     &data.config,
@@ -435,17 +462,20 @@ impl Tab {
             }
             Message::ToggleKey(value) => {
                 self.toggle_key = value;
+                self.toggle_error = None;
                 Task::none()
             }
             Message::ToggleBindSave => {
                 let key = self.toggle_key.trim().to_string();
                 if key.is_empty() {
-                    return shared.fail_settings(
-                        SettingsTab::Modes,
-                        "modes.toggle-bind",
-                        "Please enter a key combination.",
-                    );
+                    self.toggle_error = Some("Please enter a key combination.".to_string());
+                    return Task::none();
                 }
+                if let Err(err) = hyprmcsr_core::config::validate_bind_spec(&key) {
+                    self.toggle_error = Some(format!("Invalid hotkey: {err}"));
+                    return Task::none();
+                }
+                self.toggle_error = None;
                 shared.busy = true;
                 app::rpc_task(
                     Some(shared.profile.clone()),
@@ -466,6 +496,7 @@ impl Tab {
                 )
             }
             Message::ToggleBindRemove => {
+                self.toggle_error = None;
                 shared.busy = true;
                 app::rpc_task(
                     Some(shared.profile.clone()),
@@ -486,10 +517,12 @@ impl Tab {
             }
             Message::CustomKey(value) => {
                 self.custom_form.key = value;
+                self.custom_error = None;
                 Task::none()
             }
             Message::CustomAction(action) => {
                 self.custom_form.commands.perform(action);
+                self.custom_error = None;
                 Task::none()
             }
             Message::CustomEdit(key) => {
@@ -505,29 +538,26 @@ impl Tab {
                     key,
                     commands: text_editor::Content::with_text(&commands_text(commands)),
                 };
+                self.custom_error = None;
                 Task::none()
             }
             Message::CustomReset => {
                 self.custom_form = CustomBindForm::default();
+                self.custom_error = None;
                 Task::none()
             }
             Message::CustomSave => {
                 let key = self.custom_form.key.trim().to_string();
                 if let Err(err) = hyprmcsr_core::config::validate_bind_spec(&key) {
-                    return shared.fail_settings(
-                        SettingsTab::Modes,
-                        "modes.custom-bind",
-                        format!("Invalid hotkey: {err}"),
-                    );
+                    self.custom_error = Some(format!("Invalid hotkey: {err}"));
+                    return Task::none();
                 }
+                self.custom_error = None;
                 let commands = match commands_from_text(&self.custom_form.commands.text()) {
                     Ok(commands) => commands,
                     Err(message) => {
-                        return shared.fail_settings(
-                            SettingsTab::Modes,
-                            "modes.custom-bind",
-                            message,
-                        );
+                        self.custom_error = Some(message.to_string());
+                        return Task::none();
                     }
                 };
                 let Some(profile) = data.config.as_ref() else {
@@ -555,6 +585,7 @@ impl Tab {
                 profile.binds.custom.insert(key, commands);
                 data.sync_advanced();
                 self.custom_form = CustomBindForm::default();
+                self.custom_error = None;
                 settings::save_config(
                     shared,
                     &data.config,
@@ -604,28 +635,11 @@ impl Tab {
             ));
         }
         for mode in rows {
-            let details = if mode.hotkey.is_empty() {
-                format!(
-                    "{} · no hotkey",
-                    if mode.size.is_empty() {
-                        "default size"
-                    } else {
-                        &mode.size
-                    }
-                )
-            } else {
-                format!(
-                    "{} · {}",
-                    if mode.size.is_empty() {
-                        "default size"
-                    } else {
-                        &mode.size
-                    },
-                    mode.hotkey
-                )
-            };
-            let mut meta =
-                column![text(mode.name.clone()).size(15), t_muted(details).size(12)].spacing(1);
+            let mut meta = column![
+                text(mode.name.clone()).size(15),
+                t_muted(mode_details(&mode)).size(12)
+            ]
+            .spacing(1);
             if !mode.sensitivity.is_empty() {
                 meta = meta.push(t_muted(format!("sensitivity {}", mode.sensitivity)).size(11));
             }
@@ -667,48 +681,54 @@ impl Tab {
             None => "Add mode".to_string(),
         };
 
+        let mut mode_fields = column![
+            row![
+                column![
+                    t_muted("Name"),
+                    text_input("e.g. tall", &self.mode_form.name).on_input(Message::ModeName)
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    t_muted("Size"),
+                    text_input("350x750 or fullscreen", &self.mode_form.size)
+                        .on_input(Message::ModeSize)
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    t_muted("Sensitivity"),
+                    text_input("optional, e.g. -0.9", &self.mode_form.sensitivity)
+                        .on_input(Message::ModeSensitivity)
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    t_muted("Hotkey"),
+                    text_input("e.g. ,H", &self.mode_form.hotkey).on_input(Message::ModeHotkey)
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+            ]
+            .spacing(10),
+            t_muted(
+                "Enter hotkeys in Hyprland syntax; there is no key capture in the native window.",
+            )
+            .size(11),
+            t_muted(
+                "Projector widgets, layout and the virtual output are configured per mode \
+                 on the Projector tab; saving this form leaves them untouched.",
+            )
+            .size(11),
+        ]
+        .spacing(12);
+        if let Some(error) = &self.mode_error {
+            mode_fields = mode_fields.push(t_danger(error.clone()).size(12));
+        }
         let form = card(
             column![
                 text(form_title).size(17),
-                row![
-                    column![
-                        t_muted("Name"),
-                        text_input("e.g. tall", &self.mode_form.name).on_input(Message::ModeName)
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                    column![
-                        t_muted("Size"),
-                        text_input("350x750 or fullscreen", &self.mode_form.size)
-                            .on_input(Message::ModeSize)
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                    column![
-                        t_muted("Sensitivity"),
-                        text_input("optional, e.g. -0.9", &self.mode_form.sensitivity)
-                            .on_input(Message::ModeSensitivity)
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                    column![
-                        t_muted("Hotkey"),
-                        text_input("e.g. ,H", &self.mode_form.hotkey)
-                            .on_input(Message::ModeHotkey)
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                ]
-                .spacing(10),
-                t_muted(
-                    "Enter hotkeys in Hyprland syntax; there is no key capture in the native window.",
-                )
-                .size(11),
-                t_muted(
-                    "Projector widgets, layout and the virtual output are configured per mode \
-                     on the Projector tab; saving this form leaves them untouched.",
-                )
-                .size(11),
+                mode_fields,
                 row![
                     tip(
                         button(text(if self.mode_form.original.is_some() {
@@ -733,27 +753,29 @@ impl Tab {
             .spacing(12),
         );
 
-        let toggle = card(
-            column![
-                text("Binds toggle hotkey").size(17),
-                t_muted("One hotkey mutes all hyprmcsr binds during a session.").size(12),
-                row![
-                    text_input("e.g. ,F9", &self.toggle_key)
-                        .on_input(Message::ToggleKey)
-                        .width(Length::Fixed(220.0)),
-                    tip(
-                        button(text("Save"))
-                            .on_press(Message::ToggleBindSave)
-                            .style(style::primary_button),
-                        "Save the bind that mutes all hyprmcsr binds.",
-                    ),
-                    delete_button("Remove the binds-toggle hotkey.", Message::ToggleBindRemove,),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+        let mut toggle_fields = column![
+            text("Binds toggle hotkey").size(17),
+            t_muted("One hotkey mutes all hyprmcsr binds during a session.").size(12),
+            row![
+                text_input("e.g. ,F9", &self.toggle_key)
+                    .on_input(Message::ToggleKey)
+                    .width(Length::Fixed(220.0)),
+                tip(
+                    button(text("Save"))
+                        .on_press(Message::ToggleBindSave)
+                        .style(style::primary_button),
+                    "Save the bind that mutes all hyprmcsr binds.",
+                ),
+                delete_button("Remove the binds-toggle hotkey.", Message::ToggleBindRemove,),
             ]
-            .spacing(12),
-        );
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12);
+        if let Some(error) = &self.toggle_error {
+            toggle_fields = toggle_fields.push(t_danger(error.clone()).size(12));
+        }
+        let toggle = card(toggle_fields);
 
         let mut custom_list = column![].spacing(6);
         let custom_rows = self.custom_rows();
@@ -801,29 +823,36 @@ impl Tab {
             None => "Add custom bind".to_string(),
         };
 
+        let mut custom_fields = column![
+            column![
+                t_muted("Hotkey"),
+                text_input("e.g. ,F1", &self.custom_form.key)
+                    .on_input(Message::CustomKey)
+                    .width(Length::Fixed(220.0)),
+            ]
+            .spacing(4),
+            column![
+                t_muted("Commands (one per line, run in parallel)"),
+                text_editor(&self.custom_form.commands)
+                    .on_action(Message::CustomAction)
+                    .height(Length::Fixed(96.0))
+                    .padding(8),
+            ]
+            .spacing(4),
+            t_muted(
+                "Each line runs through bash -c. Custom binds only work while a session is \
+                 running with binds enabled."
+            )
+            .size(11),
+        ]
+        .spacing(12);
+        if let Some(error) = &self.custom_error {
+            custom_fields = custom_fields.push(t_danger(error.clone()).size(12));
+        }
         let custom_form_card = card(
             column![
                 text(custom_title).size(17),
-                column![
-                    t_muted("Hotkey"),
-                    text_input("e.g. ,F1", &self.custom_form.key)
-                        .on_input(Message::CustomKey)
-                        .width(Length::Fixed(220.0)),
-                ]
-                .spacing(4),
-                column![
-                    t_muted("Commands (one per line, run in parallel)"),
-                    text_editor(&self.custom_form.commands)
-                        .on_action(Message::CustomAction)
-                        .height(Length::Fixed(96.0))
-                        .padding(8),
-                ]
-                .spacing(4),
-                t_muted(
-                    "Each line runs through bash -c. Custom binds only work while a session is \
-                     running with binds enabled."
-                )
-                .size(11),
+                custom_fields,
                 row![
                     tip(
                         button(text(if self.custom_form.original.is_some() {
@@ -1437,5 +1466,187 @@ mod tests {
         );
         let profile = data.config.as_ref().expect("profile");
         assert!(!profile.binds.custom.contains_key(",F1"));
+    }
+
+    #[test]
+    fn invalid_mode_hotkey_is_rejected_inline_without_mutation() {
+        for invalid in ["not a hotkey!", "bad hotkey", ",,"] {
+            let mut data = Data {
+                config: Some(profile_with_modes(&[], &[])),
+                ..Data::default()
+            };
+            let before = serde_json::to_value(data.config.as_ref().expect("profile"))
+                .expect("serialize profile");
+            let mut shared = Shared::default();
+            let mut tab = Tab::default();
+
+            let _ = tab.update(
+                Message::ModeName("tall".to_string()),
+                &mut data,
+                &mut shared,
+            );
+            let _ = tab.update(
+                Message::ModeSize("350x750".to_string()),
+                &mut data,
+                &mut shared,
+            );
+            let _ = tab.update(
+                Message::ModeHotkey(invalid.to_string()),
+                &mut data,
+                &mut shared,
+            );
+            let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+            assert!(!shared.busy, "{invalid:?} must not start a save");
+            assert!(
+                shared.error_text().is_empty(),
+                "the error stays inline: {}",
+                shared.error_text()
+            );
+            assert!(
+                tab.mode_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("Invalid hotkey")),
+                "{invalid:?} needs an inline error: {:?}",
+                tab.mode_error
+            );
+            assert_eq!(tab.mode_form.name, "tall", "form name is kept");
+            assert_eq!(tab.mode_form.size, "350x750", "form size is kept");
+            assert_eq!(
+                tab.mode_form.hotkey, invalid,
+                "the invalid hotkey stays in the form"
+            );
+            let after = serde_json::to_value(data.config.as_ref().expect("profile"))
+                .expect("serialize profile");
+            assert_eq!(after, before, "{invalid:?} must not mutate the profile");
+
+            let _ = tab.update(
+                Message::ModeHotkey(",H".to_string()),
+                &mut data,
+                &mut shared,
+            );
+            assert!(tab.mode_error.is_none(), "editing clears the inline error");
+        }
+    }
+
+    #[test]
+    fn invalid_custom_bind_key_is_rejected_inline_without_mutation() {
+        let mut data = data_with_custom_bind(",F1", &["echo old"]);
+        let before =
+            serde_json::to_value(data.config.as_ref().expect("profile")).expect("serialize");
+        let mut shared = Shared::default();
+        let mut tab = Tab {
+            custom_form: custom_form("bad hotkey", "echo new"),
+            ..Tab::default()
+        };
+
+        let _ = tab.update(Message::CustomSave, &mut data, &mut shared);
+
+        assert!(!shared.busy, "a bad key must not start a save");
+        assert!(
+            shared.error_text().is_empty(),
+            "the error stays inline: {}",
+            shared.error_text()
+        );
+        assert!(
+            tab.custom_error
+                .as_deref()
+                .is_some_and(|error| error.contains("Invalid hotkey")),
+            "{:?}",
+            tab.custom_error
+        );
+        assert_eq!(tab.custom_form.key, "bad hotkey", "the key stays");
+        assert_eq!(
+            tab.custom_form.commands.text(),
+            "echo new",
+            "the commands stay"
+        );
+        let after =
+            serde_json::to_value(data.config.as_ref().expect("profile")).expect("serialize");
+        assert_eq!(after, before, "the profile stays unchanged");
+
+        let _ = tab.update(
+            Message::CustomKey(",F2".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        assert!(
+            tab.custom_error.is_none(),
+            "editing clears the inline error"
+        );
+    }
+
+    #[test]
+    fn empty_mode_hotkey_saves_without_bind_and_shows_no_hotkey() {
+        let mut data = Data {
+            config: Some(profile_with_modes(&[], &[])),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        let _ = tab.update(
+            Message::ModeName("tall".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(
+            Message::ModeSize("350x750".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ModeSave, &mut data, &mut shared);
+
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+        assert!(shared.busy, "saving the mode starts config.replace");
+        assert!(tab.mode_error.is_none());
+        let profile = data.config.as_ref().expect("profile");
+        assert!(profile.mode_switch.modes.contains_key("tall"));
+        assert!(
+            !profile.binds.mode_switch.contains_key("tall"),
+            "an empty hotkey stores no bind"
+        );
+        let row = tab
+            .rows(&data)
+            .into_iter()
+            .find(|row| row.name == "tall")
+            .expect("tall row");
+        assert!(row.hotkey.is_empty());
+        assert_eq!(mode_details(&row), "350x750 · no hotkey");
+    }
+
+    #[test]
+    fn invalid_toggle_bind_is_rejected_inline_without_rpc() {
+        let mut data = Data {
+            config: Some(Profile::default()),
+            ..Data::default()
+        };
+        let mut shared = Shared::default();
+        let mut tab = Tab::default();
+
+        let _ = tab.update(
+            Message::ToggleKey("not a hotkey!".to_string()),
+            &mut data,
+            &mut shared,
+        );
+        let _ = tab.update(Message::ToggleBindSave, &mut data, &mut shared);
+
+        assert!(!shared.busy, "a bad toggle key must not start RPC");
+        assert!(
+            tab.toggle_error
+                .as_deref()
+                .is_some_and(|error| error.contains("Invalid hotkey")),
+            "{:?}",
+            tab.toggle_error
+        );
+        assert_eq!(tab.toggle_key, "not a hotkey!", "the key stays in the form");
+
+        let _ = tab.update(Message::ToggleKey(String::new()), &mut data, &mut shared);
+        let _ = tab.update(Message::ToggleBindSave, &mut data, &mut shared);
+        assert!(!shared.busy);
+        assert_eq!(
+            tab.toggle_error.as_deref(),
+            Some("Please enter a key combination.")
+        );
     }
 }
