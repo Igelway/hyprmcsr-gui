@@ -2059,13 +2059,13 @@ mod tests {
         app.shared.profile = "default".to_string();
         let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
             profiles: Vec::new(),
-            default: None,
+            default: Some("default".to_string()),
         })));
         app
     }
 
     #[test]
-    fn fresh_install_without_profile_has_stopped_and_no_profile_state() {
+    fn no_profile_after_deleting_all_profiles_has_stopped_state() {
         let app = no_profile_app();
         assert_eq!(main_screen::status_heading(&app.shared), "Stopped");
         assert!(app.shared.no_profile());
@@ -2073,7 +2073,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_install_without_profile_opens_settings_without_errors_or_rpcs() {
+    fn no_profile_after_deleting_all_profiles_opens_settings_without_errors_or_rpcs() {
         let mut app = no_profile_app();
 
         let _ = app.update(Message::OpenSettings);
@@ -2161,5 +2161,91 @@ mod tests {
         ))));
         assert_eq!(main_screen::status_heading(&app.shared), "Stopped");
         assert!(app.shared.error_text().is_empty());
+    }
+
+    #[test]
+    fn fresh_install_default_profile_lands_in_normal_stopped_state() {
+        let mut app = App::default();
+        app.shared.profile = "default".to_string();
+        let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
+            profiles: vec![ProfileEntry {
+                name: "default".to_string(),
+                path: "/tmp/hyprmcsr/default.profile.json".to_string(),
+                is_current: true,
+                is_default: true,
+                valid: true,
+                color: None,
+            }],
+            default: Some("default".to_string()),
+        })));
+        assert!(!app.shared.no_profile());
+        assert!(app.shared.profile_ready());
+        let _ = app.update(Message::StatusLoaded(Ok(status_with(
+            hyprmcsr_core::protocol::SessionStatus::Stopped,
+        ))));
+        assert_eq!(main_screen::status_heading(&app.shared), "Stopped");
+        assert_eq!(app.shared.profile, "default");
+
+        let _ = app.update(Message::OpenSettings);
+        assert!(app.settings_id.is_some());
+        assert!(app.shared.error_text().is_empty());
+    }
+
+    #[test]
+    fn deleting_the_last_profile_enters_the_clean_empty_state() {
+        let mut app = App::default();
+        app.shared.profile = "default".to_string();
+        let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
+            profiles: vec![ProfileEntry {
+                name: "default".to_string(),
+                path: "/tmp/hyprmcsr/default.profile.json".to_string(),
+                is_current: true,
+                is_default: true,
+                valid: true,
+                color: None,
+            }],
+            default: Some("default".to_string()),
+        })));
+        let _ = app.update(Message::StatusLoaded(Ok(status_with(
+            hyprmcsr_core::protocol::SessionStatus::Stopped,
+        ))));
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::Settings(settings::Message::ProfileTab(
+            settings::profile_tab::Message::RequestDeleteProfile,
+        )));
+        let _ = app.update(Message::Settings(settings::Message::ProfileTab(
+            settings::profile_tab::Message::ConfirmDeleteProfile,
+        )));
+        assert!(app.shared.busy);
+        let _ = app.update(Message::Settings(settings::Message::Done {
+            label: "Profile deleted.".to_string(),
+            action: "profiles.delete".to_string(),
+            tab: SettingsTab::Profile,
+            reload: settings::Reload::Settings,
+            result: Ok(()),
+        }));
+        assert!(!app.shared.busy);
+        assert!(app.shared.notice_text().contains("deleted"));
+
+        let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
+            profiles: Vec::new(),
+            default: Some("default".to_string()),
+        })));
+        assert!(app.shared.no_profile());
+        assert!(app.shared.status.is_none());
+        assert!(app.shared.jars.is_none());
+        assert_eq!(main_screen::status_heading(&app.shared), "Stopped");
+        assert!(
+            app.shared.error_text().is_empty(),
+            "{}",
+            app.shared.error_text()
+        );
+        assert!(
+            app.shared
+                .notices
+                .in_window(Origin::Settings)
+                .all(|notice| notice.level != Level::Error),
+            "delete must not leave a settings error"
+        );
     }
 }

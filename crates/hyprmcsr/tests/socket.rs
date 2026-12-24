@@ -14,9 +14,9 @@ use hyprmcsr_core::config::{self, Profile};
 use hyprmcsr_core::kanata;
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::protocol::{
-    BindsToggleReport, ConfigValue, DaemonStatus, KanataStatusReport, ModeGetReport, Profiles,
-    Request, SessionStartReport, SessionStatus, SessionStatusReport, StateGetReport, Status,
-    SubscribedReport, VersionInfo, WorldsDeleteReport,
+    BindsToggleReport, ConfigValue, DaemonStatus, DeletedProfile, KanataStatusReport,
+    ModeGetReport, ProfileDetail, Profiles, Request, SessionStartReport, SessionStatus,
+    SessionStatusReport, StateGetReport, Status, SubscribedReport, VersionInfo, WorldsDeleteReport,
 };
 use hyprmcsr_core::state::StateStore;
 
@@ -43,6 +43,182 @@ fn fixture() -> (tempfile::TempDir, Paths) {
     let paths = Paths::discover(Some("test"), env).unwrap();
     config::save_profile(&paths, &Profile::template()).unwrap();
     (dir, paths)
+}
+
+fn fresh_fixture() -> (tempfile::TempDir, Paths) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cfg = root.join("cfg");
+    let home = root.join("home");
+    let run = root.join("run");
+    let cache = root.join("cache");
+    let data = root.join("data");
+    for path in [&home, &run, &cache, &data] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let env = Env {
+        config_home: Some(cfg),
+        home: Some(home),
+        runtime_dir: Some(run),
+        cache_home: Some(cache),
+        data_home: Some(data),
+        uid: 1000,
+        profile: None,
+    };
+    let paths = Paths::discover(None, env).unwrap();
+    (dir, paths)
+}
+
+#[test]
+fn fresh_install_bootstraps_editable_default_profile_and_does_not_recreate_after_delete() {
+    let (_dir, paths) = fresh_fixture();
+    let profile_file = paths.profile_file_for("default").unwrap();
+    assert!(!profile_file.exists());
+    assert!(config::load_profile(&paths).is_err());
+
+    let (socket, handle) = start_daemon(&paths);
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(&profile_file).unwrap())
+        .expect("default profile JSON");
+    assert_eq!(raw["modeSwitch"]["default"]["size"], "fullscreen");
+    assert_eq!(raw["modeSwitch"]["default"]["sensitivity"], "-0.895");
+    assert!(raw["modeSwitch"]["default"]["sensitivity"].is_string());
+    let modes = &raw["modeSwitch"]["modes"];
+    assert_eq!(modes["normal"], json!({}));
+    assert_eq!(modes["tall"], json!({"size": "350x1080"}));
+    assert_eq!(modes["wide"], json!({"size": "1920x300"}));
+    assert_eq!(
+        modes["boat-eye"],
+        json!({
+            "size": "384x16384",
+            "sensitivity": -0.96875,
+            "virtualOutput": true
+        })
+    );
+    assert!(modes["boat-eye"]["sensitivity"].is_number());
+    assert_eq!(
+        raw["binds"]["modeSwitch"],
+        json!({
+            "tall": ",XF86Launch7",
+            "boat-eye": ",XF86Launch8",
+            "wide": ",XF86Launch9"
+        })
+    );
+    assert_eq!(raw["binds"]["toggleBinds"], ",F9");
+    for absent in [
+        "projector",
+        "monitors",
+        "color",
+        "onStart",
+        "onDestroy",
+        "onToggleBinds",
+    ] {
+        assert!(raw.get(absent).is_none(), "unexpected {absent} in {raw}");
+    }
+    assert_eq!(
+        raw["minecraft"]["prismLauncher"]["autoReplaceWrapperCommand"]["enabled"],
+        true
+    );
+    assert_eq!(raw["minecraft"]["observeState"]["enabled"], true);
+
+    let profiles = hyprmcsr_core::client::request::<Profiles>(
+        &socket,
+        &Request::ProfilesList {},
+        Duration::from_secs(5),
+    )
+    .expect("profiles.list on fresh install");
+    assert_eq!(profiles.profiles.len(), 1);
+    assert_eq!(profiles.profiles[0].name, "default");
+    assert!(profiles.profiles[0].is_current);
+    assert!(profiles.profiles[0].is_default);
+    assert!(profiles.profiles[0].valid);
+    assert_eq!(profiles.default.as_deref(), Some("default"));
+
+    let status = hyprmcsr_core::client::request::<Status>(
+        &socket,
+        &Request::Status {},
+        Duration::from_secs(5),
+    )
+    .expect("status on fresh install");
+    assert_eq!(status.profile, "default");
+    assert_eq!(status.session.status, SessionStatus::Stopped);
+
+    // Edit through the same config.replace/get path the GUI uses.
+    let detail = hyprmcsr_core::client::request::<ProfileDetail>(
+        &socket,
+        &Request::ProfilesGet {
+            name: "default".to_string(),
+        },
+        Duration::from_secs(5),
+    )
+    .expect("profiles.get");
+    let mut edited = serde_json::to_value(&detail.config).unwrap();
+    edited["binds"]["toggleBinds"] = json!(",F8");
+    let saved = hyprmcsr_core::client::request::<ConfigValue>(
+        &socket,
+        &Request::ConfigReplace {
+            value: edited,
+            name: None,
+        },
+        Duration::from_secs(5),
+    )
+    .expect("config.replace default profile");
+    assert_eq!(saved.value["binds"]["toggleBinds"], ",F8");
+    let reloaded = hyprmcsr_core::client::request::<ProfileDetail>(
+        &socket,
+        &Request::ProfilesGet {
+            name: "default".to_string(),
+        },
+        Duration::from_secs(5),
+    )
+    .expect("profiles.get after save");
+    assert_eq!(reloaded.config.binds.toggle_binds.as_deref(), Some(",F8"));
+    assert_eq!(
+        reloaded.config.mode_switch.default.size.as_deref(),
+        Some("fullscreen")
+    );
+    assert_eq!(
+        reloaded
+            .config
+            .mode_switch
+            .modes
+            .get("tall")
+            .and_then(|mode| mode.size.as_deref()),
+        Some("350x1080")
+    );
+
+    // The active default profile is deletable like any ordinary profile.
+    let deleted = hyprmcsr_core::client::request::<DeletedProfile>(
+        &socket,
+        &Request::ProfilesDelete {
+            name: "default".to_string(),
+        },
+        Duration::from_secs(5),
+    )
+    .expect("profiles.delete");
+    assert!(deleted.deleted);
+    assert!(!profile_file.exists());
+    let profiles = hyprmcsr_core::client::request::<Profiles>(
+        &socket,
+        &Request::ProfilesList {},
+        Duration::from_secs(5),
+    )
+    .expect("profiles.list after delete");
+    assert!(profiles.profiles.is_empty());
+
+    stop_daemon(&socket, handle);
+
+    // A new GUI/daemon start must keep the deleted state instead of recreating
+    // the default profile.
+    let (socket, handle) = start_daemon(&paths);
+    let profiles = hyprmcsr_core::client::request::<Profiles>(
+        &socket,
+        &Request::ProfilesList {},
+        Duration::from_secs(5),
+    )
+    .expect("profiles.list after restart");
+    assert!(profiles.profiles.is_empty());
+    assert!(!profile_file.exists());
+    stop_daemon(&socket, handle);
 }
 
 #[test]

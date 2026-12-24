@@ -89,7 +89,7 @@ Related: [GLOSSARY.md](GLOSSARY.md) · [DOMAIN.md](DOMAIN.md) ·
 
 - **Rule:** resize to 384×16384 is allowed as the single out-of-bounds resolution
   (§A.10.4.b). **Practice:** tools also switch **sensitivity** with the resize
-  (hyprmcsr `boat-eye` uses `sensitivity: -0.9375`, `docs/CONFIG.md:172`). The
+  (hyprmcsr `boat-eye` uses `sensitivity: -0.96875`, `docs/CONFIG.md` Profile JSON). The
   rules name *resize*, not *sensitivity switching*. See Open question (i).
 - **Rule:** Ninjabrain data display is allowed (§A.11.7.a.i). **Practice:** many
   setups also mirror the raw F3 profiler pie. That is a display of the game’s

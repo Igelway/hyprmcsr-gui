@@ -69,9 +69,10 @@ the MCSR Launcher backend; its **Detect** action finds the MCSR base folder and
 entry point. See [Configuration](./004-configuration.md).
 
 > **Historical / needs updating:** the archived guide says configuration files
-> are created automatically on the first `hyprmcsr run`. In the Rust build,
-> `run` requires an existing profile; run `hyprmcsr setup` (or create one in the
-> GUI) first.
+> are created automatically on the first `hyprmcsr run`. In the Rust build the
+> GUI creates a `default` profile on a fresh first start, while `run` still
+> requires an existing profile; run `hyprmcsr setup` (or start the GUI once)
+> first.
 
 ## Start all tools and automation
 

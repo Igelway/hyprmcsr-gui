@@ -1477,8 +1477,14 @@ impl Settings {
                             } else {
                                 Place::Toast
                             };
+                        let profile_deleted = action == "profiles.delete";
                         shared.notify(Level::Success, Origin::Settings, place, action, label, None);
-                        if close_matched {
+                        if profile_deleted {
+                            // The deleted profile is no longer loadable; list
+                            // profiles so the app switches to the remaining
+                            // default/first profile or the no-profile state.
+                            app::profiles_task()
+                        } else if close_matched {
                             self.advance_close_save(true, shared)
                         } else if self.close_saving() {
                             // A save that was already in flight when the dialog
