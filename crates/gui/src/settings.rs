@@ -106,6 +106,8 @@ pub enum ConfirmAction {
     Worlds,
     InputClearRemaps,
     InputRefresh,
+    SettingsRefresh,
+    ProfileReload,
 }
 
 impl ConfirmAction {
@@ -128,9 +130,15 @@ impl ConfirmAction {
                 Message::InputTab(input_tab::Message::ConfirmClearRemaps)
             }
             ConfirmAction::InputRefresh => Message::InputTab(input_tab::Message::ConfirmRefresh),
+            ConfirmAction::SettingsRefresh => Message::ConfirmRefresh,
+            ConfirmAction::ProfileReload => {
+                Message::ProfileTab(profile_tab::Message::ConfirmReloadConfig)
+            }
         }
     }
 }
+
+const REFRESH_ALL_PROMPT: &str = "Discard unsaved changes and reload?";
 
 /// The loaded profile at the moment a tab starts building a save. A rejected
 /// `config.replace` restores this so the rejected edit is not left on screen.
@@ -352,6 +360,34 @@ impl Data {
         }
     }
 
+    /// Launcher/instance fields of the Profile tab compared to the loaded
+    /// state. Other profile fields (colour, monitors, binds, ...) and other
+    /// tabs' drafts do not count here.
+    fn launcher_dirty(&self) -> bool {
+        let (Some(current), Some(saved)) = (&self.config, &self.saved_config) else {
+            return false;
+        };
+        launcher_fields(current) != launcher_fields(saved)
+    }
+
+    /// Drop only the Profile tab's launcher/instance edits back to the loaded
+    /// profile. Drafts in other tabs stay untouched.
+    fn restore_launcher_config(&mut self) {
+        let Some(saved) = self.saved_config.clone() else {
+            return;
+        };
+        let advanced_in_sync = self.advanced_in_sync();
+        if let Some(config) = self.config.as_mut() {
+            config.minecraft.launcher = saved.minecraft.launcher;
+            config.minecraft.observe_state = saved.minecraft.observe_state;
+            config.minecraft.mcsr_launcher = saved.minecraft.mcsr_launcher;
+            config.minecraft.prism_launcher = saved.minecraft.prism_launcher;
+        }
+        if advanced_in_sync {
+            self.sync_advanced();
+        }
+    }
+
     /// Copy the server's bind subtree into the loaded profile so later
     /// full-profile saves do not write the previously loaded binds back.
     fn apply_binds(&mut self, binds: &Binds) {
@@ -391,6 +427,15 @@ impl Data {
     }
 }
 
+fn launcher_fields(profile: &Profile) -> serde_json::Value {
+    serde_json::json!({
+        "launcher": &profile.minecraft.launcher,
+        "observeState": &profile.minecraft.observe_state,
+        "mcsrLauncher": &profile.minecraft.mcsr_launcher,
+        "prismLauncher": &profile.minecraft.prism_launcher,
+    })
+}
+
 #[derive(Default)]
 pub struct Settings {
     pub tab: SettingsTab,
@@ -404,12 +449,16 @@ pub struct Settings {
     pub tools_tab: tools_tab::Tab,
     pub advanced_tab: advanced_tab::Tab,
     pub system_tab: system_tab::Tab,
+    /// The next same-profile config load comes from a Profile-tab launcher
+    /// reload and must not overwrite drafts in other tabs.
+    preserve_config_drafts: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     SwitchTab(SettingsTab),
     Refresh,
+    ConfirmRefresh,
     Close,
     CloseSave,
     CloseDiscard,
@@ -750,7 +799,9 @@ fn resolve_field_feedback(message: &Message, shared: &mut Shared) {
 
 fn clear_reload_feedback(message: &Message, shared: &mut Shared) {
     match message {
-        Message::ProfileTab(profile_tab::Message::ReloadConfig) => {
+        Message::ProfileTab(
+            profile_tab::Message::ReloadConfig | profile_tab::Message::ConfirmReloadConfig,
+        ) => {
             shared
                 .notices
                 .clear_place(Place::SettingsTab(SettingsTab::Profile));
@@ -814,6 +865,7 @@ impl Settings {
         self.data.close = None;
         self.data.saved_config = None;
         self.data.clear_save();
+        self.preserve_config_drafts = false;
         self.modes_tab.binds = None;
         self.modes_tab.mode_form = modes_tab::ModeForm::default();
         self.projector_tab.reset();
@@ -1081,7 +1133,7 @@ impl Settings {
         task
     }
 
-    fn discard_drafts(&mut self, shared: &Shared) -> Task<app::Message> {
+    fn discard_all_drafts(&mut self) {
         self.data.restore_saved_config();
         self.modes_tab.discard(&self.data);
         self.projector_tab.discard(&self.data);
@@ -1091,7 +1143,18 @@ impl Settings {
         self.monitors_tab.discard();
         self.tools_tab.discard();
         self.system_tab.discard(&self.data);
+    }
+
+    fn discard_drafts(&mut self, shared: &Shared) -> Task<app::Message> {
+        self.discard_all_drafts();
         input_tab::load_task(&shared.profile)
+    }
+
+    fn reload_settings(&mut self, shared: &mut Shared) -> Task<app::Message> {
+        shared.notices.clear_tab_notices();
+        self.data.confirm = None;
+        self.input_tab.request_refresh(&mut self.data);
+        Task::batch([app::core_tasks(&shared.profile), tasks(&shared.profile)])
     }
 
     pub fn update(&mut self, message: Message, shared: &mut Shared) -> Task<app::Message> {
@@ -1120,9 +1183,19 @@ impl Settings {
                 }
             }
             Message::Refresh => {
-                shared.notices.clear_tab_notices();
-                self.input_tab.request_refresh(&mut self.data);
-                Task::batch([app::core_tasks(&shared.profile), tasks(&shared.profile)])
+                if !self.dirty_tabs(shared).is_empty() {
+                    self.data.confirm = Some((
+                        REFRESH_ALL_PROMPT.to_string(),
+                        ConfirmAction::SettingsRefresh,
+                    ));
+                    return Task::none();
+                }
+                self.reload_settings(shared)
+            }
+            Message::ConfirmRefresh => {
+                self.data.confirm = None;
+                self.discard_all_drafts();
+                self.reload_settings(shared)
             }
             Message::Close => {
                 let dirty = self.dirty_tabs(shared);
@@ -1177,18 +1250,28 @@ impl Settings {
                 if profile != shared.profile {
                     return Task::none();
                 }
+                let preserve_drafts = std::mem::take(&mut self.preserve_config_drafts);
                 match result {
                     Ok(detail) => {
                         shared.resolve(Origin::Settings, "settings.config");
                         shared.notices.clear_tab_notices();
                         let detail = *detail;
+                        let advanced_dirty = !self.data.advanced_in_sync();
+                        let projector_dirty = self.projector_tab.has_unsaved_changes(&self.data);
+                        let system_dirty = self.system_tab.world_cleanup_dirty(&self.data);
                         self.data.config = Some(detail.config);
                         self.data.warnings = detail.warnings;
                         self.data.saved_config = self.data.config.clone();
-                        self.data.sync_advanced();
-                        self.projector_tab.sync(&self.data.config);
+                        if !(preserve_drafts && advanced_dirty) {
+                            self.data.sync_advanced();
+                        }
+                        if !(preserve_drafts && projector_dirty) {
+                            self.projector_tab.sync(&self.data.config);
+                        }
                         self.projector_tab.load_client_options(&shared.profile);
-                        self.system_tab.sync_world_cleanup(&self.data.config);
+                        if !(preserve_drafts && system_dirty) {
+                            self.system_tab.sync_world_cleanup(&self.data.config);
+                        }
                         shared.busy = false;
                         Task::none()
                     }
@@ -1391,7 +1474,14 @@ impl Settings {
             }
             Message::Copy(text) => Task::done(app::Message::CopyToClipboard(text)),
             Message::ProfileTab(message) => {
-                self.profile_tab.update(message, &mut self.data, shared)
+                let reload = matches!(&message, profile_tab::Message::ConfirmReloadConfig)
+                    || (matches!(&message, profile_tab::Message::ReloadConfig)
+                        && !self.data.launcher_dirty());
+                let task = self.profile_tab.update(message, &mut self.data, shared);
+                if reload {
+                    self.preserve_config_drafts = true;
+                }
+                task
             }
             Message::ModesTab(message) => self.modes_tab.update(message, &mut self.data, shared),
             Message::ProjectorTab(message) => {
@@ -3251,6 +3341,488 @@ mod tests {
         assert_eq!(settings.input_tab.remaps.len(), 1);
         assert_eq!(settings.input_tab.remaps[0].target, "ret");
         assert!(!settings.input_tab.dirty);
+    }
+
+    #[test]
+    fn refresh_with_clean_settings_reloads_without_confirm() {
+        let mut settings = settings_with(profile_with_mode());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+        assert!(settings.dirty_tabs(&shared).is_empty());
+
+        let _ = settings.update(Message::Refresh, &mut shared);
+        assert!(
+            settings.data.confirm.is_none(),
+            "a clean refresh reloads directly without asking"
+        );
+
+        let profile = shared.profile.clone();
+        let status = |target: &str| {
+            Message::InputTab(super::input_tab::Message::StatusLoaded {
+                profile: profile.clone(),
+                result: Box::new(Ok(hyprmcsr_core::protocol::KanataStatusReport {
+                    available: true,
+                    enabled: true,
+                    setup: hyprmcsr_core::kanata::Setup {
+                        toggle_key: "f8".to_string(),
+                        remaps: vec![hyprmcsr_core::kanata::Remap {
+                            source: "caps".to_string(),
+                            target: target.to_string(),
+                        }],
+                        raw: None,
+                    },
+                    ..Default::default()
+                })),
+            })
+        };
+        let _ = settings.update(status("esc"), &mut shared);
+        let _ = settings.update(Message::Refresh, &mut shared);
+        assert!(settings.data.confirm.is_none());
+        let _ = settings.update(status("ret"), &mut shared);
+        assert_eq!(settings.input_tab.remaps[0].target, "ret");
+        assert!(!settings.input_tab.dirty);
+    }
+
+    #[test]
+    fn refresh_with_dirty_modes_form_asks_before_discarding() {
+        let mut settings = settings_with(profile_with_mode());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+        begin_mode_edit(&mut settings, &mut shared);
+
+        let _ = settings.update(Message::Refresh, &mut shared);
+        let (prompt, _) = settings
+            .data
+            .confirm
+            .clone()
+            .expect("dirty modes refresh asks before discarding");
+        assert!(
+            prompt.contains("Discard unsaved changes and reload"),
+            "{prompt}"
+        );
+        assert_eq!(
+            settings.modes_tab.mode_form.size, "400x800",
+            "the draft stays while the prompt waits"
+        );
+
+        let _ = settings.update(Message::ConfirmCancel, &mut shared);
+        assert!(settings.data.confirm.is_none());
+        assert_eq!(
+            settings.modes_tab.mode_form.size, "400x800",
+            "cancel keeps the modes draft"
+        );
+        assert!(
+            settings.dirty_tabs(&shared).contains(&SettingsTab::Modes),
+            "cancel keeps the modes tab dirty"
+        );
+
+        let _ = settings.update(Message::Refresh, &mut shared);
+        let action = settings.data.confirm.clone().expect("asks again").1;
+        let _ = settings.update(action.message(), &mut shared);
+
+        assert!(settings.data.confirm.is_none());
+        assert!(settings.modes_tab.mode_form.size.is_empty());
+        assert!(!settings.dirty_tabs(&shared).contains(&SettingsTab::Modes));
+        assert_eq!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .expect("profile")
+                .mode_switch
+                .modes["tall"]
+                .size
+                .as_deref(),
+            Some("350x750"),
+            "the discarded draft never reached the profile"
+        );
+
+        let mut persisted = profile_with_mode();
+        persisted
+            .mode_switch
+            .modes
+            .get_mut("tall")
+            .expect("tall")
+            .size = Some("500x900".to_string());
+        let _ = settings.update(
+            Message::ConfigLoaded {
+                profile: shared.profile.clone(),
+                result: Ok(detail_with(persisted, Vec::new())),
+            },
+            &mut shared,
+        );
+        assert_eq!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .expect("profile")
+                .mode_switch
+                .modes["tall"]
+                .size
+                .as_deref(),
+            Some("500x900")
+        );
+        assert!(
+            settings.modes_tab.mode_form.size.is_empty(),
+            "no stale draft after the reload"
+        );
+    }
+
+    #[test]
+    fn refresh_confirm_discards_the_input_draft_and_reloads_the_baseline() {
+        let mut settings = settings_with(profile_with_mode());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+        settings.input_tab.dirty = true;
+        settings.input_tab.remaps = vec![super::input_tab::RemapRow {
+            label: "Caps Lock".to_string(),
+            source: "caps".to_string(),
+            target: "esc".to_string(),
+        }];
+
+        let _ = settings.update(Message::Refresh, &mut shared);
+        let action = settings.data.confirm.clone().expect("asks first").1;
+        let _ = settings.update(action.message(), &mut shared);
+
+        assert!(settings.data.confirm.is_none());
+        assert!(!settings.input_tab.dirty);
+        let profile = shared.profile.clone();
+        let _ = settings.update(
+            Message::InputTab(super::input_tab::Message::StatusLoaded {
+                profile,
+                result: Box::new(Ok(hyprmcsr_core::protocol::KanataStatusReport {
+                    available: true,
+                    enabled: true,
+                    setup: hyprmcsr_core::kanata::Setup {
+                        toggle_key: "f8".to_string(),
+                        remaps: vec![hyprmcsr_core::kanata::Remap {
+                            source: "caps".to_string(),
+                            target: "ret".to_string(),
+                        }],
+                        raw: None,
+                    },
+                    ..Default::default()
+                })),
+            }),
+            &mut shared,
+        );
+        assert_eq!(settings.input_tab.remaps.len(), 1);
+        assert_eq!(settings.input_tab.remaps[0].target, "ret");
+        assert!(!settings.input_tab.dirty);
+    }
+
+    #[test]
+    fn refresh_confirm_discards_every_dirty_tab_and_keeps_others_untouched_on_cancel() {
+        let mut settings = settings_with(profile_with_mode());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+        settings.input_tab.dirty = true;
+        settings.input_tab.remaps = vec![super::input_tab::RemapRow {
+            label: "Caps Lock".to_string(),
+            source: "caps".to_string(),
+            target: "esc".to_string(),
+        }];
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::McsrBaseDir(
+                "/tmp/draft".to_string(),
+            )),
+            &mut shared,
+        );
+        begin_mode_edit(&mut settings, &mut shared);
+        make_advanced_dirty(&mut settings);
+
+        let _ = settings.update(Message::Refresh, &mut shared);
+        let (prompt, _) = settings
+            .data
+            .confirm
+            .clone()
+            .expect("dirty refresh asks once for all tabs");
+        assert!(
+            prompt.contains("Discard unsaved changes and reload"),
+            "{prompt}"
+        );
+        assert!(settings.input_tab.dirty);
+        assert!(!settings.data.advanced_in_sync());
+        assert_eq!(settings.modes_tab.mode_form.size, "400x800");
+
+        let _ = settings.update(Message::ConfirmCancel, &mut shared);
+        assert!(settings.data.confirm.is_none());
+        assert!(settings.input_tab.dirty);
+        assert_eq!(settings.input_tab.remaps[0].target, "esc");
+        assert!(!settings.data.advanced_in_sync());
+        assert_eq!(settings.modes_tab.mode_form.size, "400x800");
+        assert!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .and_then(|profile| profile.minecraft.mcsr_launcher.as_ref())
+                .and_then(|launcher| launcher.base_dir.as_deref())
+                == Some("/tmp/draft"),
+            "cancel keeps every draft"
+        );
+
+        let _ = settings.update(Message::Refresh, &mut shared);
+        let action = settings.data.confirm.clone().expect("asks again").1;
+        let _ = settings.update(action.message(), &mut shared);
+
+        assert!(settings.data.confirm.is_none());
+        assert!(
+            settings.dirty_tabs(&shared).is_empty(),
+            "confirm clears every dirty tab: {:?}",
+            settings.dirty_tabs(&shared)
+        );
+        assert!(!settings.input_tab.dirty);
+        assert!(settings.data.advanced_in_sync());
+        assert!(settings.modes_tab.mode_form.size.is_empty());
+        assert!(
+            settings
+                .data
+                .config
+                .as_ref()
+                .and_then(|profile| profile.minecraft.mcsr_launcher.as_ref())
+                .and_then(|launcher| launcher.base_dir.as_deref())
+                .is_none(),
+            "confirm drops the launcher draft too"
+        );
+    }
+
+    fn launcher_profile() -> Profile {
+        let mut profile = Profile::default();
+        profile.minecraft.launcher = Some("mcsr".to_string());
+        profile.minecraft.mcsr_launcher = Some(hyprmcsr_core::config::McsrLauncher {
+            base_dir: Some("~/saved".to_string()),
+            ..Default::default()
+        });
+        profile
+    }
+
+    fn launcher_saved_base_dir(settings: &Settings) -> Option<String> {
+        settings
+            .data
+            .config
+            .as_ref()
+            .and_then(|profile| profile.minecraft.mcsr_launcher.as_ref())
+            .and_then(|launcher| launcher.base_dir.clone())
+    }
+
+    #[test]
+    fn launcher_reload_with_clean_fields_loads_directly() {
+        let mut settings = settings_with(launcher_profile());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::ReloadConfig),
+            &mut shared,
+        );
+
+        assert!(settings.data.confirm.is_none());
+    }
+
+    #[test]
+    fn launcher_reload_with_unsaved_changes_asks_and_cancel_keeps_the_draft() {
+        let mut settings = settings_with(launcher_profile());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::McsrBaseDir(
+                "~/draft".to_string(),
+            )),
+            &mut shared,
+        );
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::ReloadConfig),
+            &mut shared,
+        );
+        let (prompt, _) = settings
+            .data
+            .confirm
+            .clone()
+            .expect("unsaved launcher changes ask before reloading");
+        assert!(
+            prompt.contains("Discard unsaved launcher changes and reload"),
+            "{prompt}"
+        );
+        assert_eq!(
+            launcher_saved_base_dir(&settings).as_deref(),
+            Some("~/draft"),
+            "confirm waits before discarding"
+        );
+
+        let _ = settings.update(Message::ConfirmCancel, &mut shared);
+        assert!(settings.data.confirm.is_none());
+        assert_eq!(
+            launcher_saved_base_dir(&settings).as_deref(),
+            Some("~/draft"),
+            "cancel keeps the launcher draft"
+        );
+    }
+
+    #[test]
+    fn launcher_reload_confirm_discards_only_the_launcher_draft() {
+        let mut settings = settings_with(launcher_profile());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::InstanceSelected(
+                "draft-instance".to_string(),
+            )),
+            &mut shared,
+        );
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::ReloadConfig),
+            &mut shared,
+        );
+        let action = settings
+            .data
+            .confirm
+            .clone()
+            .expect("unsaved launcher changes ask before reloading")
+            .1;
+        let _ = settings.update(action.message(), &mut shared);
+
+        assert!(settings.data.confirm.is_none());
+        assert!(
+            !settings.dirty_tabs(&shared).contains(&SettingsTab::Profile),
+            "{:?}",
+            settings.dirty_tabs(&shared)
+        );
+        assert_eq!(
+            launcher_saved_base_dir(&settings).as_deref(),
+            Some("~/saved")
+        );
+        let payload = config_payload(&settings.data.config).expect("profile payload");
+        assert_eq!(
+            payload["minecraft"]["mcsrLauncher"]["baseDir"],
+            json!("~/saved"),
+            "a later save cannot write the discarded launcher value"
+        );
+        assert_eq!(
+            payload["minecraft"]["mcsrLauncher"].get("instanceId"),
+            None,
+            "confirm discards the unsaved instance draft"
+        );
+    }
+
+    #[test]
+    fn prism_launcher_changes_also_require_confirmation() {
+        let mut profile = Profile::default();
+        profile.minecraft.prism_launcher = Some(hyprmcsr_core::config::PrismLauncher {
+            flatpak: Some(false),
+            ..Default::default()
+        });
+        let mut settings = settings_with(profile);
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::PrismFlatpak(true)),
+            &mut shared,
+        );
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::ReloadConfig),
+            &mut shared,
+        );
+
+        assert!(settings.data.confirm.is_some());
+    }
+
+    #[test]
+    fn unsaved_changes_in_other_tabs_do_not_trigger_launcher_reload_confirm() {
+        let mut settings = settings_with(Profile::default());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+        settings.input_tab.dirty = true;
+        make_advanced_dirty(&mut settings);
+        begin_mode_edit(&mut settings, &mut shared);
+
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::ReloadConfig),
+            &mut shared,
+        );
+
+        assert!(
+            settings.data.confirm.is_none(),
+            "only launcher/instance edits guard the launcher reload"
+        );
+    }
+
+    #[test]
+    fn launcher_reload_confirm_discards_only_launcher_changes_and_preserves_other_drafts() {
+        let mut settings = settings_with(Profile::default());
+        settings.data.saved_config = settings.data.config.clone();
+        let mut shared = Shared::default();
+        settings.input_tab.dirty = true;
+        settings.input_tab.remaps = vec![super::input_tab::RemapRow {
+            label: "Caps Lock".to_string(),
+            source: "caps".to_string(),
+            target: "esc".to_string(),
+        }];
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::McsrBaseDir(
+                "/tmp/draft".to_string(),
+            )),
+            &mut shared,
+        );
+        make_advanced_dirty(&mut settings);
+
+        let _ = settings.update(
+            Message::ProfileTab(super::profile_tab::Message::ReloadConfig),
+            &mut shared,
+        );
+        let (prompt, action) = settings
+            .data
+            .confirm
+            .clone()
+            .expect("unsaved launcher changes ask before reloading");
+        assert!(
+            prompt.contains("Discard unsaved launcher changes and reload"),
+            "{prompt}"
+        );
+        let _ = settings.update(action.message(), &mut shared);
+
+        assert!(settings.data.confirm.is_none());
+        assert!(
+            !settings.dirty_tabs(&shared).contains(&SettingsTab::Profile),
+            "the launcher draft is discarded: {:?}",
+            settings.dirty_tabs(&shared)
+        );
+        assert!(settings.input_tab.dirty, "input draft must survive");
+        assert_eq!(settings.input_tab.remaps[0].target, "esc");
+        assert!(
+            !settings.data.advanced_in_sync(),
+            "advanced draft must survive"
+        );
+
+        let _ = settings.update(
+            Message::ConfigLoaded {
+                profile: shared.profile.clone(),
+                result: Ok(detail_with(Profile::default(), Vec::new())),
+            },
+            &mut shared,
+        );
+        assert!(settings.input_tab.dirty);
+        assert_eq!(settings.input_tab.remaps[0].target, "esc");
+        assert!(
+            !settings.data.advanced_in_sync(),
+            "reloading the profile must not discard the advanced draft"
+        );
+        assert!(
+            settings.dirty_tabs(&shared).contains(&SettingsTab::Input),
+            "{:?}",
+            settings.dirty_tabs(&shared)
+        );
+        assert!(
+            settings
+                .dirty_tabs(&shared)
+                .contains(&SettingsTab::Advanced),
+            "{:?}",
+            settings.dirty_tabs(&shared)
+        );
     }
 
     #[test]
