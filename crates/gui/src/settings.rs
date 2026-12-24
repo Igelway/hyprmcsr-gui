@@ -610,6 +610,186 @@ fn requires_unlocked(message: &Message) -> bool {
     }
 }
 
+fn resolve_field_feedback(message: &Message, shared: &mut Shared) {
+    match message {
+        Message::ProgramsTab(
+            programs_tab::Message::ProgramName(_)
+            | programs_tab::Message::ProgramCommand(_)
+            | programs_tab::Message::ProgramRememberPid(_),
+        ) => {
+            shared.resolve(Origin::Settings, "programs.add");
+        }
+        Message::ProfileTab(profile_tab::Message::NewProfileName(_)) => {
+            shared.resolve(Origin::Settings, "profiles.create");
+        }
+        Message::ProfileTab(profile_tab::Message::DuplicateName(_)) => {
+            shared.resolve(Origin::Settings, "profiles.duplicate");
+        }
+        Message::ProfileTab(
+            profile_tab::Message::ObserveEnabled(_)
+            | profile_tab::Message::McsrBaseDir(_)
+            | profile_tab::Message::McsrLauncherPath(_)
+            | profile_tab::Message::McsrAutoLaunch(_)
+            | profile_tab::Message::McsrManageWrapper(_)
+            | profile_tab::Message::PrismFlatpak(_)
+            | profile_tab::Message::PrismAutoLaunch(_)
+            | profile_tab::Message::PrismAutoWrapper(_)
+            | profile_tab::Message::LauncherSelected(_)
+            | profile_tab::Message::InstanceSelected(_),
+        ) => {
+            shared.resolve(Origin::Settings, "profiles.save");
+        }
+        Message::ProfileTab(profile_tab::Message::ProfileColor(_)) => {
+            shared.resolve(Origin::Settings, "profiles.color");
+            shared.resolve(Origin::Settings, "profiles.save");
+        }
+        Message::ModesTab(
+            modes_tab::Message::ModeName(_)
+            | modes_tab::Message::ModeSize(_)
+            | modes_tab::Message::ModeSensitivity(_)
+            | modes_tab::Message::ModeHotkey(_)
+            | modes_tab::Message::ModeEdit(_)
+            | modes_tab::Message::ModeReset,
+        ) => {
+            shared.resolve(Origin::Settings, "modes.save");
+        }
+        Message::ModesTab(modes_tab::Message::ToggleKey(_)) => {
+            shared.resolve(Origin::Settings, "modes.toggle-bind");
+        }
+        Message::ModesTab(
+            modes_tab::Message::CustomKey(_)
+            | modes_tab::Message::CustomAction(_)
+            | modes_tab::Message::CustomEdit(_)
+            | modes_tab::Message::CustomReset,
+        ) => {
+            shared.resolve(Origin::Settings, "modes.custom-bind");
+        }
+        Message::AdvancedTab(advanced_tab::Message::AdvancedAction(action)) if action.is_edit() => {
+            shared.resolve(Origin::Settings, "advanced.validate");
+            shared.resolve(Origin::Settings, "advanced.save");
+        }
+        Message::ToolsTab(
+            tools_tab::Message::RepoName(_)
+            | tools_tab::Message::RepoSlug(_)
+            | tools_tab::Message::RepoEdit(_)
+            | tools_tab::Message::RepoReset,
+        ) => {
+            shared.resolve(Origin::Settings, "tools.repo");
+        }
+        Message::SystemTab(
+            system_tab::Message::WorldCleanupEnabled(_)
+            | system_tab::Message::WorldRegex(_)
+            | system_tab::Message::WorldKeep(_),
+        ) => {
+            shared.resolve(Origin::Settings, "system.world-cleanup");
+        }
+        Message::SystemTab(system_tab::Message::AudioTarget(_)) => {
+            shared.resolve(Origin::Settings, "system.audio");
+        }
+        Message::MonitorsTab(monitors_tab::Message::MonitorEnabled(_)) => {
+            shared.resolve(Origin::Settings, "monitors.toggle");
+        }
+        Message::MonitorsTab(monitors_tab::Message::GameMonitor(_)) => {
+            shared.resolve(Origin::Settings, "monitors.game-monitor");
+        }
+        Message::MonitorsTab(
+            monitors_tab::Message::MonitorModeSet { .. }
+            | monitors_tab::Message::MonitorCanvasDrag { .. }
+            | monitors_tab::Message::MonitorModeInput(_)
+            | monitors_tab::Message::MonitorModePick(_)
+            | monitors_tab::Message::MonitorXInput(_)
+            | monitors_tab::Message::MonitorYInput(_)
+            | monitors_tab::Message::MonitorScaleInput(_)
+            | monitors_tab::Message::MonitorUseCurrent
+            | monitors_tab::Message::MonitorResetLayout
+            | monitors_tab::Message::MonitorJsonApply,
+        ) => {
+            shared.resolve(Origin::Settings, "monitors.save");
+        }
+        Message::MonitorsTab(monitors_tab::Message::MonitorJsonAction(action))
+            if action.is_edit() =>
+        {
+            shared.resolve(Origin::Settings, "monitors.save");
+        }
+        Message::ProjectorTab(
+            projector_tab::Message::Toggle(_)
+            | projector_tab::Message::Monitor(_)
+            | projector_tab::Message::Fps(_)
+            | projector_tab::Message::Background(_)
+            | projector_tab::Message::PickerFile(_),
+        ) => {
+            shared.resolve(Origin::Settings, "projector.save");
+        }
+        Message::ProjectorTab(
+            projector_tab::Message::ManualX(_)
+            | projector_tab::Message::ManualY(_)
+            | projector_tab::Message::EditorWidth(_)
+            | projector_tab::Message::EditorHeight(_),
+        ) => {
+            shared.resolve(Origin::Settings, "projector.editor");
+        }
+        Message::ProjectorTab(projector_tab::Message::CopySourceSelected(_)) => {
+            shared.resolve(Origin::Settings, "projector.copy");
+        }
+        Message::InputTab(
+            input_tab::Message::ToggleKey(_)
+            | input_tab::Message::EditorSource(_)
+            | input_tab::Message::EditorTarget(_)
+            | input_tab::Message::RawAction(_)
+            | input_tab::Message::ClearRemaps
+            | input_tab::Message::ConfirmClearRemaps
+            | input_tab::Message::RemoveRemap(_)
+            | input_tab::Message::KeyEvent(_)
+            | input_tab::Message::SaveEditor,
+        ) => {
+            shared.resolve(Origin::Settings, "input.enable");
+        }
+        _ => {}
+    }
+}
+
+fn clear_reload_feedback(message: &Message, shared: &mut Shared) {
+    match message {
+        Message::ProfileTab(profile_tab::Message::ReloadConfig) => {
+            shared
+                .notices
+                .clear_place(Place::SettingsTab(SettingsTab::Profile));
+        }
+        Message::AdvancedTab(advanced_tab::Message::AdvancedReload) => {
+            shared
+                .notices
+                .clear_place(Place::SettingsTab(SettingsTab::Advanced));
+        }
+        Message::InputTab(
+            input_tab::Message::ReloadFromDisk | input_tab::Message::ConfirmRefresh,
+        ) => {
+            shared
+                .notices
+                .clear_place(Place::SettingsTab(SettingsTab::Input));
+        }
+        Message::MonitorsTab(monitors_tab::Message::Refresh) => {
+            shared.notices.clear_tab_notices();
+        }
+        _ => {}
+    }
+}
+
+fn done_failure_title(label: &str, err: &CallError) -> String {
+    let base = label.trim_end_matches('.');
+    let head = base.split(';').next().unwrap_or(base).trim();
+    match head.strip_suffix(" saved") {
+        Some(subject) => {
+            let mut chars = subject.chars();
+            let subject: String = match chars.next() {
+                Some(first) => first.to_lowercase().chain(chars).collect(),
+                None => String::new(),
+            };
+            format!("Could not save {subject}: {}", err.summary())
+        }
+        None => format!("{base} failed: {}", err.summary()),
+    }
+}
+
 impl Settings {
     pub fn new() -> Self {
         let mut settings = Self::default();
@@ -922,9 +1102,12 @@ impl Settings {
                 "Stop the running session before editing the profile.",
             );
         }
+        clear_reload_feedback(&message, shared);
+        resolve_field_feedback(&message, shared);
 
         match message {
             Message::SwitchTab(tab) => {
+                shared.notices.clear_tab_notices();
                 self.tab = tab;
                 match tab {
                     SettingsTab::Monitors => monitors_tab::load_task(&shared.profile),
@@ -937,6 +1120,7 @@ impl Settings {
                 }
             }
             Message::Refresh => {
+                shared.notices.clear_tab_notices();
                 self.input_tab.request_refresh(&mut self.data);
                 Task::batch([app::core_tasks(&shared.profile), tasks(&shared.profile)])
             }
@@ -996,6 +1180,7 @@ impl Settings {
                 match result {
                     Ok(detail) => {
                         shared.resolve(Origin::Settings, "settings.config");
+                        shared.notices.clear_tab_notices();
                         let detail = *detail;
                         self.data.config = Some(detail.config);
                         self.data.warnings = detail.warnings;
@@ -1033,6 +1218,9 @@ impl Settings {
             Message::BindsLoaded(result) => match result {
                 Ok(binds) => {
                     shared.resolve(Origin::Settings, "settings.binds");
+                    shared
+                        .notices
+                        .clear_place(Place::SettingsTab(SettingsTab::Modes));
                     let clean = !self.data.config_dirty();
                     self.data.apply_binds(&binds);
                     if clean {
@@ -1052,6 +1240,9 @@ impl Settings {
             Message::MonitorsLoaded(result) => match result {
                 Ok(data) => {
                     shared.resolve(Origin::Settings, "settings.monitors");
+                    shared
+                        .notices
+                        .clear_place(Place::SettingsTab(SettingsTab::Monitors));
                     let clean = !self.data.config_dirty();
                     self.data.apply_monitors(data.config.clone());
                     if clean {
@@ -1158,8 +1349,7 @@ impl Settings {
                     }
                     Err(err) => {
                         self.data.restore_save();
-                        let title =
-                            format!("{} failed: {}", label.trim_end_matches('.'), err.summary());
+                        let title = done_failure_title(&label, &err);
                         let task = if action == "projector.save" {
                             shared.fail_projector_with(
                                 self.projector_tab.is_editor_open(),
@@ -3061,5 +3251,291 @@ mod tests {
         assert_eq!(settings.input_tab.remaps.len(), 1);
         assert_eq!(settings.input_tab.remaps[0].target, "ret");
         assert!(!settings.input_tab.dirty);
+    }
+
+    #[test]
+    fn switching_tabs_clears_stale_tab_notices() {
+        let mut settings = Settings {
+            tab: SettingsTab::Programs,
+            ..Settings::default()
+        };
+        let mut shared = Shared::default();
+        let _ = settings.update(
+            Message::ProgramsTab(super::programs_tab::Message::ProgramAdd),
+            &mut shared,
+        );
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Programs))
+                .next()
+                .is_some()
+        );
+
+        let _ = settings.update(Message::SwitchTab(SettingsTab::Modes), &mut shared);
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Programs))
+                .next()
+                .is_none()
+        );
+
+        let _ = settings.update(Message::SwitchTab(SettingsTab::Programs), &mut shared);
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Programs))
+                .next()
+                .is_none(),
+            "the old banner must not reappear after returning to the tab"
+        );
+    }
+
+    #[test]
+    fn refresh_clears_stale_tab_notices_but_keeps_main_notices() {
+        let mut settings = Settings {
+            tab: SettingsTab::Programs,
+            ..Settings::default()
+        };
+        let mut shared = Shared::default();
+        shared.notify(
+            Level::Error,
+            Origin::Main,
+            Place::Toast,
+            "main.keep",
+            "Main error stays.",
+            None,
+        );
+        let _ = settings.update(
+            Message::ProgramsTab(super::programs_tab::Message::ProgramAdd),
+            &mut shared,
+        );
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Programs))
+                .next()
+                .is_some()
+        );
+
+        let _ = settings.update(Message::Refresh, &mut shared);
+
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Programs))
+                .next()
+                .is_none()
+        );
+        assert!(shared.error_text().contains("Main error stays."));
+    }
+
+    #[test]
+    fn reloading_a_tab_clears_its_stale_error_banner() {
+        let mut settings = settings_with(Profile::default());
+        settings.tab = SettingsTab::Advanced;
+        let mut shared = Shared::default();
+        settings.data.advanced_json = text_editor::Content::with_text("{");
+        let _ = settings.update(
+            Message::AdvancedTab(super::advanced_tab::Message::AdvancedValidate),
+            &mut shared,
+        );
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Advanced))
+                .next()
+                .is_some()
+        );
+
+        let _ = settings.update(
+            Message::AdvancedTab(super::advanced_tab::Message::AdvancedReload),
+            &mut shared,
+        );
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Advanced))
+                .next()
+                .is_none()
+        );
+
+        let mut reloaded = settings_with(Profile::default());
+        let _ = reloaded.update(
+            Message::ProgramsTab(super::programs_tab::Message::ProgramAdd),
+            &mut shared,
+        );
+        assert!(shared.error_text().contains("Please enter a command"));
+        let _ = reloaded.update(
+            Message::ConfigLoaded {
+                profile: shared.profile.clone(),
+                result: Ok(detail_with(Profile::default(), Vec::new())),
+            },
+            &mut shared,
+        );
+        assert!(
+            shared
+                .notices
+                .at(Place::SettingsTab(SettingsTab::Programs))
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn correcting_program_command_clears_only_its_validation_notice() {
+        let mut settings = Settings {
+            tab: SettingsTab::Programs,
+            ..Settings::default()
+        };
+        let mut shared = Shared::default();
+        shared.notify(
+            Level::Error,
+            Origin::Settings,
+            Place::SettingsTab(SettingsTab::Programs),
+            "programs.remove",
+            "Remove failed.",
+            None,
+        );
+        let _ = settings.update(
+            Message::ProgramsTab(super::programs_tab::Message::ProgramAdd),
+            &mut shared,
+        );
+        assert!(shared.error_text().contains("Please enter a command."));
+
+        let _ = settings.update(
+            Message::ProgramsTab(super::programs_tab::Message::ProgramCommand(
+                "kanata --cfg test.kbd".to_string(),
+            )),
+            &mut shared,
+        );
+
+        assert!(!shared.error_text().contains("Please enter a command."));
+        assert!(
+            shared.error_text().contains("Remove failed."),
+            "unrelated acute errors must stay: {}",
+            shared.error_text()
+        );
+    }
+
+    #[test]
+    fn correcting_fields_clears_matching_validation_notices_across_tabs() {
+        let mut shared = Shared::default();
+
+        let mut profile = Settings {
+            tab: SettingsTab::Profile,
+            ..Settings::default()
+        };
+        let _ = profile.update(
+            Message::ProfileTab(super::profile_tab::Message::CreateProfile),
+            &mut shared,
+        );
+        assert!(shared.error_text().contains("Invalid profile name"));
+        let _ = profile.update(
+            Message::ProfileTab(super::profile_tab::Message::NewProfileName(
+                "valid-name".to_string(),
+            )),
+            &mut shared,
+        );
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let mut modes = Settings {
+            tab: SettingsTab::Modes,
+            ..Settings::default()
+        };
+        let _ = modes.update(
+            Message::ModesTab(super::modes_tab::Message::ModeSave),
+            &mut shared,
+        );
+        assert!(shared.error_text().contains("Invalid mode name"));
+        let _ = modes.update(
+            Message::ModesTab(super::modes_tab::Message::ModeName("tall".to_string())),
+            &mut shared,
+        );
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let mut tools = Settings {
+            tab: SettingsTab::Tools,
+            ..Settings::default()
+        };
+        let _ = tools.update(
+            Message::ToolsTab(super::tools_tab::Message::RepoSave),
+            &mut shared,
+        );
+        assert!(shared.error_text().contains("Invalid repository name"));
+        let _ = tools.update(
+            Message::ToolsTab(super::tools_tab::Message::RepoName("Map".to_string())),
+            &mut shared,
+        );
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let mut advanced = settings_with(Profile::default());
+        advanced.tab = SettingsTab::Advanced;
+        advanced.data.advanced_json = text_editor::Content::with_text("{");
+        let _ = advanced.update(
+            Message::AdvancedTab(super::advanced_tab::Message::AdvancedValidate),
+            &mut shared,
+        );
+        assert!(shared.error_text().contains("Invalid JSON"));
+        let _ = advanced.update(
+            Message::AdvancedTab(super::advanced_tab::Message::AdvancedAction(
+                text_editor::Action::Edit(text_editor::Edit::Insert('}')),
+            )),
+            &mut shared,
+        );
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+    }
+
+    #[test]
+    fn failed_save_error_wording_does_not_claim_the_change_was_saved() {
+        for (label, expected) in [
+            ("Profile saved.", "Could not save profile: rejected"),
+            (
+                "Profile saved; instances reloaded.",
+                "Could not save profile: rejected",
+            ),
+            (
+                "Profile colour saved.",
+                "Could not save profile colour: rejected",
+            ),
+            ("Mode saved.", "Could not save mode: rejected"),
+            ("Custom bind saved.", "Could not save custom bind: rejected"),
+            (
+                "Profile JSON saved.",
+                "Could not save profile JSON: rejected",
+            ),
+            (
+                "World cleanup settings saved.",
+                "Could not save world cleanup settings: rejected",
+            ),
+            (
+                "Projector settings saved.",
+                "Could not save projector settings: rejected",
+            ),
+            (
+                "Game monitor saved.",
+                "Could not save game monitor: rejected",
+            ),
+        ] {
+            let mut settings = settings_with(Profile::default());
+            let mut shared = Shared::default();
+            let _ = settings.update(
+                Message::Done {
+                    label: label.to_string(),
+                    action: "profiles.save".to_string(),
+                    tab: SettingsTab::Profile,
+                    reload: Reload::Settings,
+                    result: Err(rejected()),
+                },
+                &mut shared,
+            );
+            let errors = shared.error_text();
+            assert_eq!(errors, expected, "label: {label}");
+            assert!(
+                !errors.to_lowercase().contains("saved"),
+                "failure must not claim the change was saved for {label}: {errors}"
+            );
+        }
     }
 }
