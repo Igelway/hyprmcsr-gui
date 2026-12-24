@@ -273,63 +273,23 @@ impl Profile {
         warnings
     }
 
-    /// Profile created by the daemon/GUI wizard: an editable `normal` mode at
-    /// `fullscreen` as the fallback, without other preset modes or mode binds.
-    /// The user changes or adds modes in the GUI Modes tab or Advanced. The CLI
-    /// setup keeps using [`Profile::template`] for reference parity.
+    /// The built-in template used by fresh-install boots, `profiles.create`
+    /// without a base profile and the CLI setup. It carries only the default
+    /// modes and hotkeys plus the managed Minecraft/Observe/wrapper defaults;
+    /// no personal paths, projector setups, monitor layouts or commands.
     ///
-    /// The wrapper is managed by default (like [`Profile::template`]), because
-    /// without it the instance may keep a stale wrapper for another profile and
-    /// a running Minecraft window cannot be detected. Profiles that explicitly
-    /// set `autoReplaceWrapperCommand.enabled = false` stay manual and are left
+    /// The wrapper is managed by default, because without it the instance may
+    /// keep a stale wrapper for another profile and a running Minecraft window
+    /// cannot be detected. Profiles that explicitly set
+    /// `autoReplaceWrapperCommand.enabled = false` stay manual and are left
     /// untouched (see [`crate::prism::wrapper_plan`]).
-    pub fn minimal() -> Self {
-        let mut modes = BTreeMap::new();
-        modes.insert(
-            "normal".to_string(),
-            ModeConfig {
-                size: Some("fullscreen".to_string()),
-                ..ModeConfig::default()
-            },
-        );
-        Self {
-            mode_switch: ModeSwitch {
-                default: ModeConfig {
-                    size: Some("fullscreen".to_string()),
-                    ..ModeConfig::default()
-                },
-                modes,
-                extra: BTreeMap::new(),
-            },
-            minecraft: Minecraft {
-                window_class_regex: Some("Minecraft".to_string()),
-                window_title_regex: Some("Minecraft".to_string()),
-                observe_state: Some(ObserveState {
-                    enabled: Some(true),
-                    extra: BTreeMap::new(),
-                }),
-                prism_launcher: Some(PrismLauncher {
-                    auto_replace_wrapper_command: Some(AutoReplaceWrapper {
-                        enabled: Some(true),
-                        inner_command: None,
-                        extra: BTreeMap::new(),
-                    }),
-                    ..PrismLauncher::default()
-                }),
-                ..Minecraft::default()
-            },
-            auto_destroy_on_exit: Some(true),
-            ..Profile::default()
-        }
-    }
-
     pub fn template() -> Self {
         let mut modes = BTreeMap::new();
         modes.insert("normal".to_string(), ModeConfig::default());
         modes.insert(
             "tall".to_string(),
             ModeConfig {
-                size: Some("350x750".to_string()),
+                size: Some("350x1080".to_string()),
                 ..ModeConfig::default()
             },
         );
@@ -337,29 +297,32 @@ impl Profile {
             "boat-eye".to_string(),
             ModeConfig {
                 size: Some("384x16384".to_string()),
-                sensitivity: Some(Sensitivity::Text("-0.9375".to_string())),
+                sensitivity: Some(Sensitivity::Number(
+                    serde_json::Number::from_f64(-0.96875).expect("finite sensitivity"),
+                )),
+                virtual_output: Some(true),
                 ..ModeConfig::default()
             },
         );
         modes.insert(
             "wide".to_string(),
             ModeConfig {
-                size: Some("1920x420".to_string()),
+                size: Some("1920x300".to_string()),
                 ..ModeConfig::default()
             },
         );
 
         let mut mode_keys = BTreeMap::new();
-        mode_keys.insert("tall".to_string(), ",H".to_string());
-        mode_keys.insert("boat-eye".to_string(), ",J".to_string());
-        mode_keys.insert("wide".to_string(), ",Z".to_string());
+        mode_keys.insert("tall".to_string(), ",XF86Launch7".to_string());
+        mode_keys.insert("boat-eye".to_string(), ",XF86Launch8".to_string());
+        mode_keys.insert("wide".to_string(), ",XF86Launch9".to_string());
 
         Self {
             on_start: Vec::new(),
             on_destroy: Vec::new(),
             on_toggle_binds: Vec::new(),
             binds: Binds {
-                toggle_binds: Some(",HOME".to_string()),
+                toggle_binds: Some(",F9".to_string()),
                 mode_switch: mode_keys,
                 custom: BTreeMap::new(),
                 extra: BTreeMap::new(),
@@ -367,7 +330,7 @@ impl Profile {
             mode_switch: ModeSwitch {
                 default: ModeConfig {
                     size: Some("fullscreen".to_string()),
-                    sensitivity: Some(Sensitivity::Text("0.0".to_string())),
+                    sensitivity: Some(Sensitivity::Text("-0.895".to_string())),
                     ..ModeConfig::default()
                 },
                 modes,
@@ -2528,30 +2491,47 @@ mod tests {
     }
 
     #[test]
-    fn minimal_profile_has_editable_normal_fullscreen_mode() {
-        let profile = Profile::minimal();
+    fn template_has_user_default_modes_and_hotkeys() {
+        let profile = Profile::template();
+        let value = serde_json::to_value(&profile).unwrap();
+        assert_eq!(value["modeSwitch"]["default"]["size"], "fullscreen");
+        assert_eq!(value["modeSwitch"]["default"]["sensitivity"], "-0.895");
+        assert!(value["modeSwitch"]["default"]["sensitivity"].is_string());
+        let modes = &value["modeSwitch"]["modes"];
+        assert_eq!(modes["normal"], serde_json::json!({}));
+        assert_eq!(modes["tall"], serde_json::json!({ "size": "350x1080" }));
+        assert_eq!(modes["wide"], serde_json::json!({ "size": "1920x300" }));
         assert_eq!(
-            profile
-                .mode_switch
-                .modes
-                .get("normal")
-                .and_then(|mode| mode.size.as_deref()),
-            Some("fullscreen")
+            modes["boat-eye"],
+            serde_json::json!({
+                "size": "384x16384",
+                "sensitivity": -0.96875,
+                "virtualOutput": true
+            })
         );
+        assert!(modes["boat-eye"]["sensitivity"].is_number());
         assert_eq!(
-            profile.mode_switch.default.size.as_deref(),
-            Some("fullscreen")
+            value["binds"]["modeSwitch"],
+            serde_json::json!({
+                "tall": ",XF86Launch7",
+                "boat-eye": ",XF86Launch8",
+                "wide": ",XF86Launch9"
+            })
         );
-        assert_eq!(profile.mode_switch.modes.len(), 1);
+        assert_eq!(value["binds"]["toggleBinds"], ",F9");
+        assert!(value.get("projector").is_none());
+        assert!(value.get("monitors").is_none());
+        assert!(value.get("color").is_none());
+        assert!(value.get("onStart").is_none());
+        assert!(value.get("onDestroy").is_none());
+        assert!(value.get("onToggleBinds").is_none());
         assert_eq!(
             crate::modes::resolved_mode(&profile, "normal")
                 .size
                 .as_deref(),
             Some("fullscreen"),
-            "toggling a mode off must resolve normal to fullscreen"
+            "normal inherits the fullscreen default"
         );
-        assert!(profile.binds.mode_switch.is_empty());
-        assert!(profile.binds.toggle_binds.is_none());
         assert_eq!(
             profile
                 .minecraft
@@ -2574,7 +2554,7 @@ mod tests {
             ..Env::default()
         };
         let paths = Paths::discover(None, env).unwrap();
-        let mut profile = Profile::minimal();
+        let mut profile = Profile::template();
         profile
             .minecraft
             .prism_launcher

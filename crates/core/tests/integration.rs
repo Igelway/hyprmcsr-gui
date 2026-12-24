@@ -172,6 +172,13 @@ exit 0
     let mut profile = Profile::template();
     profile.mode_switch.default.size = Some("800x600".into());
     profile.mode_switch.default.sensitivity = Some(Sensitivity::Text("0.5".into()));
+    profile.mode_switch.modes.get_mut("tall").unwrap().size = Some("350x750".into());
+    profile
+        .mode_switch
+        .modes
+        .get_mut("boat-eye")
+        .unwrap()
+        .virtual_output = None;
     profile.binds.mode_switch.insert("tall".into(), ",H".into());
     profile.binds.toggle_binds = Some(",HOME".into());
     profile.minecraft.prism_launcher = Some(config::PrismLauncher {
@@ -205,7 +212,7 @@ fn hermes_state(root: &Path, raw: &str) {
     fs::write(root.join("hermes/state.json"), raw).unwrap();
 }
 
-fn minimal_prism_fixture(profile_setup: impl FnOnce(&mut Profile)) -> (Fixture, PathBuf) {
+fn prism_fixture(profile_setup: impl FnOnce(&mut Profile)) -> (Fixture, PathBuf) {
     let fixture = fixture(|_| {});
     write_executable(
         &fixture._dir.path().join("bin").join("pgrep"),
@@ -219,7 +226,7 @@ fn minimal_prism_fixture(profile_setup: impl FnOnce(&mut Profile)) -> (Fixture, 
         "[General]\nInstanceType=OneSix\nname=1.16.1\nWrapperCommand=/old/hyprmcsr -h default instance-wrapper\n",
     )
     .unwrap();
-    let mut profile = Profile::minimal();
+    let mut profile = Profile::template();
     let launcher = profile.minecraft.prism_launcher.as_mut().unwrap();
     launcher.prism_prefix = Some(prism.display().to_string());
     launcher.instance_id = Some("1.16.1".into());
@@ -794,9 +801,9 @@ fn session_start_reloads_the_kanata_setup_and_hash_from_disk() {
 }
 
 #[test]
-fn minimal_prism_profile_configures_wrapper_on_session_start() {
+fn prism_profile_configures_wrapper_on_session_start() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let (fixture, instance_dir) = minimal_prism_fixture(|_| {});
+    let (fixture, instance_dir) = prism_fixture(|_| {});
     let profile = config::load_profile(&fixture.paths).unwrap();
     let hypr = Hyprland::process();
     let store = StateStore::from_paths(&fixture.paths);
@@ -825,7 +832,7 @@ fn minimal_prism_profile_configures_wrapper_on_session_start() {
 #[test]
 fn quick_launch_configures_prism_wrapper_before_starting() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let (fixture, instance_dir) = minimal_prism_fixture(|_| {});
+    let (fixture, instance_dir) = prism_fixture(|_| {});
     let profile = config::load_profile(&fixture.paths).unwrap();
     let mut engine = Engine::new(fixture.paths.clone(), profile, Hyprland::process());
     let report = session::launch_minecraft_session(&mut engine, true).unwrap();
@@ -842,7 +849,7 @@ fn quick_launch_configures_prism_wrapper_before_starting() {
 #[test]
 fn quick_launch_reports_running_prism_warning() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let (fixture, instance_dir) = minimal_prism_fixture(|_| {});
+    let (fixture, instance_dir) = prism_fixture(|_| {});
     fs::write(
         fixture._dir.path().join("clients.json"),
         r#"[{"address":"0x9","pid":7,"class":"org.prismlauncher.PrismLauncher","title":"Prism Launcher","monitor":0}]"#,

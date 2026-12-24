@@ -614,6 +614,9 @@ pub(crate) fn save_config_value(
     tab: SettingsTab,
     reload: Reload,
 ) -> Task<app::Message> {
+    if shared.no_profile() {
+        return Task::none();
+    }
     if shared.locked() {
         return shared.warn_settings(
             tab,
@@ -839,6 +842,40 @@ fn done_failure_title(label: &str, err: &CallError) -> String {
         }
         None => format!("{base} failed: {}", err.summary()),
     }
+}
+
+fn allowed_without_profile(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::SwitchTab(_)
+            | Message::Refresh
+            | Message::ConfirmRefresh
+            | Message::Close
+            | Message::CloseSave
+            | Message::CloseDiscard
+            | Message::CloseCancel
+            | Message::ConfirmCancel
+            | Message::NoticeDismiss(_)
+            | Message::NoticeToggle(_)
+            | Message::NoticeHover(_, _)
+            | Message::Copy(_)
+            | Message::ConfigLoaded { .. }
+            | Message::InstancesLoaded(_)
+            | Message::BindsLoaded(_)
+            | Message::MonitorsLoaded(_)
+            | Message::AudioLoaded(_)
+            | Message::VersionLoaded(_)
+            | Message::LogLoaded(_)
+            | Message::Done { .. }
+    ) || matches!(
+        message,
+        Message::ProfileTab(
+            profile_tab::Message::NewProfileName(_)
+                | profile_tab::Message::CreateProfile
+                | profile_tab::Message::ProfileCreated { .. }
+                | profile_tab::Message::DuplicateName(_)
+        )
+    )
 }
 
 impl Settings {
@@ -1153,6 +1190,9 @@ impl Settings {
     fn reload_settings(&mut self, shared: &mut Shared) -> Task<app::Message> {
         shared.notices.clear_tab_notices();
         self.data.confirm = None;
+        if shared.no_profile() {
+            return app::profiles_task();
+        }
         self.input_tab.request_refresh(&mut self.data);
         Task::batch([app::core_tasks(&shared.profile), tasks(&shared.profile)])
     }
@@ -1167,11 +1207,17 @@ impl Settings {
         }
         clear_reload_feedback(&message, shared);
         resolve_field_feedback(&message, shared);
+        if shared.no_profile() && !allowed_without_profile(&message) {
+            return Task::none();
+        }
 
         match message {
             Message::SwitchTab(tab) => {
                 shared.notices.clear_tab_notices();
                 self.tab = tab;
+                if shared.no_profile() {
+                    return Task::none();
+                }
                 match tab {
                     SettingsTab::Monitors => monitors_tab::load_task(&shared.profile),
                     SettingsTab::Input => input_tab::load_task(&shared.profile),
@@ -1250,6 +1296,10 @@ impl Settings {
                 if profile != shared.profile {
                     return Task::none();
                 }
+                if shared.no_profile() {
+                    shared.busy = false;
+                    return Task::none();
+                }
                 let preserve_drafts = std::mem::take(&mut self.preserve_config_drafts);
                 match result {
                     Ok(detail) => {
@@ -1285,6 +1335,7 @@ impl Settings {
                 }
             }
             Message::InstancesLoaded(result) => match result {
+                _ if shared.no_profile() => Task::none(),
                 Ok(instances) => {
                     shared.resolve(Origin::Settings, "settings.instances");
                     self.profile_tab.load(instances);
@@ -1299,6 +1350,7 @@ impl Settings {
                 ),
             },
             Message::BindsLoaded(result) => match result {
+                _ if shared.no_profile() => Task::none(),
                 Ok(binds) => {
                     shared.resolve(Origin::Settings, "settings.binds");
                     shared
@@ -1321,6 +1373,7 @@ impl Settings {
                 ),
             },
             Message::MonitorsLoaded(result) => match result {
+                _ if shared.no_profile() => Task::none(),
                 Ok(data) => {
                     shared.resolve(Origin::Settings, "settings.monitors");
                     shared
@@ -1343,6 +1396,9 @@ impl Settings {
                 ),
             },
             Message::AudioLoaded(result) => {
+                if shared.no_profile() {
+                    return Task::none();
+                }
                 match result {
                     Ok(value) => {
                         shared.resolve(Origin::Settings, "settings.audio");
@@ -1381,6 +1437,9 @@ impl Settings {
                 Task::none()
             }
             Message::LogLoaded(result) => {
+                if shared.no_profile() {
+                    return Task::none();
+                }
                 match result {
                     Ok(value) => {
                         shared.resolve(Origin::Settings, "settings.log");
@@ -1418,8 +1477,14 @@ impl Settings {
                             } else {
                                 Place::Toast
                             };
+                        let profile_deleted = action == "profiles.delete";
                         shared.notify(Level::Success, Origin::Settings, place, action, label, None);
-                        if close_matched {
+                        if profile_deleted {
+                            // The deleted profile is no longer loadable; list
+                            // profiles so the app switches to the remaining
+                            // default/first profile or the no-profile state.
+                            app::profiles_task()
+                        } else if close_matched {
                             self.advance_close_save(true, shared)
                         } else if self.close_saving() {
                             // A save that was already in flight when the dialog
@@ -1547,9 +1612,13 @@ impl Settings {
                 .into();
             profile_line = profile_line.push(dot);
         }
-        let profile_label: Element<'_, Message> = t_muted(format!("Profile: {}", shared.profile))
-            .size(12)
-            .into();
+        let profile_label: Element<'_, Message> = if shared.no_profile() {
+            t_muted("No profile yet").size(12).into()
+        } else {
+            t_muted(format!("Profile: {}", shared.profile))
+                .size(12)
+                .into()
+        };
         profile_line = profile_line.push(profile_label);
 
         let header = row![
@@ -1593,7 +1662,10 @@ impl Settings {
             .map(|data| data.monitors.as_slice())
             .unwrap_or(&[]);
 
-        let body: Element<'_, Message> = if shared.locked()
+        let body: Element<'_, Message> = if shared.no_profile() && self.tab != SettingsTab::Profile
+        {
+            no_profile_panel()
+        } else if shared.locked()
             && self.tab != SettingsTab::System
             && self.tab != SettingsTab::Profile
         {
@@ -1784,6 +1856,24 @@ fn tab_names(tabs: &[SettingsTab]) -> String {
             format!("{} and {}", rest.join(", "), last)
         }
     }
+}
+
+fn no_profile_panel() -> Element<'static, Message> {
+    container(
+        column![
+            text("No profile yet").size(18),
+            t_muted("Create your first profile in the Profile tab before editing settings.")
+                .size(13),
+            button(text("Open Profile tab"))
+                .on_press(Message::SwitchTab(SettingsTab::Profile))
+                .style(style::secondary_button),
+        ]
+        .spacing(10),
+    )
+    .padding(20)
+    .width(Fill)
+    .style(style::banner_lock)
+    .into()
 }
 
 fn lock_panel() -> Element<'static, Message> {
@@ -4109,5 +4199,40 @@ mod tests {
                 "failure must not claim the change was saved for {label}: {errors}"
             );
         }
+    }
+
+    #[test]
+    fn no_profile_settings_ignores_missing_profile_errors_and_saves() {
+        let mut settings = Settings::new();
+        let mut shared = Shared {
+            profile: "default".to_string(),
+            profiles_loaded: true,
+            ..Shared::default()
+        };
+
+        let _ = settings.update(
+            Message::ConfigLoaded {
+                profile: "default".to_string(),
+                result: Err(CallError::message(
+                    "failed to read default.profile.json: No such file",
+                )),
+            },
+            &mut shared,
+        );
+        assert!(shared.error_text().is_empty(), "{}", shared.error_text());
+
+        let _ = super::save_config_value(
+            &mut shared,
+            json!({ "modeSwitch": {} }),
+            "Profile saved.",
+            "profiles.save",
+            SettingsTab::Profile,
+            Reload::Config,
+        );
+        assert!(
+            !shared.busy,
+            "no-profile settings must not send a config.replace with a missing profile"
+        );
+        assert!(shared.error_text().is_empty());
     }
 }

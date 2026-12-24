@@ -123,9 +123,13 @@ file and leaves the old file in place.
 |---|---|
 | `$CONFIG_ROOT/.default-profile` | GUI default profile name (see `profiles.default`) |
 | `$CONFIG_ROOT/gui.json` | GUI-local window/settings state (see below) |
+| `$CONFIG_ROOT/.profiles-initialized` | Marker written after the first profile bootstrap |
 
-This file is a convenience for the GUI. It is not a new profile key and the
-Bash reference ignores it.
+The first daemon/GUI start on an empty config creates `default.profile.json`
+from the built-in template and marks the config root initialized. The marker
+stays behind when the user later deletes every profile, so the deleted default
+is not recreated. These files are GUI metadata, not profile keys; the Bash
+reference ignores them.
 
 ### GUI settings (`gui.json`)
 
@@ -200,8 +204,8 @@ current contract.
   "onToggleBinds": [ Command, ... ],
 
   "binds": {
-    "toggleBinds": ",HOME",            // optional key spec
-    "modeSwitch": { "tall": ",H", "boat-eye": ",J" },
+    "toggleBinds": ",F9",              // optional key spec
+    "modeSwitch": { "tall": ",XF86Launch7", "boat-eye": ",XF86Launch8", "wide": ",XF86Launch9" },
     "custom": {
       ",F1": "notify-send hi",
       ",F2": ["cmd1", "cmd2"]
@@ -224,8 +228,9 @@ current contract.
     },
     "modes": {
       "normal": {},
-      "tall": { "size": "350x750" },
-      "boat-eye": { "size": "384x16384", "sensitivity": -0.9375 }
+      "tall": { "size": "350x1080" },
+      "wide": { "size": "1920x300" },
+      "boat-eye": { "size": "384x16384", "sensitivity": -0.96875, "virtualOutput": true }
     }
   },
 
@@ -1118,11 +1123,13 @@ a virtual output is used without `obs-gamecapture` in the wrapper (see
   `~` is expanded.
 - Wrapper source: `prismLauncher.autoReplaceWrapperCommand.enabled` first; if
   false, `prismWrapperCommand.autoReplace`. `prismWrapperCommand` instance ids
-  are used only in the deprecated path. New profiles created without a base
-  profile (`Profile::minimal`) default to `enabled: true`; profiles that omit
-  the block or set `enabled: false` keep manual wrapper configuration and are
-  not modified. Profiles created without a base profile also include an
-  editable `normal` mode with `size: "fullscreen"` as the fallback.
+  are used only in the deprecated path. Fresh-install defaults and profiles
+  created without a base profile (`Profile::template`) set `enabled: true`;
+  profiles that omit the block or set `enabled: false` keep manual wrapper
+  configuration and are not modified. The template includes `normal`
+  (inheriting the `fullscreen` default), `tall`, `wide` and `boat-eye` (with
+  `virtualOutput: true`) plus the default mode and toggle hotkeys. Everything
+  else is editable or deletable like any ordinary profile.
 
 ### MCSR Launcher backend (`launcher`, `mcsrLauncher`)
 

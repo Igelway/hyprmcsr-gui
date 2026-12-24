@@ -57,7 +57,7 @@ must derive “phase” from state, never assume Hermes gives it.
 | `detect_source` (`:177-193`) | `hermes-*.jar` (excluding `hermes-core*`) makes Hermes authoritative; else `state.json`; else legacy file. |
 | `has_hermes_jar` (`:195-203`) | Hermes detection over `mods/`. |
 | `legacy_transition` (`:124-139`) | `wall` → normal/off/centre; `generating,0` → normal/on; pause/screen → centre cursor. |
-| `docs/CONFIG.md:171-172` | `tall` = 350×750; `boat-eye` = 384×16384 with `sensitivity: -0.9375`. |
+| `docs/CONFIG.md:171-172` | `tall` = 350×1080 in the default template (350×750 also common); `boat-eye` = 384×16384 with `sensitivity: -0.96875`. |
 
 The observer watches the Minecraft root
 and drives these transitions. Its outputs are **mode changes and bind toggles**,

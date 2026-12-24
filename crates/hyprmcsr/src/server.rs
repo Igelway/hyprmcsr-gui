@@ -246,6 +246,10 @@ pub async fn serve(paths: Paths) -> Result<Exit> {
     let pid = std::process::id();
     let _ = config::atomic_write(&paths.pid_path(), format!("{pid}\n").as_bytes());
 
+    if let Err(err) = profiles::bootstrap_fresh_install(&paths) {
+        warn!(%err, "could not initialize the default profile on a fresh install");
+    }
+
     let profile = match config::load_profile(&paths) {
         Ok(profile) => profile,
         Err(err) => {

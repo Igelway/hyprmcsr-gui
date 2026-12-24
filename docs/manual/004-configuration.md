@@ -40,7 +40,9 @@ through the daemon; it preserves unknown top-level fields.
 
 - Located at `$CONFIG_ROOT/<profile>.profile.json`, for example
   `default.profile.json`.
-- Created by `hyprmcsr setup` or by the GUI.
+- Created by `hyprmcsr setup`; on a fresh GUI start the `default` profile is
+  created automatically from the built-in template (and further profiles can be
+  created in the GUI Profile tab).
 - Unknown fields are preserved at every object level. Deprecated fields are
   still accepted and produce a validation warning.
 

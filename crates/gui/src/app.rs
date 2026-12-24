@@ -21,6 +21,9 @@ pub struct Shared {
     pub gui: GuiSettings,
     pub settings_width: f32,
     pub profiles: Vec<ProfileEntry>,
+    /// Whether the initial `profiles.list` response has arrived. Before that,
+    /// an empty `profiles` list only means "not loaded yet".
+    pub profiles_loaded: bool,
     pub profile: String,
     pub status: Option<Status>,
     pub jars: Option<JarsInfo>,
@@ -48,6 +51,18 @@ fn projector_place(editor_open: bool) -> Place {
 impl Shared {
     pub fn locked(&self) -> bool {
         self.status.as_ref().map(Status::running).unwrap_or(false)
+    }
+
+    /// True once the profile list loaded and turned out to be empty. Fresh
+    /// installs start here: there is no active profile to call RPCs for.
+    pub fn no_profile(&self) -> bool {
+        self.profiles_loaded && self.profiles.is_empty()
+    }
+
+    /// True when the selected profile is known to exist. Profile-bound RPCs
+    /// must not run before this is true.
+    pub fn profile_ready(&self) -> bool {
+        self.profiles_loaded && self.profiles.iter().any(|entry| entry.name == self.profile)
     }
 
     pub fn persist_gui(&mut self) {
@@ -689,12 +704,9 @@ impl App {
             ..Self::default()
         };
 
-        let task = Task::batch([
-            open.map(Message::WindowOpened),
-            profiles_task(),
-            status_task(&app.shared.profile),
-            jars_task(&app.shared.profile),
-        ]);
+        // Load the profile list first: status/jars are profile-bound and must
+        // not start a daemon for a synthetic profile that does not exist yet.
+        let task = Task::batch([open.map(Message::WindowOpened), profiles_task()]);
         (app, task)
     }
 
@@ -858,7 +870,11 @@ impl App {
                 let (id, open) = window::open(settings);
                 self.settings_id = Some(id);
                 let open = open.map(Message::WindowOpened);
-                Task::batch([open, settings::tasks(&self.shared.profile)])
+                if self.shared.profile_ready() {
+                    Task::batch([open, settings::tasks(&self.shared.profile)])
+                } else {
+                    Task::batch([open])
+                }
             }
             Message::CloseSettings => match self.settings_id {
                 Some(id) => window::close(id),
@@ -892,17 +908,26 @@ impl App {
                 if self.shared.busy {
                     return Task::none();
                 }
+                if self.shared.no_profile() {
+                    return profiles_task();
+                }
+                if !self.shared.profile_ready() {
+                    return Task::none();
+                }
                 core_tasks(&self.shared.profile)
             }
             Message::Refresh => {
                 self.shared.notices.clear_tab_notices();
+                if self.shared.no_profile() || !self.shared.profile_ready() {
+                    return profiles_task();
+                }
                 Task::batch([
                     core_tasks(&self.shared.profile),
                     settings::tasks(&self.shared.profile),
                 ])
             }
             Message::RefreshInputAfterSession { profile } => {
-                if profile != self.shared.profile {
+                if profile != self.shared.profile || self.shared.no_profile() {
                     return Task::none();
                 }
                 self.settings
@@ -913,6 +938,7 @@ impl App {
                 Ok(response) => {
                     self.shared.resolve(Origin::Main, "profiles");
                     self.shared.profiles = response.profiles;
+                    self.shared.profiles_loaded = true;
                     if !self
                         .shared
                         .profiles
@@ -930,7 +956,21 @@ impl App {
                             return self.switch_profile(next);
                         }
                     }
-                    Task::none()
+                    if self.shared.no_profile() {
+                        self.shared.status = None;
+                        self.shared.jars = None;
+                        self.shared.busy = false;
+                        self.settings.reset_for_profile();
+                        return Task::none();
+                    }
+                    let mut tasks = vec![
+                        core_tasks(&self.shared.profile),
+                        jars_task(&self.shared.profile),
+                    ];
+                    if self.settings_id.is_some() {
+                        tasks.push(settings::tasks(&self.shared.profile));
+                    }
+                    Task::batch(tasks)
                 }
                 Err(err) => self.shared.fail_main(
                     Place::Toast,
@@ -939,49 +979,59 @@ impl App {
                     Some(err.details()),
                 ),
             },
-            Message::StatusLoaded(result) => match result {
-                Ok(status) => {
-                    let was_locked = self.shared.locked();
-                    self.shared.resolve(Origin::Main, "status");
-                    if status.window.exists == Some(true) || !status.running() {
-                        self.shared.minecraft_starting = None;
-                    }
-                    self.shared.status = Some(status);
-                    // A new session starts with the compact launcher folded:
-                    // tools only open on demand and fold back automatically.
-                    if !was_locked
-                        && self.shared.locked()
-                        && self.shared.gui.compact_main_window
-                        && self.shared.gui.quick_launch_bar == QuickLaunchBar::Expanded
-                    {
-                        self.shared.gui.quick_launch_bar = QuickLaunchBar::Collapsed;
-                        self.shared.gui.save();
-                    }
-                    Task::none()
+            Message::StatusLoaded(result) => {
+                if self.shared.no_profile() {
+                    return Task::none();
                 }
-                Err(err) => self.shared.fail_main(
-                    Place::Toast,
-                    "status",
-                    "Daemon unreachable.",
-                    Some(err.details()),
-                ),
-            },
-            Message::JarsLoaded(result) => match result {
-                Ok(jars) => {
-                    self.shared.resolve(Origin::Main, "jars");
-                    self.shared
-                        .notices
-                        .clear_place(Place::SettingsTab(SettingsTab::Tools));
-                    self.shared.jars = Some(jars);
-                    Task::none()
+                match result {
+                    Ok(status) => {
+                        let was_locked = self.shared.locked();
+                        self.shared.resolve(Origin::Main, "status");
+                        if status.window.exists == Some(true) || !status.running() {
+                            self.shared.minecraft_starting = None;
+                        }
+                        self.shared.status = Some(status);
+                        // A new session starts with the compact launcher folded:
+                        // tools only open on demand and fold back automatically.
+                        if !was_locked
+                            && self.shared.locked()
+                            && self.shared.gui.compact_main_window
+                            && self.shared.gui.quick_launch_bar == QuickLaunchBar::Expanded
+                        {
+                            self.shared.gui.quick_launch_bar = QuickLaunchBar::Collapsed;
+                            self.shared.gui.save();
+                        }
+                        Task::none()
+                    }
+                    Err(err) => self.shared.fail_main(
+                        Place::Toast,
+                        "status",
+                        "Daemon unreachable.",
+                        Some(err.details()),
+                    ),
                 }
-                Err(err) => self.shared.fail_main(
-                    Place::Toast,
-                    "jars",
-                    "Could not load tools.",
-                    Some(err.details()),
-                ),
-            },
+            }
+            Message::JarsLoaded(result) => {
+                if self.shared.no_profile() {
+                    return Task::none();
+                }
+                match result {
+                    Ok(jars) => {
+                        self.shared.resolve(Origin::Main, "jars");
+                        self.shared
+                            .notices
+                            .clear_place(Place::SettingsTab(SettingsTab::Tools));
+                        self.shared.jars = Some(jars);
+                        Task::none()
+                    }
+                    Err(err) => self.shared.fail_main(
+                        Place::Toast,
+                        "jars",
+                        "Could not load tools.",
+                        Some(err.details()),
+                    ),
+                }
+            }
             Message::SetFloatWindow(value) => {
                 self.shared.gui.float_window = value;
                 self.shared.gui.save();
@@ -2002,5 +2052,200 @@ mod tests {
             app.shared.error_text()
         );
         assert!(app.shared.error_text().contains("Main error stays."));
+    }
+
+    fn no_profile_app() -> App {
+        let mut app = App::default();
+        app.shared.profile = "default".to_string();
+        let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
+            profiles: Vec::new(),
+            default: Some("default".to_string()),
+        })));
+        app
+    }
+
+    #[test]
+    fn no_profile_after_deleting_all_profiles_has_stopped_state() {
+        let app = no_profile_app();
+        assert_eq!(main_screen::status_heading(&app.shared), "Stopped");
+        assert!(app.shared.no_profile());
+        assert!(app.shared.status.is_none());
+    }
+
+    #[test]
+    fn no_profile_after_deleting_all_profiles_opens_settings_without_errors_or_rpcs() {
+        let mut app = no_profile_app();
+
+        let _ = app.update(Message::OpenSettings);
+        assert!(app.settings_id.is_some(), "settings must still open");
+        assert!(
+            app.shared
+                .notices
+                .in_window(Origin::Settings)
+                .next()
+                .is_none(),
+            "settings opened with a notice: {}",
+            app.shared.error_text()
+        );
+
+        let _ = app.update(Message::Settings(settings::Message::ConfigLoaded {
+            profile: "default".to_string(),
+            result: Err(CallError::message(
+                "failed to read default.profile.json: No such file",
+            )),
+        }));
+        assert!(
+            app.shared.error_text().is_empty(),
+            "missing profile surfaced as an error: {}",
+            app.shared.error_text()
+        );
+        assert!(!app.shared.busy);
+
+        let _ = app.update(Message::Settings(settings::Message::ProfileTab(
+            settings::profile_tab::Message::DuplicateProfile,
+        )));
+        assert!(
+            !app.shared.busy,
+            "no-profile settings must not send a duplicate RPC for a missing profile"
+        );
+        let _ = app.update(Message::Main(main_screen::Message::StartSession));
+        assert!(
+            !app.shared.busy,
+            "no-profile main must not start a session for a missing profile"
+        );
+        assert!(app.shared.error_text().is_empty());
+    }
+
+    #[test]
+    fn creating_the_first_profile_leaves_the_empty_state_and_loads_normally() {
+        let mut app = no_profile_app();
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::Settings(settings::Message::ProfileTab(
+            settings::profile_tab::Message::NewProfileName("solo".to_string()),
+        )));
+        let _ = app.update(Message::Settings(settings::Message::ProfileTab(
+            settings::profile_tab::Message::CreateProfile,
+        )));
+        assert!(app.shared.busy, "create request should be in flight");
+        assert!(!app.shared.profile.is_empty());
+
+        let _ = app.update(Message::Settings(settings::Message::ProfileTab(
+            settings::profile_tab::Message::ProfileCreated {
+                name: "solo".to_string(),
+                result: Ok(hyprmcsr_core::protocol::ProfilePath {
+                    name: "solo".to_string(),
+                    path: "/tmp/hyprmcsr/solo.profile.json".to_string(),
+                }),
+            },
+        )));
+        assert!(!app.shared.busy);
+        assert!(app.shared.notice_text().contains("created"));
+        // The real app runs the returned task; unit tests execute it directly.
+        let _ = app.update(Message::SwitchProfile("solo".to_string()));
+        assert_eq!(app.shared.profile, "solo");
+
+        let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
+            profiles: vec![ProfileEntry {
+                name: "solo".to_string(),
+                path: "/tmp/hyprmcsr/solo.profile.json".to_string(),
+                is_current: true,
+                is_default: false,
+                valid: true,
+                color: None,
+            }],
+            default: None,
+        })));
+        assert!(!app.shared.no_profile());
+        let _ = app.update(Message::StatusLoaded(Ok(status_with(
+            hyprmcsr_core::protocol::SessionStatus::Stopped,
+        ))));
+        assert_eq!(main_screen::status_heading(&app.shared), "Stopped");
+        assert!(app.shared.error_text().is_empty());
+    }
+
+    #[test]
+    fn fresh_install_default_profile_lands_in_normal_stopped_state() {
+        let mut app = App::default();
+        app.shared.profile = "default".to_string();
+        let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
+            profiles: vec![ProfileEntry {
+                name: "default".to_string(),
+                path: "/tmp/hyprmcsr/default.profile.json".to_string(),
+                is_current: true,
+                is_default: true,
+                valid: true,
+                color: None,
+            }],
+            default: Some("default".to_string()),
+        })));
+        assert!(!app.shared.no_profile());
+        assert!(app.shared.profile_ready());
+        let _ = app.update(Message::StatusLoaded(Ok(status_with(
+            hyprmcsr_core::protocol::SessionStatus::Stopped,
+        ))));
+        assert_eq!(main_screen::status_heading(&app.shared), "Stopped");
+        assert_eq!(app.shared.profile, "default");
+
+        let _ = app.update(Message::OpenSettings);
+        assert!(app.settings_id.is_some());
+        assert!(app.shared.error_text().is_empty());
+    }
+
+    #[test]
+    fn deleting_the_last_profile_enters_the_clean_empty_state() {
+        let mut app = App::default();
+        app.shared.profile = "default".to_string();
+        let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
+            profiles: vec![ProfileEntry {
+                name: "default".to_string(),
+                path: "/tmp/hyprmcsr/default.profile.json".to_string(),
+                is_current: true,
+                is_default: true,
+                valid: true,
+                color: None,
+            }],
+            default: Some("default".to_string()),
+        })));
+        let _ = app.update(Message::StatusLoaded(Ok(status_with(
+            hyprmcsr_core::protocol::SessionStatus::Stopped,
+        ))));
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::Settings(settings::Message::ProfileTab(
+            settings::profile_tab::Message::RequestDeleteProfile,
+        )));
+        let _ = app.update(Message::Settings(settings::Message::ProfileTab(
+            settings::profile_tab::Message::ConfirmDeleteProfile,
+        )));
+        assert!(app.shared.busy);
+        let _ = app.update(Message::Settings(settings::Message::Done {
+            label: "Profile deleted.".to_string(),
+            action: "profiles.delete".to_string(),
+            tab: SettingsTab::Profile,
+            reload: settings::Reload::Settings,
+            result: Ok(()),
+        }));
+        assert!(!app.shared.busy);
+        assert!(app.shared.notice_text().contains("deleted"));
+
+        let _ = app.update(Message::ProfilesLoaded(Ok(data::Profiles {
+            profiles: Vec::new(),
+            default: Some("default".to_string()),
+        })));
+        assert!(app.shared.no_profile());
+        assert!(app.shared.status.is_none());
+        assert!(app.shared.jars.is_none());
+        assert_eq!(main_screen::status_heading(&app.shared), "Stopped");
+        assert!(
+            app.shared.error_text().is_empty(),
+            "{}",
+            app.shared.error_text()
+        );
+        assert!(
+            app.shared
+                .notices
+                .in_window(Origin::Settings)
+                .all(|notice| notice.level != Level::Error),
+            "delete must not leave a settings error"
+        );
     }
 }

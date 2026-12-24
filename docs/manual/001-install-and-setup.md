@@ -141,11 +141,13 @@ hyprmcsr -h default setup
   template.
 - `--force` rewrites without asking first.
 
-The GUI can also create, duplicate, select and delete profiles in its **Profile**
-tab. Profiles created there start from a minimal profile with an editable
-`normal` mode (`fullscreen`) and no other preset modes; change it or add modes
-in the GUI Modes tab or the profile JSON. The Profile tab has a **Detect**
-action for the MCSR base folder and entry point.
+The GUI creates a `default` profile automatically from the built-in template
+on a fresh first start (normal/fullscreen default, `tall`, `wide` and
+`boat-eye` modes with their hotkeys). The profile is a normal, editable and
+deletable profile. Further profiles created in the **Profile** tab start from
+the same template; change modes or bindings in the GUI Modes/Advanced tabs or
+the profile JSON. The Profile tab has a **Detect** action for the MCSR base
+folder and entry point.
 
 For MCSR Launcher, a start script used as the launch entry point must forward
 its arguments (`"$@"`); otherwise MCSR ignores `--launch`. On Linux, either use
