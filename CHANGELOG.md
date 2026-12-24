@@ -2,6 +2,43 @@
 
 All notable changes are documented here. Versions come from git tags.
 
+## [0.5.0] - 2026-12-24
+
+### Added
+
+- **projector:** Copy widget layout between modes (#196) (#209)
+- **projector:** Snap widget resize with alignment guides (#200) (#211)
+- **projector:** Copy projector layout from another profile (#197) (#210)
+- **gui:** Show audio splitter sink as dropdown (#217)
+- **gui:** Redesign projector setup and unify settings UI (#215)
+
+### Fixed
+
+- **gui:** Hover-aware compact collapse and top-left anchored resize (#206) (#207)
+- **gui:** Replace action glyphs with bundled icons (#165) (#208)
+- **projector:** Resolve flow lock tokens by uid after zone migration (#212) (#213)
+- **gui:** Unify toast notifications and error presentation (#201) (#214)
+- **kanata:** Do not require a uinput group for input setup (#216)
+- **gui:** Show virtual output status as derived, not a toggle (#222)
+- **session:** Enable binds on session start (#236)
+- **minecraft:** Configure wrapper for session and quick launch (#237)
+- **gui:** Cancel stale layout resizes and restore stopped window (#238)
+- **profile:** Add editable normal fullscreen mode to minimal profiles (#239)
+- **system:** Preserve world cleanup regex and validate keep (#240)
+- **validation:** Validate Hyprland bind specs for modes and custom binds (#241)
+- **kanata:** Validate Kanata keys consistently (#243)
+- **input:** Keep modifier keys from overwriting editor key fields (#245)
+- **settings:** Keep confirm actions visible with long prompts (#246)
+- **monitors:** Validate editor fields and reset only active layout (#247)
+- **input:** Confirm Kanata clear and refresh, default export path (#248)
+- **input:** Require explicit recording and protect remap dialog (#249)
+- **kanata:** Detect on-disk config changes and reload at session start (#250)
+- **gui:** Show binds and Kanata status in compact window (#251)
+- **gui:** Use Success toast label and show lock hint only when locked (#252)
+- **gui:** Clear stale settings banners and correct save error wording (#253)
+- **gui:** Confirm discarding drafts on settings refresh and reload (#254)
+- **gui:** Handle fresh install and create default profile (#257)
+
 ## [0.4.1] - 2026-12-16
 
 ### Fixed
