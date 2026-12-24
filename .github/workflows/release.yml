@@ -52,13 +52,29 @@ jobs:
           export HYPRMCSR_VERSION="${GITHUB_REF_NAME#v}"
           ./packaging/package.sh
 
+      - name: Resolve previous published release
+        id: previous
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          previous="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,isDraft,isPrerelease,publishedAt \
+            | jq -r --arg tag "$GITHUB_REF_NAME" \
+              '[.[] | select(.isDraft == false and .isPrerelease == false and .tagName != $tag)] | sort_by(.publishedAt) | reverse | .[0].tagName // empty')"
+          if [ -n "$previous" ]; then
+            echo "range=${previous}..${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "range=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate release notes
         uses: orhun/git-cliff-action@v4
         with:
           config: cliff.toml
-          args: --latest --strip header
+          args: --strip header --tag ${{ github.ref_name }} ${{ steps.previous.outputs.range }}
         env:
           OUTPUT: RELEASE_NOTES.md
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

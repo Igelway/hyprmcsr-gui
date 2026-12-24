@@ -51,7 +51,10 @@ commit as the tag; commit it and rerun. It then creates the annotated tag and
 pushes it. Pushing the tag starts `.github/workflows/release.yml`, which builds
 the packages and attaches them to a GitHub release. Both `CHANGELOG.md` and the
 release notes are generated with `git-cliff` from the Conventional Commits
-between tags (`cliff.toml`); there are no hand-written entries.
+between tags (`cliff.toml`); there are no hand-written entries. Release notes
+cover all commits since the previous published stable GitHub release, so a
+failed tag (for example a failed release check) does not hide its changes from
+the next published release.
 
 `just changelog` (without a version) regenerates `CHANGELOG.md` from the
 existing tags. Both recipes require `git-cliff` to be installed.
