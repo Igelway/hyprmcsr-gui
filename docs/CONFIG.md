@@ -61,9 +61,19 @@ message names the actual written path. Any other location is only used when
 you enter or pick it explicitly. **Clear list** asks for confirmation before
 clearing the draft, and **Refresh** reloads the saved config (asking before it
 discards unsaved Kanata changes). A previous managed config is copied to
-`hyprmcsr.kbd.bak` before it is replaced. Reading the setup — opening the Input
-tab, switching profiles, or seeding the starter list into the editor — never
-writes; only an explicit **Apply** replaces the file.
+`hyprmcsr.kbd.bak` before it is replaced, but only after the on-disk hash check
+passes. `kanata.status` returns `configHash` (SHA-256 of the shared file's exact
+bytes, including comments and unknown/raw constructs); the editor sends the
+hash it loaded back with `kanata.apply`. If the file changed on disk in the
+meantime, Apply is refused with the `Conflict` error
+(`Kanata config changed on disk since it was loaded; reload before saving`),
+leaving the file, any existing `.bak` and the draft untouched; **Reload from
+disk** then reloads the on-disk version (asking first before discarding unsaved
+Kanata changes). A session start also re-reads the shared config and refreshes
+the loaded setup/hash so external edits are not overwritten by a stale
+snapshot. Reading the setup — opening the Input tab, switching profiles, or
+seeding the starter list into the editor — never writes; only an explicit
+**Apply** replaces the file.
 
 A small GUI-only metadata file stores the global **Use Kanata** state and the
 optional custom executable path:

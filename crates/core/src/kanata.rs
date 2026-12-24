@@ -13,9 +13,12 @@ use crate::observer::Engine;
 use crate::paths::{self, Paths};
 use crate::programs;
 use crate::session;
+use crate::update::sha256;
 
 pub const MANAGED_MARKER: &str = ";; Managed by hyprmcsr (Settings > Input)";
 pub const DEFAULT_EXPORT_FILE_NAME: &str = "hyprmcsr-export.kbd";
+pub const CONFIG_CHANGED: &str =
+    "Kanata config changed on disk since it was loaded; reload before saving";
 const PID_NAME: &str = "hyprmcsr-kanata";
 const INSTALL_HINT: &str = "Install Kanata from https://github.com/jtroo/kanata (or your distribution's package manager) and make sure `kanata` is on PATH.";
 pub const DEFAULT_TOGGLE_KEY: &str = "f8";
@@ -465,6 +468,14 @@ pub struct PermissionReport {
     pub guidance: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedConfig {
+    pub setup: Setup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_hash: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusReport {
@@ -476,6 +487,8 @@ pub struct StatusReport {
     pub managed: bool,
     pub applied: bool,
     pub config: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_hash: Option<String>,
     pub setup: Setup,
     pub warnings: Vec<String>,
     pub install_hint: String,
@@ -504,6 +517,8 @@ pub struct ApplyReport {
     pub on_start: String,
     pub on_destroy: String,
     pub backup_path: Option<String>,
+    #[serde(default)]
+    pub config_hash: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1207,12 +1222,22 @@ fn temp_config_path() -> PathBuf {
     std::env::temp_dir().join(format!("hyprmcsr-kanata-{}-{seq}.kbd", std::process::id()))
 }
 
-pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
+struct SharedConfigRead {
+    config: Option<String>,
+    config_hash: Option<String>,
+    managed: bool,
+    setup: Setup,
+    legacy_config: Option<String>,
+    warnings: Vec<String>,
+}
+
+fn read_shared_config(paths: &Paths) -> SharedConfigRead {
     let path = config_path(paths);
     let legacy = legacy_config_path(paths);
     let mut warnings = Vec::new();
-    let (config, managed, setup, legacy_config) = match fs::read_to_string(&path) {
+    let (config, config_hash, managed, setup, legacy_config) = match fs::read_to_string(&path) {
         Ok(text) => {
+            let hash = config_hash(&text);
             let managed = text.contains(MANAGED_MARKER);
             if !managed {
                 warnings.push(format!(
@@ -1228,7 +1253,7 @@ pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
             } else {
                 Setup::default()
             };
-            (Some(text), managed, setup, None)
+            (Some(text), Some(hash), managed, setup, None)
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             match fs::read_to_string(&legacy) {
@@ -1239,16 +1264,63 @@ pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
                         legacy.display()
                     ));
                     let setup = parse_setup(&text).unwrap_or_default();
-                    (Some(text), true, setup, Some(legacy.display().to_string()))
+                    (
+                        Some(text),
+                        None,
+                        true,
+                        setup,
+                        Some(legacy.display().to_string()),
+                    )
                 }
-                _ => (None, false, Setup::default(), None),
+                _ => (None, None, false, Setup::default(), None),
             }
         }
         Err(err) => {
             warnings.push(format!("could not read {}: {err}", path.display()));
-            (None, false, Setup::default(), None)
+            (None, None, false, Setup::default(), None)
         }
     };
+    SharedConfigRead {
+        config,
+        config_hash,
+        managed,
+        setup,
+        legacy_config,
+        warnings,
+    }
+}
+
+pub fn config_hash(content: &str) -> String {
+    sha256::hex(content.as_bytes())
+}
+
+pub fn load_state(paths: &Paths) -> LoadedConfig {
+    let shared = read_shared_config(paths);
+    LoadedConfig {
+        setup: shared.setup,
+        config_hash: shared.config_hash,
+    }
+}
+
+/// Re-reads the shared managed config from disk and updates the daemon's
+/// loaded setup/hash snapshot. Session start uses this so external edits made
+/// while the app was open become the new baseline.
+pub fn reload(engine: &mut Engine) -> LoadedConfig {
+    let loaded = load_state(&engine.paths);
+    engine.set_kanata_loaded(loaded.clone());
+    loaded
+}
+
+pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
+    let path = config_path(paths);
+    let SharedConfigRead {
+        config,
+        config_hash,
+        managed,
+        setup,
+        legacy_config,
+        mut warnings,
+    } = read_shared_config(paths);
     let applied = profile
         .on_start
         .iter()
@@ -1280,6 +1352,7 @@ pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
         managed,
         applied,
         config,
+        config_hash,
         setup,
         warnings,
         install_hint: INSTALL_HINT.to_string(),
@@ -1305,9 +1378,15 @@ fn plan(executable: Option<&Path>) -> Result<programs::ProgramPlan> {
     programs::preview(PID_NAME, &command, true)
 }
 
-pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Result<ApplyReport> {
+pub fn apply(
+    engine: &mut Engine,
+    session_running: bool,
+    setup: &Setup,
+    expected_hash: Option<&str>,
+) -> Result<ApplyReport> {
     session::ensure_idle(session_running, "edit the profile")?;
     let config = render(setup)?;
+    let new_hash = config_hash(&config);
 
     let paths = engine.paths.clone();
     let path = config_path(&paths);
@@ -1327,6 +1406,12 @@ pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Resul
             });
         }
     };
+    if let Some(expected) = expected_hash {
+        let current = previous.as_deref().map(config_hash).unwrap_or_default();
+        if expected != current {
+            return Err(Error::Conflict(CONFIG_CHANGED.to_string()));
+        }
+    }
 
     let check = check_config(&paths, &config);
     if !check.available {
@@ -1359,11 +1444,15 @@ pub fn apply(engine: &mut Engine, session_running: bool, setup: &Setup) -> Resul
     settings.enabled = true;
     let _ = write_settings(&paths, &settings);
 
+    let loaded = load_state(&paths);
+    engine.set_kanata_loaded(loaded);
+
     Ok(ApplyReport {
         config_path: path.display().to_string(),
         on_start: plan.on_start,
         on_destroy: plan.on_destroy.unwrap_or_default(),
         backup_path,
+        config_hash: new_hash,
     })
 }
 
@@ -1787,9 +1876,219 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "user config\n").unwrap();
 
-        let err = apply(&mut engine, false, &setup()).expect_err("unmanaged config is refused");
+        let err =
+            apply(&mut engine, false, &setup(), None).expect_err("unmanaged config is refused");
         assert!(err.to_string().contains("unmanaged"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "user config\n");
+    }
+
+    fn write_fake_kanata(dir: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("kanata");
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn status_exposes_config_hash_and_tracks_external_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_engine(dir.path()).paths;
+        let path = config_path(&paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = render(&setup()).unwrap();
+        fs::write(&path, &original).unwrap();
+
+        let loaded = status(&paths, &Profile::default());
+        let baseline = loaded.config_hash.clone().expect("config hash");
+        assert_eq!(baseline, config_hash(&original));
+        assert_eq!(loaded.setup, setup());
+
+        let edited = format!("{original};; lalt -> f\n");
+        fs::write(&path, &edited).unwrap();
+        let current = status(&paths, &Profile::default());
+        assert_eq!(
+            current.config_hash.as_deref(),
+            Some(config_hash(&edited).as_str())
+        );
+        assert_ne!(current.config_hash, Some(baseline));
+    }
+
+    #[test]
+    fn apply_detects_external_change_without_writing_or_creating_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = test_engine(dir.path());
+        let fake = write_fake_kanata(dir.path());
+        write_settings(
+            &engine.paths,
+            &GlobalSettings {
+                enabled: true,
+                executable: Some(fake.display().to_string()),
+            },
+        )
+        .unwrap();
+        let path = config_path(&engine.paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = render(&setup()).unwrap();
+        fs::write(&path, &original).unwrap();
+        let baseline = status(&engine.paths, &Profile::default())
+            .config_hash
+            .expect("baseline hash");
+        let edited = format!("{original};; lalt -> f\n");
+        fs::write(&path, &edited).unwrap();
+
+        let err = apply(&mut engine, false, &setup(), Some(&baseline))
+            .expect_err("external change must conflict");
+        assert_eq!(err.kind(), "Conflict");
+        assert!(err.to_string().contains("changed on disk"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        let backup = path.with_file_name("hyprmcsr.kbd.bak");
+        assert!(!backup.exists(), "a conflict must not create a backup");
+
+        fs::write(&backup, "old backup\n").unwrap();
+        let err = apply(&mut engine, false, &setup(), Some(&baseline))
+            .expect_err("external change still conflicts");
+        assert_eq!(err.kind(), "Conflict");
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "old backup\n");
+    }
+
+    #[test]
+    fn apply_creates_the_backup_only_after_the_hash_check_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = test_engine(dir.path());
+        let fake = write_fake_kanata(dir.path());
+        write_settings(
+            &engine.paths,
+            &GlobalSettings {
+                enabled: true,
+                executable: Some(fake.display().to_string()),
+            },
+        )
+        .unwrap();
+        let path = config_path(&engine.paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let stored = Setup {
+            toggle_key: "f9".to_string(),
+            remaps: remaps(),
+            raw: None,
+        };
+        let original = render(&stored).unwrap();
+        fs::write(&path, &original).unwrap();
+        let baseline = status(&engine.paths, &Profile::default())
+            .config_hash
+            .expect("baseline hash");
+
+        let report = apply(&mut engine, false, &setup(), Some(&baseline))
+            .expect("apply with matching baseline");
+        let written = fs::read_to_string(&path).unwrap();
+        assert_eq!(written, render(&setup()).unwrap());
+        assert_eq!(report.config_hash, config_hash(&written));
+        let backup = path.with_file_name("hyprmcsr.kbd.bak");
+        assert_eq!(
+            report.backup_path.as_deref(),
+            Some(backup.to_str().unwrap())
+        );
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        assert_eq!(
+            engine
+                .kanata_loaded()
+                .and_then(|loaded| loaded.config_hash.clone()),
+            Some(report.config_hash)
+        );
+    }
+
+    #[test]
+    fn apply_treats_an_empty_baseline_hash_as_no_existing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = test_engine(dir.path());
+        let fake = write_fake_kanata(dir.path());
+        write_settings(
+            &engine.paths,
+            &GlobalSettings {
+                enabled: true,
+                executable: Some(fake.display().to_string()),
+            },
+        )
+        .unwrap();
+        let path = config_path(&engine.paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, render(&setup()).unwrap()).unwrap();
+
+        let err = apply(&mut engine, false, &setup(), Some(""))
+            .expect_err("a file created after loading conflicts with no-file baseline");
+        assert_eq!(err.kind(), "Conflict");
+        assert!(!path.with_file_name("hyprmcsr.kbd.bak").exists());
+
+        fs::remove_file(&path).unwrap();
+        let report = apply(&mut engine, false, &setup(), Some(""))
+            .expect("empty baseline matches a missing file");
+        assert_eq!(
+            report.config_hash,
+            config_hash(&fs::read_to_string(&path).unwrap())
+        );
+    }
+
+    #[test]
+    fn apply_without_baseline_hash_keeps_legacy_behavior() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = test_engine(dir.path());
+        let fake = write_fake_kanata(dir.path());
+        write_settings(
+            &engine.paths,
+            &GlobalSettings {
+                enabled: true,
+                executable: Some(fake.display().to_string()),
+            },
+        )
+        .unwrap();
+        let path = config_path(&engine.paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, render(&setup()).unwrap()).unwrap();
+
+        apply(&mut engine, false, &setup(), None).expect("legacy apply without baseline");
+    }
+
+    #[test]
+    fn reload_updates_the_daemon_loaded_snapshot_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = test_engine(dir.path());
+        let path = config_path(&engine.paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let first = render(&setup()).unwrap();
+        fs::write(&path, &first).unwrap();
+        let loaded = reload(&mut engine);
+        assert_eq!(
+            loaded.config_hash.as_deref(),
+            Some(config_hash(&first).as_str())
+        );
+        assert_eq!(
+            engine
+                .kanata_loaded()
+                .and_then(|loaded| loaded.config_hash.clone()),
+            Some(config_hash(&first))
+        );
+
+        let stored = Setup {
+            toggle_key: "f9".to_string(),
+            remaps: remaps(),
+            raw: None,
+        };
+        let second = render(&stored).unwrap();
+        fs::write(&path, &second).unwrap();
+        assert_eq!(
+            engine
+                .kanata_loaded()
+                .and_then(|loaded| loaded.config_hash.clone()),
+            Some(config_hash(&first)),
+            "snapshot only changes when reloaded"
+        );
+        let loaded = reload(&mut engine);
+        assert_eq!(
+            loaded.config_hash.as_deref(),
+            Some(config_hash(&second).as_str())
+        );
+        assert_eq!(loaded.setup, stored);
     }
 
     #[test]

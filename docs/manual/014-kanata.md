@@ -22,9 +22,14 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 - **Per profile:** only hyprmcsr's managed `onStart`/`onDestroy` pair in the
   current profile. Apply replaces exactly that pair and leaves your other
   commands untouched.
-- **Apply** backs up the previous managed file to
+- **Apply** checks that the shared file still matches the version the editor
+  loaded, backs up the previous managed file to
   `$CONFIG_ROOT/kanata/hyprmcsr.kbd.bak`, then writes the shared config. It
-  refuses to overwrite an unmanaged file at the shared path.
+  refuses to overwrite an unmanaged file at the shared path. If the file was
+  edited outside the GUI, Apply aborts without touching the file or backup and
+  shows a conflict banner with **Reload from disk**; the draft is kept and only
+  discarded after you confirm the reload. Starting a session also reloads the
+  shared config from disk and refreshes the editor's baseline/hash.
 
 The Input tab shows this shared/per-profile summary next to **Apply**.
 
@@ -103,7 +108,8 @@ start/stop pair in the current profile; it does not touch your global
   focus is not part of this version; the manual toggle stays available.
 - **Validate config** runs `kanata --check`. A valid result is a short line; a
   failure keeps the exact error inline with a copy button.
-- **Apply** validates first, backs up a previous managed config, writes the
+- **Apply** first verifies the on-disk config still matches the loaded hash
+  (see above), then validates, backs up a previous managed config, writes the
   shared file and manages the start/stop pair. The process is tracked as
   `$STATE_DIR/hyprmcsr-kanata.pid`. Apply refuses to overwrite an unmanaged
   file at the shared path and refuses if `onStart` already starts `kanata`.

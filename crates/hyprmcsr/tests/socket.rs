@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use hyprmcsr_core::config::{self, Profile};
+use hyprmcsr_core::kanata;
 use hyprmcsr_core::paths::{Env, Paths};
 use hyprmcsr_core::protocol::{
-    BindsToggleReport, ConfigValue, DaemonStatus, ModeGetReport, Profiles, Request,
-    SessionStartReport, SessionStatus, SessionStatusReport, StateGetReport, Status,
+    BindsToggleReport, ConfigValue, DaemonStatus, KanataStatusReport, ModeGetReport, Profiles,
+    Request, SessionStartReport, SessionStatus, SessionStatusReport, StateGetReport, Status,
     SubscribedReport, VersionInfo, WorldsDeleteReport,
 };
 use hyprmcsr_core::state::StateStore;
@@ -285,6 +286,69 @@ fn send_raw(socket: &Path, request: &str) -> Value {
         }
         return value;
     }
+}
+
+#[test]
+fn kanata_status_exposes_config_hash_and_apply_conflicts_on_external_edits() {
+    let (_dir, paths) = fixture();
+    let path = kanata::config_path(&paths);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let setup = kanata::Setup {
+        toggle_key: "f8".to_string(),
+        remaps: vec![kanata::Remap {
+            source: "caps".to_string(),
+            target: "ret".to_string(),
+        }],
+        raw: None,
+    };
+    let config = kanata::render(&setup).unwrap();
+    std::fs::write(&path, &config).unwrap();
+    let (socket, handle) = start_daemon(&paths);
+
+    let status = hyprmcsr_core::client::request::<KanataStatusReport>(
+        &socket,
+        &Request::KanataStatus {},
+        Duration::from_secs(5),
+    )
+    .expect("kanata.status rpc");
+    let baseline = status.config_hash.expect("config hash");
+    assert_eq!(baseline, kanata::config_hash(&config));
+
+    let external = format!("{config};; lalt -> f\n");
+    std::fs::write(&path, &external).unwrap();
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 21,
+        "method": "kanata.apply",
+        "params": {
+            "setup": {
+                "toggleKey": "f8",
+                "remaps": [{ "source": "caps", "target": "ret" }]
+            },
+            "configHash": baseline
+        }
+    });
+    let response = send_raw(&socket, &request.to_string());
+    assert_eq!(response["error"]["code"], -32014, "{response}");
+    assert_eq!(response["error"]["data"]["kind"], "Conflict", "{response}");
+    let message = response["error"]["message"].as_str().expect("message");
+    assert!(message.contains("changed on disk"), "{message}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+    assert!(!path.with_file_name("hyprmcsr.kbd.bak").exists());
+
+    let reloaded = hyprmcsr_core::client::request::<KanataStatusReport>(
+        &socket,
+        &Request::KanataStatus {},
+        Duration::from_secs(5),
+    )
+    .expect("kanata.status after external edit");
+    assert_eq!(
+        reloaded.config_hash.as_deref(),
+        Some(kanata::config_hash(&external).as_str())
+    );
+    assert_ne!(reloaded.config_hash.as_deref(), Some(baseline.as_str()));
+
+    stop_daemon(&socket, handle);
 }
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());

@@ -618,6 +618,14 @@ impl Settings {
         settings
     }
 
+    /// Session start re-read the shared Kanata config from disk. Refresh the
+    /// Input tab status so its baseline/hash follows the current file; a dirty
+    /// draft stays untouched and surfaces a disk conflict instead.
+    pub fn refresh_input_after_session(&mut self, profile: &str) -> Task<app::Message> {
+        self.input_tab.refresh_from_disk_after_session();
+        input_tab::load_task(profile)
+    }
+
     pub fn reset_for_profile(&mut self) {
         self.data.config = None;
         self.data.warnings.clear();

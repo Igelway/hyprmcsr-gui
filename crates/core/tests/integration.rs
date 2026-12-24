@@ -743,6 +743,57 @@ fn session_start_enables_binds_and_guards_until_stop() {
 }
 
 #[test]
+fn session_start_reloads_the_kanata_setup_and_hash_from_disk() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fixture = fixture(|_| {});
+    let path = hyprmcsr_core::kanata::config_path(&fixture.paths);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let stored = hyprmcsr_core::kanata::Setup {
+        toggle_key: "f9".to_string(),
+        remaps: vec![hyprmcsr_core::kanata::Remap {
+            source: "caps".to_string(),
+            target: "ret".to_string(),
+        }],
+        raw: None,
+    };
+    let first = hyprmcsr_core::kanata::render(&stored).unwrap();
+    fs::write(&path, &first).unwrap();
+    let profile = config::load_profile(&fixture.paths).unwrap();
+    let mut engine = Engine::new(fixture.paths.clone(), profile, Hyprland::process());
+    engine.set_kanata_loaded(hyprmcsr_core::kanata::LoadedConfig {
+        setup: stored.clone(),
+        config_hash: Some(hyprmcsr_core::kanata::config_hash(&first)),
+    });
+
+    let mut external = stored;
+    external.toggle_key = "f8".to_string();
+    external.remaps.push(hyprmcsr_core::kanata::Remap {
+        source: "lalt".to_string(),
+        target: "f".to_string(),
+    });
+    let second = hyprmcsr_core::kanata::render(&external).unwrap();
+    fs::write(&path, &second).unwrap();
+
+    let mut installed = Vec::new();
+    let options = StartOptions {
+        start_tools: false,
+        close_prism: false,
+    };
+    let report = session::start_session(&mut engine, false, &mut installed, &options).unwrap();
+    let expected = hyprmcsr_core::kanata::config_hash(&second);
+    assert_eq!(
+        report.kanata_config_hash.as_deref(),
+        Some(expected.as_str())
+    );
+    let loaded = engine
+        .kanata_loaded()
+        .expect("session start loaded Kanata state");
+    assert_eq!(loaded.config_hash.as_deref(), Some(expected.as_str()));
+    assert_eq!(loaded.setup, external);
+    session::stop_session(&mut engine, &mut installed).unwrap();
+}
+
+#[test]
 fn minimal_prism_profile_configures_wrapper_on_session_start() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (fixture, instance_dir) = minimal_prism_fixture(|_| {});

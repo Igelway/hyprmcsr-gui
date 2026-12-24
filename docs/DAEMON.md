@@ -55,7 +55,7 @@ inspection of other profiles.
 | `config.replace` | `{name?, value}` | `{value, refresh?}` (whole validated profile) |
 | `instances.list` | `{}` | `{launcher, base, prefix, flatpak, instances: [{id, name, path, minecraftRoot, hasHermes}]}` (`launcher` is `prism`/`mcsr`; `prefix`/`flatpak` stay for Prism compatibility) |
 | `deps.check` | `{}` | `{required, optional, ok}` |
-| `session.start` | `{startTools?: bool, closePrism?: bool}` | `{session, warnings, bindsApplied, bindsErrors, wrapperUpdated, autolaunch, observeState, monitorsApplied}` |
+| `session.start` | `{startTools?: bool, closePrism?: bool}` | `{session, warnings, bindsApplied, bindsErrors, wrapperUpdated, autolaunch, observeState, monitorsApplied, kanataConfigHash?}` (also re-reads the managed Kanata config from disk so the loaded setup/hash follow external edits) |
 | `session.lease` | `{}` (connection is held open) | `{leased, owner, session}` |
 | `session.stop` | `{}` | `{session, warnings, bindsRemoved, monitorsRestored}` |
 | `session.status` | `{}` | `{session}` |
@@ -73,9 +73,9 @@ inspection of other profiles.
 | `state.watch` | `{}` | `{subscribed: true}` → `event.state` |
 | `observer.start` / `observer.stop` | `{}` | `{observing}` |
 | `programs.preview` | `{name?, command, rememberPid?}` | `{name, onStart, onDestroy}` (Kanata PID pattern, no write) |
-| `kanata.status` | `{}` | `{available, enabled, configPath, defaultExportPath, managed, applied, config?, setup, warnings, installHint, permissionHint, executable?, executableSource, customExecutable?, version?, permissions, legacyConfig?}` (raw managed configs return `setup.raw`) |
+| `kanata.status` | `{}` | `{available, enabled, configPath, defaultExportPath, managed, applied, config?, configHash?, setup, warnings, installHint, permissionHint, executable?, executableSource, customExecutable?, version?, permissions, legacyConfig?}` (`configHash` is the SHA-256 of the currently on-disk shared config; raw managed configs return `setup.raw`) |
 | `kanata.validate` | `{setup: {toggleKey, remaps, raw?}}` | `{available, valid, output, installHint}` (runs `kanata --check`; a visual `setup` renders default + remap layers, `raw` is checked unchanged) |
-| `kanata.apply` | `{setup}` | `{configPath, onStart, onDestroy, backupPath?}` (validates first, writes `$CONFIG_ROOT/kanata/hyprmcsr.kbd`, manages the PID pair, sets the global toggle on) |
+| `kanata.apply` | `{setup, configHash?}` | `{configPath, onStart, onDestroy, backupPath?, configHash}` (when `configHash` is supplied, re-reads the shared file and aborts with `-32014`/`Conflict` if its hash differs; omitting it keeps the legacy unchecked behavior. Empty `configHash` means "no shared file existed when loaded". After the check it validates, backs up the previous managed config, writes `$CONFIG_ROOT/kanata/hyprmcsr.kbd`, manages the PID pair and sets the global toggle on) |
 | `kanata.disable` | `{}` | `{removed, configRemoved, stopped}` (removes managed commands, stops the tracked process and deletes the marked shared config; legacy per-profile files are kept) |
 | `kanata.export` | `{path, setup}` | `{path}` (empty path uses `$CONFIG_ROOT/kanata/hyprmcsr-export.kbd`; refuses to overwrite an existing file) |
 | `kanata.setEnabled` | `{enabled}` | `{enabled, removed, stopped}` (global toggle; enabling restores the managed pair from the existing shared config, disabling pauses: removes the pair and stops the process but keeps the config) |
@@ -162,6 +162,7 @@ unknown `binds.set` kind, a missing bind value or a semantically invalid
 | -32011 | `Session` | lifecycle conflict |
 | -32012 | `Daemon`, `Command`, `Io` | transport/startup, command or I/O failure |
 | -32013 | `Monitor` | invalid monitor layout / Hyprland monitor failure |
+| -32014 | `Conflict` | Kanata config changed on disk since it was loaded; reload before saving |
 
 No `unwrap`/`expect` on request paths; every fallible path returns `Error`.
 
@@ -236,15 +237,20 @@ locked in the GUI. The daemon enforces the same rule: `config.set`,
 4. **Input tab**
    - One global **Use Kanata** toggle plus a shared config, a default layer, a
      remap layer and an editable toggle key. `kanata.status` loads the setup,
-     detection, version and permission checks; `kanata.setEnabled` pauses
-     (removes the managed pair, keeps the config) while `kanata.disable` removes
-     permanently; `kanata.setExecutable` stores an optional custom path;
-     `kanata.validate` runs `kanata --check` (visual or raw) and shows the exact
-     output inline; `kanata.apply` validates, backs up the previous managed
-     config, writes the shared file and adds only its managed
+     detection, version, permission checks and `configHash`;
+     `kanata.setEnabled` pauses (removes the managed pair, keeps the config)
+     while `kanata.disable` removes permanently; `kanata.setExecutable` stores
+     an optional custom path; `kanata.validate` runs `kanata --check` (visual
+     or raw) and shows the exact output inline; `kanata.apply` sends the
+     editor's baseline `configHash`, refuses with a visible conflict banner and
+     **Reload from disk** action when the file changed externally (file and
+     `.bak` untouched until the check passes), then validates, backs up the
+     previous managed config, writes the shared file and adds only its managed
      `onStart`/`onDestroy` pair to the current profile; `kanata.stop` ends only
      the tracked process; `kanata.import` loads a file without writing;
-     `kanata.export` writes a copy without overwriting.
+     `kanata.export` writes a copy without overwriting. A successful
+     `session.start` refreshes the Input tab baseline/hash from disk; a dirty
+     draft is kept and shows the conflict instead of being overwritten.
 5. **Programs tab**
    - run-jar rows come from `jars.list` plus configured `run-jar` commands;
      toggling writes/removes `$HYPRMCSR run-jar <name>` in `onStart`.

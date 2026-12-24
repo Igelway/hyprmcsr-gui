@@ -170,7 +170,11 @@ pub enum Request {
     #[serde(rename = "kanata.validate")]
     KanataValidate { setup: Setup },
     #[serde(rename = "kanata.apply")]
-    KanataApply { setup: Setup },
+    KanataApply {
+        setup: Setup,
+        #[serde(default, deserialize_with = "lenient_option")]
+        config_hash: Option<String>,
+    },
     #[serde(rename = "kanata.disable")]
     KanataDisable {},
     #[serde(rename = "kanata.export")]
@@ -551,6 +555,8 @@ pub struct SessionStartReport {
     pub observe_state: bool,
     #[serde(default)]
     pub monitors_applied: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kanata_config_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -878,14 +884,46 @@ mod tests {
         }))
         .expect("kanata.apply request");
         match request {
-            Request::KanataApply { setup } => {
+            Request::KanataApply { setup, config_hash } => {
                 assert_eq!(setup.toggle_key, "f8");
                 assert_eq!(setup.remaps.len(), 1);
                 assert_eq!(setup.remaps[0].source, "caps");
                 assert_eq!(setup.remaps[0].target, "ret");
+                assert_eq!(config_hash, None);
             }
             other => panic!("unexpected request: {other:?}"),
         }
+
+        let with_hash: Request = serde_json::from_value(serde_json::json!({
+            "method": "kanata.apply",
+            "params": {
+                "setup": {
+                    "toggleKey": "f8",
+                    "remaps": [{ "source": "caps", "target": "ret" }]
+                },
+                "configHash": "abc123"
+            }
+        }))
+        .expect("kanata.apply request with baseline hash");
+        match with_hash {
+            Request::KanataApply { config_hash, .. } => {
+                assert_eq!(config_hash.as_deref(), Some("abc123"));
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+
+        let apply_report = round_trip(&crate::kanata::ApplyReport {
+            config_path: "/tmp/hyprmcsr.kbd".into(),
+            config_hash: "def456".into(),
+            ..Default::default()
+        });
+        assert_eq!(apply_report["configHash"], "def456");
+
+        let status_report = round_trip(&crate::kanata::StatusReport {
+            config_hash: Some("abc123".into()),
+            ..Default::default()
+        });
+        assert_eq!(status_report["configHash"], "abc123");
     }
 
     #[test]
@@ -958,6 +996,7 @@ mod tests {
             autolaunch: Some("prism".into()),
             observe_state: true,
             monitors_applied: 2,
+            kanata_config_hash: Some("abc".into()),
         });
         assert_eq!(start["bindsApplied"], 3);
         assert_eq!(start["autolaunch"], "prism");

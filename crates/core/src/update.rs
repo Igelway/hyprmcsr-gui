@@ -14,7 +14,7 @@ mod http;
 mod install;
 mod kind;
 mod release;
-mod sha256;
+pub(crate) mod sha256;
 mod version;
 
 pub use self::kind::InstallKindReport;
