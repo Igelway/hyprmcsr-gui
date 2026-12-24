@@ -68,18 +68,27 @@ start/stop pair in the current profile; it does not touch your global
   opens the binding editor. Bound keys that are not on the keyboard (or in a
   hidden numpad) are listed below it. The legend and numpad toggle only change
   the on-screen view, never the stored Kanata name.
-- **Binding editor**: while the editor is open, press a key to set the trigger.
-  **Escape cancels the whole binding** (useful after a misclick). An unsupported
-  key press is reported inline instead of being ignored. Then search the target
+- **Binding editor**: the dialog stages one remap in the draft and shows the
+  **Trigger (physical key)** and **Send (target)** sections side by side.
+  Nothing changes in the remap list until **Save binding**; **Cancel** discards
+  the dialog draft. Clicking outside the card or on blank areas inside the card
+  keeps the form open; close it only with **Cancel** or **Escape**. To set the
+  trigger, press **Record key** first: the dialog shows a waiting state, the
+  next key press becomes the trigger, and recording stops. Pressing **Escape**
+  while recording only cancels recording and keeps the editor open; otherwise
+  **Escape** closes the editor. An unsupported key press is reported inline
+  instead of being ignored. Typing in the target field or elsewhere in the
+  dialog never changes the trigger without recording. Then search the target
   list (human label and Kanata name both match), or turn on **Manual key names**
   to type another built-in Kanata key name (for example `kp+`, `lctl`, `S-1` or
-  `Enter`). Suggested targets sit in fixed-width slots, so the row does not jump
-  while you filter. The same known-key check applies with Manual key names on or
-  off: unknown tokens are rejected inline and Save binding does not change the
-  remap list. Names defined with `deflocalkeys`, macros and layer actions belong
-  in **Advanced / raw config** (the managed visual config does not define
-  `deflocalkeys`). Typing in the target field is not treated as a trigger.
-  Invalid rows are blocked inline before Apply.
+  `Enter`); with Manual key names on, the trigger is typed in the Trigger field
+  and key presses no longer set it. Suggested targets sit in fixed-width slots,
+  so the row does not jump while you filter. The same known-key check applies
+  with Manual key names on or off: unknown tokens are rejected inline and Save
+  binding does not change the remap list. Names defined with `deflocalkeys`,
+  macros and layer actions belong in **Advanced / raw config** (the managed
+  visual config does not define `deflocalkeys`). Invalid rows are blocked inline
+  before Apply.
 - **Clear list** asks for confirmation before removing all remaps from the
   draft. **Cancel** keeps the list unchanged; **Confirm** empties the draft,
   which does not change the saved config until **Apply**. **Refresh** reloads

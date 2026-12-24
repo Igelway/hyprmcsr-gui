@@ -754,6 +754,18 @@ pub fn scrim(_theme: &Theme, _status: button::Status) -> button::Style {
     }
 }
 
+/// Non-dismissing dim layer behind a modal. It blocks pointer input to the
+/// content underneath while leaving closing to explicit controls or Escape.
+pub fn scrim_layer(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color {
+            a: 0.62,
+            ..Color::BLACK
+        })),
+        ..container::Style::default()
+    }
+}
+
 pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
     let (background, border) = match status {
         button::Status::Hovered => (Color::from_rgb8(0x2a, 0x1d, 0x20), danger()),
