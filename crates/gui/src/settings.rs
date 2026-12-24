@@ -1313,7 +1313,10 @@ impl Settings {
             .map(|data| data.monitors.as_slice())
             .unwrap_or(&[]);
 
-        let body: Element<'_, Message> = if shared.locked() && self.tab != SettingsTab::System {
+        let body: Element<'_, Message> = if shared.locked()
+            && self.tab != SettingsTab::System
+            && self.tab != SettingsTab::Profile
+        {
             lock_panel()
         } else {
             match self.tab {
