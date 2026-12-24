@@ -43,7 +43,7 @@ impl Level {
     fn label(self) -> &'static str {
         match self {
             Level::Info => "Info",
-            Level::Success => "Saved",
+            Level::Success => "Success",
             Level::Warning => "Warning",
             Level::Error => "Error",
         }
@@ -598,6 +598,25 @@ mod tests {
 
     fn push(notices: &mut Notices, level: Level, origin: Origin, action: &str) {
         notices.push(level, origin, Place::Toast, action, action, None);
+    }
+
+    #[test]
+    fn success_uses_a_neutral_label_and_keeps_its_title() {
+        let mut notices = Notices::default();
+        notices.push(
+            Level::Success,
+            Origin::Main,
+            Place::Toast,
+            "session.stop",
+            "Session stopped.",
+            None,
+        );
+
+        assert_eq!(notices.items()[0].level.label(), "Success");
+        assert_eq!(notices.items()[0].title, "Session stopped.");
+        assert_eq!(Level::Info.label(), "Info");
+        assert_eq!(Level::Warning.label(), "Warning");
+        assert_eq!(Level::Error.label(), "Error");
     }
 
     #[test]

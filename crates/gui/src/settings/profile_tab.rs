@@ -116,6 +116,10 @@ impl Message {
     }
 }
 
+fn lock_hint_visible(shared: &Shared) -> bool {
+    shared.locked()
+}
+
 impl Tab {
     pub fn load(&mut self, instances: Instances) {
         self.instances = instances.instances;
@@ -547,11 +551,17 @@ impl Tab {
         .spacing(10)
         .align_y(Alignment::Center);
 
-        let profiles_card = card(
-            column![
-                text("Profiles").size(17),
+        let mut profiles_header = column![text("Profiles").size(17)];
+        if lock_hint_visible(shared) {
+            profiles_header = profiles_header.push(
                 t_muted("The running profile is locked. Stop the session to switch or edit.")
                     .size(12),
+            );
+        }
+
+        let profiles_card = card(
+            column![
+                profiles_header,
                 list,
                 color_row,
                 rule::horizontal(1),
@@ -800,10 +810,11 @@ impl Tab {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Tab, mcsr_text_fields};
+    use super::{Message, Tab, lock_hint_visible, mcsr_text_fields};
     use crate::app::Shared;
     use crate::settings::Data;
     use hyprmcsr_core::config::{McsrLauncher, Profile};
+    use hyprmcsr_core::protocol::{SessionInfo, SessionStatus, Status};
 
     fn mcsr_with_raw_fields() -> McsrLauncher {
         McsrLauncher {
@@ -811,6 +822,30 @@ mod tests {
             launcher: Some("java -jar foo.jar ".to_string()),
             ..McsrLauncher::default()
         }
+    }
+
+    fn shared_with_session(status: SessionStatus) -> Shared {
+        Shared {
+            status: Some(Status {
+                session: SessionInfo {
+                    status,
+                    started_ms: Some(1),
+                },
+                ..Status::default()
+            }),
+            ..Shared::default()
+        }
+    }
+
+    #[test]
+    fn lock_hint_is_hidden_while_stopped_and_shown_while_running() {
+        assert!(!lock_hint_visible(&Shared::default()));
+        assert!(!lock_hint_visible(&shared_with_session(
+            SessionStatus::Stopped
+        )));
+        assert!(lock_hint_visible(&shared_with_session(
+            SessionStatus::Running
+        )));
     }
 
     #[test]
