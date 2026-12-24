@@ -2,6 +2,12 @@
 
 All notable changes are documented here. Versions come from git tags.
 
+## [0.5.1] - 2026-12-24
+
+### Fixed
+
+- **daemon:** Finish first-install bootstrap before binding the socket
+
 ## [0.5.0] - 2026-12-24
 
 ### Added
