@@ -209,6 +209,8 @@ pub struct Tab {
     pub pending_import: Option<String>,
     pub load_status: Option<String>,
     baseline: Option<Setup>,
+    pub baseline_hash: Option<String>,
+    pub config_conflict: Option<String>,
     reload_pending: bool,
     previous_setup: Option<Setup>,
     reloading_for_profile: bool,
@@ -247,6 +249,8 @@ impl Default for Tab {
             pending_import: None,
             load_status: None,
             baseline: None,
+            baseline_hash: None,
+            config_conflict: None,
             reload_pending: false,
             previous_setup: None,
             reloading_for_profile: false,
@@ -301,6 +305,7 @@ pub enum Message {
     ClearRemaps,
     ConfirmClearRemaps,
     ConfirmRefresh,
+    ReloadFromDisk,
     OpenNewRemap,
     EditRemap(usize),
     RemoveRemap(usize),
@@ -430,6 +435,8 @@ impl Tab {
         self.raw_feedback = None;
         self.raw_feedback_error = false;
         self.baseline = None;
+        self.baseline_hash = None;
+        self.config_conflict = None;
         self.reload_pending = false;
         self.initialized = false;
         self.dirty = false;
@@ -458,9 +465,22 @@ impl Tab {
             return;
         }
         let previous = (!self.raw_mode).then(|| self.visual_setup());
+        let previous_hash = self.baseline_hash.clone();
         *self = Self::default();
         self.previous_setup = previous;
+        self.baseline_hash = previous_hash;
         self.reloading_for_profile = true;
+    }
+
+    /// Session start re-read the shared config from disk. A clean editor adopts
+    /// the new baseline on the next status load; a dirty draft is kept and any
+    /// disk change surfaces as a conflict banner instead of being overwritten.
+    pub fn refresh_from_disk_after_session(&mut self) {
+        self.reload_pending = !self.dirty;
+    }
+
+    fn expected_config_hash(&self) -> String {
+        self.baseline_hash.clone().unwrap_or_default()
     }
 
     fn start_import(&mut self, path: String, shared: &mut Shared) -> Task<app::Message> {
@@ -530,7 +550,14 @@ impl Tab {
         )
     }
 
-    fn apply_baseline(&mut self, setup: &Setup, preserve_view_mode: bool) {
+    fn apply_baseline(
+        &mut self,
+        setup: &Setup,
+        config_hash: Option<String>,
+        preserve_view_mode: bool,
+    ) {
+        self.baseline_hash = config_hash;
+        self.config_conflict = None;
         if let Some(raw) = &setup.raw {
             self.raw = text_editor::Content::with_text(raw);
             self.raw_mode = true;
@@ -595,6 +622,14 @@ impl Tab {
             out.push_str(&format!("available: {}\n", status.available));
             out.push_str(&format!("configPath: {}\n", status.config_path));
             out.push_str(&format!("managed: {}\n", status.managed));
+            out.push_str(&format!(
+                "configHash: {}\n",
+                status.config_hash.as_deref().unwrap_or("none")
+            ));
+            out.push_str(&format!(
+                "baselineHash: {}\n",
+                self.baseline_hash.as_deref().unwrap_or("none")
+            ));
             out.push_str(&format!(
                 "executable: {}\n",
                 status.executable.as_deref().unwrap_or("not found")
@@ -777,10 +812,12 @@ impl Tab {
                         return Task::none();
                     }
                     self.message = None;
+                    self.config_conflict = None;
                     shared.busy = true;
+                    let config_hash = Some(self.expected_config_hash());
                     return app::rpc_task(
                         Some(shared.profile.clone()),
-                        Request::KanataApply { setup },
+                        Request::KanataApply { setup, config_hash },
                         |result| settings_message(Message::Applied(result)),
                     );
                 }
@@ -814,6 +851,14 @@ impl Tab {
                 self.discard();
                 self.load_status =
                     Some("Draft discarded; reloading the saved Kanata config.".to_string());
+                load_task(&shared.profile)
+            }
+            Message::ReloadFromDisk => {
+                if self.dirty {
+                    data.confirm = Some((REFRESH_PROMPT.to_string(), ConfirmAction::InputRefresh));
+                    return Task::none();
+                }
+                self.reload_pending = true;
                 load_task(&shared.profile)
             }
             Message::OpenNewRemap => {
@@ -1175,10 +1220,12 @@ impl Tab {
                     return Task::none();
                 }
                 self.message = None;
+                self.config_conflict = None;
                 shared.busy = true;
+                let config_hash = Some(self.expected_config_hash());
                 app::rpc_task(
                     Some(shared.profile.clone()),
-                    Request::KanataApply { setup },
+                    Request::KanataApply { setup, config_hash },
                     |result| settings_message(Message::Applied(result)),
                 )
             }
@@ -1249,9 +1296,14 @@ impl Tab {
                         shared.resolve(crate::notice::Origin::Settings, "input.status");
                         let was_initialized = self.initialized;
                         let baseline_setup = status.setup.clone();
+                        let status_hash = status.config_hash.clone();
                         if self.reload_pending && !self.dirty {
                             self.reload_pending = false;
-                            self.apply_baseline(&baseline_setup, was_initialized);
+                            self.apply_baseline(
+                                &baseline_setup,
+                                status_hash.clone(),
+                                was_initialized,
+                            );
                             self.initialized = true;
                             self.load_status =
                                 Some("Reloaded the saved Kanata config.".to_string());
@@ -1259,8 +1311,11 @@ impl Tab {
                             self.reload_pending = false;
                             data.confirm =
                                 Some((REFRESH_PROMPT.to_string(), ConfirmAction::InputRefresh));
+                            if self.initialized && self.baseline_hash != status_hash {
+                                self.config_conflict = Some(kanata::CONFIG_CHANGED.to_string());
+                            }
                         } else if !was_initialized {
-                            self.apply_baseline(&baseline_setup, false);
+                            self.apply_baseline(&baseline_setup, status_hash.clone(), false);
                             self.custom_executable =
                                 status.custom_executable.clone().unwrap_or_default();
                             self.initialized = true;
@@ -1285,6 +1340,10 @@ impl Tab {
                                         .to_string(),
                                 );
                             }
+                        } else if self.baseline_hash != status_hash {
+                            self.config_conflict = Some(kanata::CONFIG_CHANGED.to_string());
+                        } else if self.config_conflict.is_some() {
+                            self.config_conflict = None;
                         }
                         self.status = Some(status);
                         if self.export_path.trim().is_empty() {
@@ -1348,6 +1407,9 @@ impl Tab {
                         self.check = None;
                         self.dirty = false;
                         self.baseline = Some(self.setup());
+                        self.baseline_hash =
+                            (!report.config_hash.is_empty()).then_some(report.config_hash.clone());
+                        self.config_conflict = None;
                         self.raw_feedback = None;
                         self.raw_feedback_error = false;
                         self.pending_import = None;
@@ -1358,14 +1420,29 @@ impl Tab {
                         ])
                     }
                     Err(err) => {
-                        self.message = Some(err.summary());
-                        shared.fail_with(
-                            crate::notice::Origin::Settings,
-                            crate::notice::Place::Toast,
-                            "input.apply",
-                            "Could not apply the Kanata setup.",
-                            Some(err.details()),
-                        )
+                        if err.kind.as_deref() == Some("Conflict")
+                            || err.message.contains(kanata::CONFIG_CHANGED)
+                        {
+                            self.config_conflict = Some(err.summary());
+                            self.message = None;
+                            shared.fail_with(
+                                crate::notice::Origin::Settings,
+                                crate::notice::Place::Toast,
+                                "input.apply",
+                                "Kanata config changed on disk.",
+                                Some(err.details()),
+                            )
+                        } else {
+                            self.config_conflict = None;
+                            self.message = Some(err.summary());
+                            shared.fail_with(
+                                crate::notice::Origin::Settings,
+                                crate::notice::Place::Toast,
+                                "input.apply",
+                                "Could not apply the Kanata setup.",
+                                Some(err.details()),
+                            )
+                        }
                     }
                 }
             }
@@ -1395,6 +1472,8 @@ impl Tab {
                         self.initialized = false;
                         self.raw_mode = false;
                         self.baseline = None;
+                        self.baseline_hash = None;
+                        self.config_conflict = None;
                         self.raw_feedback = None;
                         self.raw_feedback_error = false;
                         self.dirty = false;
@@ -1910,6 +1989,35 @@ impl Tab {
                     .style(style::banner_error),
                 );
             }
+        }
+        if let Some(conflict) = &self.config_conflict {
+            content = content.push(
+                container(
+                    column![
+                        t_danger(conflict.clone()).size(12),
+                        t_muted(
+                            "The managed file was changed outside hyprmcsr. Reload the on-disk \
+                             version before applying; your draft is kept until you confirm."
+                        )
+                        .size(11),
+                        row![
+                            button(text("Reload from disk"))
+                                .on_press(Message::ReloadFromDisk)
+                                .style(style::primary_button),
+                            space::horizontal(),
+                            button(text("Copy error"))
+                                .on_press(Message::Copy(conflict.clone()))
+                                .style(style::secondary_button),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .width(Fill)
+                .style(style::banner_error),
+            );
         }
         if let Some(message) = &self.message {
             content = content.push(
@@ -4647,6 +4755,167 @@ mod tests {
         let _ = tab.update(Message::Export, &mut data, &mut shared);
         assert_eq!(tab.export_path, default_path);
         assert!(shared.busy);
+    }
+
+    #[test]
+    fn apply_conflict_shows_inline_conflict_and_reload_adopts_disk_state() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let profile = shared.profile.clone();
+        let status = |target: &str, hash: &str| Message::StatusLoaded {
+            profile: profile.clone(),
+            result: Box::new(Ok(KanataStatusReport {
+                available: true,
+                enabled: true,
+                applied: true,
+                config_hash: Some(hash.to_string()),
+                setup: Setup {
+                    toggle_key: "f8".to_string(),
+                    remaps: vec![hyprmcsr_core::kanata::Remap {
+                        source: "caps".to_string(),
+                        target: target.to_string(),
+                    }],
+                    raw: None,
+                },
+                ..KanataStatusReport::default()
+            })),
+        };
+        let _ = tab.update(status("ret", "oldhash"), &mut data, &mut shared);
+        assert_eq!(tab.baseline_hash.as_deref(), Some("oldhash"));
+        let _ = tab.update(Message::ToggleKey("f9".to_string()), &mut data, &mut shared);
+        assert!(tab.dirty);
+        assert_eq!(tab.toggle_key, "f9");
+
+        let _ = tab.update(
+            Message::Applied(Err(crate::client::CallError {
+                message: hyprmcsr_core::kanata::CONFIG_CHANGED.to_string(),
+                method: Some("kanata.apply".to_string()),
+                code: Some(-32014),
+                kind: Some("Conflict".to_string()),
+            })),
+            &mut data,
+            &mut shared,
+        );
+        assert!(
+            tab.config_conflict
+                .as_deref()
+                .is_some_and(|message| message.contains("changed on disk"))
+        );
+        assert_eq!(tab.toggle_key, "f9", "conflict keeps the draft");
+        assert!(tab.dirty);
+        assert_eq!(tab.baseline_hash.as_deref(), Some("oldhash"));
+        assert!(tab.message.is_none());
+
+        let _ = tab.update(Message::ReloadFromDisk, &mut data, &mut shared);
+        assert!(data.confirm.is_some(), "dirty draft asks before discarding");
+        assert_eq!(tab.toggle_key, "f9");
+        assert_eq!(tab.baseline_hash.as_deref(), Some("oldhash"));
+
+        let _ = tab.update(Message::ConfirmRefresh, &mut data, &mut shared);
+        assert!(data.confirm.is_none());
+        assert!(!tab.dirty);
+        let _ = tab.update(status("esc", "newhash"), &mut data, &mut shared);
+        assert_eq!(tab.remaps[0].target, "esc");
+        assert_eq!(tab.baseline_hash.as_deref(), Some("newhash"));
+        assert!(tab.config_conflict.is_none());
+        assert_eq!(tab.expected_config_hash(), "newhash");
+        let _ = tab.update(Message::Apply, &mut data, &mut shared);
+        assert!(shared.busy, "apply is possible again after reload");
+    }
+
+    #[test]
+    fn clean_conflict_reloads_directly_without_overwriting_a_draft() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let profile = shared.profile.clone();
+        let status = |target: &str, hash: &str| Message::StatusLoaded {
+            profile: profile.clone(),
+            result: Box::new(Ok(KanataStatusReport {
+                available: true,
+                enabled: true,
+                applied: true,
+                config_hash: Some(hash.to_string()),
+                setup: Setup {
+                    toggle_key: "f8".to_string(),
+                    remaps: vec![hyprmcsr_core::kanata::Remap {
+                        source: "caps".to_string(),
+                        target: target.to_string(),
+                    }],
+                    raw: None,
+                },
+                ..KanataStatusReport::default()
+            })),
+        };
+        let _ = tab.update(status("ret", "oldhash"), &mut data, &mut shared);
+        let _ = tab.update(status("esc", "newhash"), &mut data, &mut shared);
+        assert!(tab.config_conflict.is_some(), "status detects disk change");
+        assert_eq!(tab.remaps[0].target, "ret", "baseline not silently updated");
+
+        let _ = tab.update(Message::ReloadFromDisk, &mut data, &mut shared);
+        assert!(data.confirm.is_none());
+        let _ = tab.update(status("esc", "newhash"), &mut data, &mut shared);
+        assert_eq!(tab.remaps[0].target, "esc");
+        assert_eq!(tab.baseline_hash.as_deref(), Some("newhash"));
+        assert!(tab.config_conflict.is_none());
+        assert!(!tab.dirty);
+    }
+
+    #[test]
+    fn dirty_input_draft_survives_session_refresh_and_shows_conflict() {
+        let mut tab = Tab::default();
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let profile = shared.profile.clone();
+        let status = |target: &str, hash: &str| Message::StatusLoaded {
+            profile: profile.clone(),
+            result: Box::new(Ok(KanataStatusReport {
+                available: true,
+                enabled: true,
+                applied: true,
+                config_hash: Some(hash.to_string()),
+                setup: Setup {
+                    toggle_key: "f8".to_string(),
+                    remaps: vec![hyprmcsr_core::kanata::Remap {
+                        source: "caps".to_string(),
+                        target: target.to_string(),
+                    }],
+                    raw: None,
+                },
+                ..KanataStatusReport::default()
+            })),
+        };
+        let _ = tab.update(status("ret", "oldhash"), &mut data, &mut shared);
+        let _ = tab.update(Message::ToggleKey("f9".to_string()), &mut data, &mut shared);
+        tab.refresh_from_disk_after_session();
+        let _ = tab.update(status("esc", "newhash"), &mut data, &mut shared);
+        assert_eq!(tab.toggle_key, "f9", "dirty draft kept");
+        assert_eq!(tab.remaps[0].target, "ret");
+        assert!(tab.dirty);
+        assert!(tab.config_conflict.is_some());
+    }
+
+    #[test]
+    fn apply_success_updates_the_baseline_hash_from_the_report() {
+        let mut tab = Tab {
+            config_conflict: Some("old conflict".to_string()),
+            ..Tab::default()
+        };
+        let mut data = Data::default();
+        let mut shared = Shared::default();
+        let _ = tab.update(
+            Message::Applied(Ok(KanataApplyReport {
+                config_path: "/tmp/hyprmcsr.kbd".to_string(),
+                config_hash: "freshhash".to_string(),
+                ..KanataApplyReport::default()
+            })),
+            &mut data,
+            &mut shared,
+        );
+        assert_eq!(tab.baseline_hash.as_deref(), Some("freshhash"));
+        assert!(tab.config_conflict.is_none());
+        assert!(!tab.dirty);
     }
 
     #[test]

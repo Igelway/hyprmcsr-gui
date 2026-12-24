@@ -37,6 +37,9 @@ pub enum Error {
     #[error("invalid configuration: {0}")]
     Config(String),
 
+    #[error("{0}")]
+    Conflict(String),
+
     #[error("profile {0:?} does not exist")]
     ProfileNotFound(String),
 
@@ -93,6 +96,7 @@ impl Error {
             Error::MissingHome(_) => "MissingHome",
             Error::Read { .. } | Error::Write { .. } | Error::Json { .. } => "Config",
             Error::Config(_) => "Config",
+            Error::Conflict(_) => "Conflict",
             Error::ProfileNotFound(_) => "ProfileNotFound",
             Error::WindowNotFound => "WindowNotFound",
             Error::Hyprctl(_) => "Hyprctl",
@@ -122,6 +126,7 @@ impl Error {
             | Error::Json { .. }
             | Error::Config(_)
             | Error::ProfileNotFound(_) => -32002,
+            Error::Conflict(_) => -32014,
             Error::WindowNotFound => -32003,
             Error::Hyprctl(_) => -32004,
             Error::Mode(_) => -32005,

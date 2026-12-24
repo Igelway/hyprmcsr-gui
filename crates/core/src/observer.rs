@@ -16,6 +16,7 @@ use crate::commands::ChildEnv;
 use crate::config::{self, Profile};
 use crate::error::{Error, Result};
 use crate::hyprland::Hyprland;
+use crate::kanata;
 use crate::modes::{self, ModeOutcome};
 use crate::paths::Paths;
 use crate::session;
@@ -119,6 +120,7 @@ pub struct Engine {
     fingerprint: Option<(PathBuf, Fingerprint)>,
     root_cache: Option<(Option<Stamp>, Option<PathBuf>)>,
     wake: Option<SyncSender<Signal>>,
+    kanata_loaded: Option<kanata::LoadedConfig>,
 }
 
 impl Engine {
@@ -136,6 +138,7 @@ impl Engine {
             fingerprint: None,
             root_cache: None,
             wake: None,
+            kanata_loaded: None,
         }
     }
 
@@ -166,6 +169,14 @@ impl Engine {
 
     pub fn set_profile(&mut self, profile: Profile) {
         self.profile = profile;
+    }
+
+    pub fn kanata_loaded(&self) -> Option<&kanata::LoadedConfig> {
+        self.kanata_loaded.as_ref()
+    }
+
+    pub fn set_kanata_loaded(&mut self, loaded: kanata::LoadedConfig) {
+        self.kanata_loaded = Some(loaded);
     }
 
     pub fn set_observing(&mut self, observing: bool) {

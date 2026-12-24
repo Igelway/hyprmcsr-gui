@@ -40,6 +40,7 @@ pub struct SessionReport {
     pub autolaunch: Option<String>,
     pub observe_state: bool,
     pub monitors_applied: usize,
+    pub kanata_config_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -387,6 +388,7 @@ pub fn start(
     start_session_projector(paths, profile, hypr, store, &mut report);
 
     report.observe_state = profile.observe_state_enabled();
+    report.kanata_config_hash = crate::kanata::load_state(paths).config_hash;
 
     Ok(report)
 }
@@ -734,14 +736,16 @@ pub fn start_session(
         return Err(Error::Session("a session is already running".to_string()));
     }
     engine.reload_profile()?;
+    let loaded_kanata = crate::kanata::reload(engine);
     let profile = engine.profile().clone();
-    let report = start(
+    let mut report = start(
         &engine.paths,
         &profile,
         &engine.hypr,
         &engine.store,
         options,
     )?;
+    report.kanata_config_hash = loaded_kanata.config_hash;
     let binary = binary_path();
     *installed_binds = binds::planned_binds(&profile, &binary, &engine.paths.profile)
         .into_iter()

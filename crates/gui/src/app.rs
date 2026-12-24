@@ -269,6 +269,9 @@ pub enum Message {
     CloseRegionPicker,
     Tick,
     Refresh,
+    RefreshInputAfterSession {
+        profile: String,
+    },
     SwitchProfile(String),
 
     ProfilesLoaded(Result<data::Profiles, CallError>),
@@ -884,6 +887,13 @@ impl App {
                 core_tasks(&self.shared.profile),
                 settings::tasks(&self.shared.profile),
             ]),
+            Message::RefreshInputAfterSession { profile } => {
+                if profile != self.shared.profile {
+                    return Task::none();
+                }
+                self.settings
+                    .refresh_input_after_session(&self.shared.profile)
+            }
             Message::SwitchProfile(name) => self.switch_profile(name),
             Message::ProfilesLoaded(result) => match result {
                 Ok(response) => {

@@ -758,6 +758,7 @@ fn dispatch(
                 autolaunch: started.autolaunch,
                 observe_state: started.observe_state,
                 monitors_applied: started.monitors_applied,
+                kanata_config_hash: started.kanata_config_hash,
             };
             Ok(serde_json::to_value(report)?)
         }
@@ -979,19 +980,22 @@ fn dispatch(
             Ok(serde_json::to_value(report)?)
         }
         Request::KanataStatus {} => {
-            let engine = lock(&shared.engine);
-            Ok(serde_json::to_value(kanata::status(
-                &engine.paths,
-                engine.profile(),
-            ))?)
+            let mut engine = lock(&shared.engine);
+            let report = kanata::status(&engine.paths, engine.profile());
+            engine.set_kanata_loaded(kanata::LoadedConfig {
+                setup: report.setup.clone(),
+                config_hash: report.config_hash.clone(),
+            });
+            Ok(serde_json::to_value(report)?)
         }
         Request::KanataValidate { setup } => {
             let engine = lock(&shared.engine);
             Ok(serde_json::to_value(kanata::check(&engine.paths, &setup))?)
         }
-        Request::KanataApply { setup } => {
+        Request::KanataApply { setup, config_hash } => {
             let mut engine = lock(&shared.engine);
-            let report = kanata::apply(&mut engine, session_running, &setup)?;
+            let report =
+                kanata::apply(&mut engine, session_running, &setup, config_hash.as_deref())?;
             Ok(serde_json::to_value(report)?)
         }
         Request::KanataDisable {} => {

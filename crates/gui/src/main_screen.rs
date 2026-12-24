@@ -252,7 +252,17 @@ impl Main {
                         let detail =
                             (!outcome.warnings.is_empty()).then(|| outcome.warnings.join("\n"));
                         shared.notify(level, Origin::Main, Place::Toast, action, title, detail);
-                        app::core_tasks(&shared.profile)
+                        let tasks = app::core_tasks(&shared.profile);
+                        if start {
+                            Task::batch([
+                                tasks,
+                                Task::done(app::Message::RefreshInputAfterSession {
+                                    profile: shared.profile.clone(),
+                                }),
+                            ])
+                        } else {
+                            tasks
+                        }
                     }
                     Err(err) => shared.fail_main(
                         Place::Toast,
