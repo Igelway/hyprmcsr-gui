@@ -1153,6 +1153,18 @@ impl App {
                         ..
                     }
                 );
+                if escape && Some(window) == self.settings_id {
+                    if self.settings.data.close.is_some() {
+                        return self
+                            .settings
+                            .update(settings::Message::CloseCancel, &mut self.shared);
+                    }
+                    if self.settings.data.confirm.is_some() {
+                        return self
+                            .settings
+                            .update(settings::Message::ConfirmCancel, &mut self.shared);
+                    }
+                }
                 if !escape && !listened {
                     return Task::none();
                 }
@@ -1430,6 +1442,35 @@ mod tests {
 
         assert_eq!(app.settings_id, Some(id));
         assert!(app.settings.data.close.is_some());
+    }
+
+    #[test]
+    fn escape_cancels_a_pending_settings_refresh_confirm_and_keeps_the_draft() {
+        let mut app = App::default();
+        let _ = app.update(Message::OpenSettings);
+        let id = app.settings_id.expect("the settings window was tracked");
+        app.settings.input_tab.dirty = true;
+        let _ = app.update(Message::Settings(settings::Message::Refresh));
+        assert!(app.settings.data.confirm.is_some());
+
+        let _ = app.update(Message::KeyRouting {
+            window: id,
+            event: iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                physical_key: iced::keyboard::key::Physical::Unidentified(
+                    iced::keyboard::key::NativeCode::Unidentified,
+                ),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::default(),
+                text: None,
+                repeat: false,
+            },
+            listened: false,
+        });
+
+        assert!(app.settings.data.confirm.is_none());
+        assert!(app.settings.input_tab.dirty);
     }
 
     #[test]

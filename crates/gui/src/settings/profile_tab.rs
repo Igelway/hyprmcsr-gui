@@ -87,7 +87,10 @@ pub enum Message {
     SaveProfile,
     SaveAndRefresh,
     ReloadConfig,
+    ConfirmReloadConfig,
 }
+
+const LAUNCHER_RELOAD_PROMPT: &str = "Discard unsaved launcher changes and reload?";
 
 impl Message {
     pub fn requires_unlocked(&self) -> bool {
@@ -482,7 +485,21 @@ impl Tab {
                 SettingsTab::Profile,
                 Reload::Settings,
             ),
-            Message::ReloadConfig => settings::config_task(&shared.profile),
+            Message::ReloadConfig => {
+                if data.launcher_dirty() {
+                    data.confirm = Some((
+                        LAUNCHER_RELOAD_PROMPT.to_string(),
+                        ConfirmAction::ProfileReload,
+                    ));
+                    return Task::none();
+                }
+                settings::config_task(&shared.profile)
+            }
+            Message::ConfirmReloadConfig => {
+                data.confirm = None;
+                data.restore_launcher_config();
+                settings::config_task(&shared.profile)
+            }
         }
     }
 
