@@ -33,6 +33,13 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 
 The Input tab shows this shared/per-profile summary next to **Apply**.
 
+While a session runs, the compact main window shows a **kanata** status chip
+whenever Kanata is configured (managed shared config, profile start/stop pair or
+global toggle): it reads **Kanata remaps: active**, **disabled** or **not
+applied** on hover and updates with the normal status refresh. When Kanata is
+not configured, the chip is hidden. A separate **binds** chip shows whether the
+Hyprland/hyprmcsr binds are active or off/muted.
+
 The tab is ordered for the common flow: **Use Kanata → (only on problems) status
 → Keyboard → Remaps → Apply → Import / Export / Advanced**.
 

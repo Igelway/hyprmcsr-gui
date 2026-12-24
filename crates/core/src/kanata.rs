@@ -476,6 +476,34 @@ pub struct LoadedConfig {
     pub config_hash: Option<String>,
 }
 
+/// Cheap Kanata state for the running status payload and the compact window.
+/// Unlike [`StatusReport`] it does not parse the setup, detect or execute the
+/// Kanata binary, or check permissions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KanataState {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub applied: bool,
+}
+
+impl KanataState {
+    pub fn active(&self) -> bool {
+        self.configured && self.enabled && self.applied
+    }
+
+    pub fn disabled(&self) -> bool {
+        self.configured && !self.enabled
+    }
+
+    pub fn not_applied(&self) -> bool {
+        self.configured && self.enabled && !self.applied
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusReport {
@@ -1311,6 +1339,35 @@ pub fn reload(engine: &mut Engine) -> LoadedConfig {
     loaded
 }
 
+/// Lightweight state used by the status poll. Reads only the managed marker,
+/// the global enable toggle and the profile's managed command pair.
+pub fn state(paths: &Paths, profile: &Profile) -> KanataState {
+    let shared_managed = fs::read_to_string(config_path(paths))
+        .map(|text| text.contains(MANAGED_MARKER))
+        .unwrap_or(false);
+    let legacy_managed = !shared_managed
+        && fs::read_to_string(legacy_config_path(paths))
+            .map(|text| text.contains(MANAGED_MARKER))
+            .unwrap_or(false);
+    let managed = shared_managed || legacy_managed;
+    let applied = profile
+        .on_start
+        .iter()
+        .any(|command| is_managed_start(command.exec()))
+        && profile
+            .on_destroy
+            .iter()
+            .any(|command| is_managed_destroy(command.exec()));
+    let enabled = read_settings(paths)
+        .map(|settings| settings.enabled)
+        .unwrap_or(managed || applied);
+    KanataState {
+        configured: managed || enabled || applied,
+        enabled,
+        applied,
+    }
+}
+
 pub fn status(paths: &Paths, profile: &Profile) -> StatusReport {
     let path = config_path(paths);
     let SharedConfigRead {
@@ -1857,6 +1914,70 @@ mod tests {
             Profile::default(),
             crate::hyprland::Hyprland::process(),
         )
+    }
+
+    #[test]
+    fn state_reports_hidden_active_disabled_and_not_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = test_engine(dir.path());
+        let paths = engine.paths.clone();
+
+        let hidden = state(&paths, engine.profile());
+        assert_eq!(hidden, KanataState::default());
+        assert!(!hidden.configured);
+
+        let path = config_path(&paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, render(&setup()).unwrap()).unwrap();
+        write_settings(
+            &paths,
+            &GlobalSettings {
+                enabled: false,
+                executable: None,
+            },
+        )
+        .unwrap();
+        let ready = state(&paths, engine.profile());
+        assert!(ready.configured);
+        assert!(!ready.enabled);
+        assert!(!ready.applied);
+        assert!(ready.disabled());
+
+        set_enabled(&mut engine, false, true).unwrap();
+        let active = state(&paths, engine.profile());
+        assert!(active.configured);
+        assert!(active.enabled);
+        assert!(active.applied);
+        assert!(active.active());
+
+        let other_profile = state(&paths, &Profile::default());
+        assert!(other_profile.configured);
+        assert!(other_profile.enabled);
+        assert!(!other_profile.applied);
+        assert!(other_profile.not_applied());
+
+        set_enabled(&mut engine, false, false).unwrap();
+        let disabled = state(&paths, engine.profile());
+        assert!(disabled.configured);
+        assert!(!disabled.enabled);
+        assert!(!disabled.applied);
+        assert!(disabled.disabled());
+        assert!(!disabled.not_applied());
+        assert!(!disabled.active());
+    }
+
+    #[test]
+    fn state_hides_unmanaged_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_engine(dir.path()).paths;
+        let path = config_path(&paths);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "user config\n").unwrap();
+
+        let report = state(&paths, &Profile::default());
+        assert!(!report.configured);
+        assert!(!report.enabled);
+        assert!(!report.applied);
     }
 
     #[test]

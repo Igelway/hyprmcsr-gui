@@ -13,7 +13,7 @@ use crate::icons::{self, Icon};
 use crate::notice::{self, HoverScope, Level, Origin, Place};
 use crate::quick_launch::{self, QuickLaunchBar, QuickTool};
 use crate::style;
-use crate::ui::{icon_action_sized, status_dot, t_muted, tip, v_divider};
+use crate::ui::{icon_action_sized, status_dot, t_muted, t_warn, tip, v_divider};
 use hyprmcsr_core::protocol::{
     JarsRunReport, MinecraftLaunchReport, Request, SessionStartReport, SessionStopReport,
 };
@@ -791,6 +791,92 @@ fn compact_counter<'a>(tools: &[QuickTool]) -> Element<'a, Message> {
     tip(button, format!("Show quick launch\n{} tools", tools.len()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompactIndicatorTone {
+    Active,
+    Attention,
+    Inactive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompactStatusIndicator {
+    pub label: &'static str,
+    pub tooltip: &'static str,
+    pub tone: CompactIndicatorTone,
+    pub active: bool,
+}
+
+pub(crate) fn compact_status_indicators(shared: &Shared) -> Vec<CompactStatusIndicator> {
+    let Some(status) = shared.status.as_ref() else {
+        return Vec::new();
+    };
+    let mut indicators = vec![CompactStatusIndicator {
+        label: "binds",
+        tooltip: if status.binds_enabled {
+            "Hyprmcsr binds: active"
+        } else {
+            "Hyprland binds: off/muted"
+        },
+        tone: if status.binds_enabled {
+            CompactIndicatorTone::Active
+        } else {
+            CompactIndicatorTone::Attention
+        },
+        active: status.binds_enabled,
+    }];
+    if status.kanata.configured {
+        indicators.push(if status.kanata.active() {
+            CompactStatusIndicator {
+                label: "kanata",
+                tooltip: "Kanata remaps: active",
+                tone: CompactIndicatorTone::Active,
+                active: true,
+            }
+        } else if status.kanata.disabled() {
+            CompactStatusIndicator {
+                label: "kanata",
+                tooltip: "Kanata remaps: disabled",
+                tone: CompactIndicatorTone::Inactive,
+                active: false,
+            }
+        } else {
+            CompactStatusIndicator {
+                label: "kanata",
+                tooltip: "Kanata remaps: not applied",
+                tone: CompactIndicatorTone::Attention,
+                active: false,
+            }
+        });
+    }
+    indicators
+}
+
+pub(crate) fn compact_indicator_color(tone: CompactIndicatorTone) -> iced::Color {
+    match tone {
+        CompactIndicatorTone::Active => style::accent(),
+        CompactIndicatorTone::Attention => style::warn(),
+        CompactIndicatorTone::Inactive => style::muted(),
+    }
+}
+
+fn compact_indicator<'a>(indicator: CompactStatusIndicator) -> Element<'a, Message> {
+    let dot = container(text(""))
+        .width(7)
+        .height(7)
+        .style(style::dot(compact_indicator_color(indicator.tone)));
+    let label: Element<'a, Message> = match indicator.tone {
+        CompactIndicatorTone::Active => text(indicator.label).size(11).into(),
+        CompactIndicatorTone::Attention => t_warn(indicator.label).size(11).into(),
+        CompactIndicatorTone::Inactive => t_muted(indicator.label).size(11).into(),
+    };
+    let chip = container(row![dot, label].spacing(5).align_y(Alignment::Center))
+        .padding([3, 8])
+        .width(Length::Fixed(app::COMPACT_INDICATOR_WIDTH))
+        .height(Length::Fixed(24.0))
+        .style(style::compact_indicator_chip);
+    tip(chip, indicator.tooltip)
+}
+
 const COMPACT_OUTER_PADDING: f32 = 9.0 + 13.0;
 const COMPACT_STRIPE_AND_GAP: f32 = 4.0 + 13.0;
 const COMPACT_ROW_GAP: f32 = 8.0;
@@ -814,6 +900,7 @@ pub fn compact_expanded_tool_viewport(profile_chars: usize) -> f32 {
     // crow has six children: profile, divider, quick area, divider, Stop and
     // the expand chevron.
     let chrome = profile_width
+        + app::COMPACT_STATUS_INDICATORS_WIDTH
         + 2.0 * COMPACT_DIVIDER_WIDTH
         + COMPACT_STOP_WIDTH
         + COMPACT_ACTION_WIDTH
@@ -829,12 +916,22 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
         .map(style::profile_stripe_color)
         .unwrap_or_else(style::border_strong);
     let tools = repositories(shared);
-    let profile = row![
+    let mut profile = row![
         status_dot(style::ok()),
         text(shared.profile.clone()).size(15).font(font_medium())
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+    let indicators = compact_status_indicators(shared);
+    if !indicators.is_empty() {
+        profile = profile.push(space::horizontal().width(app::COMPACT_INDICATOR_PROFILE_GAP));
+        for (index, indicator) in indicators.into_iter().enumerate() {
+            if index > 0 {
+                profile = profile.push(space::horizontal().width(app::COMPACT_INDICATOR_GAP));
+            }
+            profile = profile.push(compact_indicator(indicator));
+        }
+    }
 
     let notice = shared.notices.latest_in_window(Origin::Main);
     let mut quick: Vec<Element<'a, Message>> = Vec::new();
@@ -887,12 +984,7 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
         }
     }
     let notice_shown = notice.is_some();
-    let expanded_without_notice =
-        !notice_shown && shared.gui.quick_launch_bar == QuickLaunchBar::Expanded;
-    let mut quick_row = row![].spacing(8).align_y(Alignment::Center);
-    if notice_shown || expanded_without_notice {
-        quick_row = quick_row.width(Fill);
-    }
+    let mut quick_row = row![].spacing(8).align_y(Alignment::Center).width(Fill);
     for child in quick {
         quick_row = quick_row.push(child);
     }
@@ -1205,6 +1297,138 @@ mod tests {
             .iter()
             .find(|notice| notice.action == "session.stop")
             .expect("a stop notice")
+    }
+
+    fn running_with(binds_enabled: bool, kanata: hyprmcsr_core::kanata::KanataState) -> Shared {
+        Shared {
+            status: Some(Status {
+                session: SessionInfo {
+                    status: SessionStatus::Running,
+                    started_ms: Some(1),
+                },
+                binds_enabled,
+                kanata,
+                ..Status::default()
+            }),
+            ..Shared::default()
+        }
+    }
+
+    #[test]
+    fn compact_indicators_show_binds_active_and_off_with_tooltips() {
+        let active = compact_status_indicators(&running_with(
+            true,
+            hyprmcsr_core::kanata::KanataState::default(),
+        ));
+        let binds = active
+            .iter()
+            .find(|indicator| indicator.label == "binds")
+            .expect("binds indicator");
+        assert!(binds.active);
+        assert_eq!(binds.tooltip, "Hyprmcsr binds: active");
+        assert_eq!(binds.tone, CompactIndicatorTone::Active);
+
+        let off = compact_status_indicators(&running_with(
+            false,
+            hyprmcsr_core::kanata::KanataState::default(),
+        ));
+        let binds = off
+            .iter()
+            .find(|indicator| indicator.label == "binds")
+            .expect("binds indicator");
+        assert!(!binds.active);
+        assert_eq!(binds.tooltip, "Hyprland binds: off/muted");
+        assert_eq!(binds.tone, CompactIndicatorTone::Attention);
+    }
+
+    #[test]
+    fn compact_indicators_show_kanata_active_disabled_and_not_applied() {
+        let active = compact_status_indicators(&running_with(
+            true,
+            hyprmcsr_core::kanata::KanataState {
+                configured: true,
+                enabled: true,
+                applied: true,
+            },
+        ));
+        let kanata = active
+            .iter()
+            .find(|indicator| indicator.label == "kanata")
+            .expect("kanata indicator");
+        assert_eq!(kanata.tooltip, "Kanata remaps: active");
+        assert_eq!(kanata.tone, CompactIndicatorTone::Active);
+        assert!(kanata.active);
+
+        let disabled = compact_status_indicators(&running_with(
+            true,
+            hyprmcsr_core::kanata::KanataState {
+                configured: true,
+                enabled: false,
+                applied: false,
+            },
+        ));
+        let kanata = disabled
+            .iter()
+            .find(|indicator| indicator.label == "kanata")
+            .expect("kanata indicator");
+        assert_eq!(kanata.tooltip, "Kanata remaps: disabled");
+        assert_eq!(kanata.tone, CompactIndicatorTone::Inactive);
+        assert!(!kanata.active);
+
+        let not_applied = compact_status_indicators(&running_with(
+            true,
+            hyprmcsr_core::kanata::KanataState {
+                configured: true,
+                enabled: true,
+                applied: false,
+            },
+        ));
+        let kanata = not_applied
+            .iter()
+            .find(|indicator| indicator.label == "kanata")
+            .expect("kanata indicator");
+        assert_eq!(kanata.tooltip, "Kanata remaps: not applied");
+        assert_eq!(kanata.tone, CompactIndicatorTone::Attention);
+        assert!(!kanata.active);
+    }
+
+    #[test]
+    fn compact_indicators_hide_kanata_when_not_configured() {
+        let indicators = compact_status_indicators(&running_with(
+            true,
+            hyprmcsr_core::kanata::KanataState::default(),
+        ));
+        assert_eq!(indicators.len(), 1);
+        assert_eq!(indicators[0].label, "binds");
+        assert!(
+            !indicators
+                .iter()
+                .any(|indicator| indicator.label == "kanata")
+        );
+    }
+
+    #[test]
+    fn compact_indicator_colors_stay_distinct_from_the_green_run_dot() {
+        assert_ne!(
+            compact_indicator_color(CompactIndicatorTone::Active),
+            style::ok()
+        );
+        assert_ne!(
+            compact_indicator_color(CompactIndicatorTone::Inactive),
+            style::danger()
+        );
+        assert!(
+            compact_status_indicators(&running_with(
+                true,
+                hyprmcsr_core::kanata::KanataState {
+                    configured: true,
+                    enabled: false,
+                    applied: false,
+                },
+            ))
+            .iter()
+            .all(|indicator| !indicator.tooltip.contains("error"))
+        );
     }
 
     fn running_shared() -> Shared {
