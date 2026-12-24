@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::audio::AudioStatus;
 use crate::config::{Monitors, Profile, ProfileColor};
 use crate::deps::DependencyReport;
-use crate::kanata::Setup;
+use crate::kanata::{KanataState, Setup};
 use crate::monitors::Layouts;
 use crate::programs::ProgramPlan;
 pub use crate::version::VersionInfo;
@@ -370,6 +370,8 @@ pub struct Status {
     pub available_modes: Vec<String>,
     #[serde(default)]
     pub binds_enabled: bool,
+    #[serde(default)]
+    pub kanata: KanataState,
     #[serde(default)]
     pub window: WindowInfo,
     #[serde(default)]
@@ -924,6 +926,34 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(status_report["configHash"], "abc123");
+    }
+
+    #[test]
+    fn status_carries_compact_kanata_state_and_tolerates_old_payloads() {
+        let value = serde_json::to_value(Status {
+            binds_enabled: true,
+            kanata: crate::kanata::KanataState {
+                configured: true,
+                enabled: true,
+                applied: true,
+            },
+            ..Status::default()
+        })
+        .expect("status json");
+        assert_eq!(value["bindsEnabled"], true);
+        assert_eq!(value["kanata"]["configured"], true);
+        assert_eq!(value["kanata"]["enabled"], true);
+        assert_eq!(value["kanata"]["applied"], true);
+
+        let legacy: Status = serde_json::from_value(serde_json::json!({
+            "profile": "test",
+            "session": { "status": "running" },
+            "bindsEnabled": false
+        }))
+        .expect("older status without kanata state");
+        assert!(!legacy.kanata.configured);
+        assert!(!legacy.kanata.enabled);
+        assert!(!legacy.kanata.applied);
     }
 
     #[test]

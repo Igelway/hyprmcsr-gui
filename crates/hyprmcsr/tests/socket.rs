@@ -351,6 +351,67 @@ fn kanata_status_exposes_config_hash_and_apply_conflicts_on_external_edits() {
     stop_daemon(&socket, handle);
 }
 
+#[test]
+fn status_rpc_refreshes_compact_kanata_state_without_input_tab() {
+    let (_dir, paths) = fixture();
+    let path = kanata::config_path(&paths);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let setup = kanata::Setup {
+        toggle_key: "f8".to_string(),
+        remaps: vec![kanata::Remap {
+            source: "caps".to_string(),
+            target: "ret".to_string(),
+        }],
+        raw: None,
+    };
+    std::fs::write(&path, kanata::render(&setup).unwrap()).unwrap();
+    let (socket, handle) = start_daemon(&paths);
+
+    let status = hyprmcsr_core::client::request::<Status>(
+        &socket,
+        &Request::Status {},
+        Duration::from_secs(5),
+    )
+    .expect("status rpc");
+    assert!(status.kanata.configured);
+    assert!(status.kanata.enabled);
+    assert!(!status.kanata.applied);
+    assert!(status.kanata.not_applied());
+
+    hyprmcsr_core::client::request::<serde_json::Value>(
+        &socket,
+        &Request::KanataSetEnabled { enabled: true },
+        Duration::from_secs(5),
+    )
+    .expect("enable kanata");
+    let active = hyprmcsr_core::client::request::<Status>(
+        &socket,
+        &Request::Status {},
+        Duration::from_secs(5),
+    )
+    .expect("status rpc after enable");
+    assert!(active.kanata.active());
+
+    hyprmcsr_core::client::request::<serde_json::Value>(
+        &socket,
+        &Request::KanataSetEnabled { enabled: false },
+        Duration::from_secs(5),
+    )
+    .expect("disable kanata");
+    let disabled = hyprmcsr_core::client::request::<Status>(
+        &socket,
+        &Request::Status {},
+        Duration::from_secs(5),
+    )
+    .expect("status rpc after disable");
+    assert!(disabled.kanata.configured);
+    assert!(!disabled.kanata.enabled);
+    assert!(disabled.kanata.disabled());
+    assert!(!disabled.kanata.active());
+
+    stop_daemon(&socket, handle);
+}
+
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct EnvGuard {

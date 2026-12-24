@@ -22,6 +22,7 @@ pub fn collect(engine: &Engine, session: SessionInfo) -> Result<Status> {
         mode: Some(status.mode),
         available_modes: modes::available_modes(engine.profile()),
         binds_enabled: status.binds_enabled,
+        kanata: crate::kanata::state(&engine.paths, engine.profile()),
         window: WindowInfo {
             address,
             exists: Some(exists),
@@ -125,5 +126,48 @@ mod tests {
         *clients.lock().unwrap() = "[]".to_string();
         let status = collect(&engine, SessionInfo::default()).unwrap();
         assert_eq!(status.window.exists, Some(false), "stale window is gone");
+    }
+
+    #[test]
+    fn collect_reports_kanata_state_without_input_tab_recalculation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, _) = engine(dir.path());
+        let paths = engine.paths.clone();
+
+        let hidden = collect(&engine, SessionInfo::default()).unwrap();
+        assert!(!hidden.kanata.configured);
+
+        let path = crate::kanata::config_path(&paths);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let setup = crate::kanata::Setup {
+            toggle_key: "f8".into(),
+            remaps: vec![crate::kanata::Remap {
+                source: "caps".into(),
+                target: "ret".into(),
+            }],
+            raw: None,
+        };
+        std::fs::write(&path, crate::kanata::render(&setup).unwrap()).unwrap();
+        crate::kanata::set_enabled(&mut engine, false, true).unwrap();
+
+        let active = collect(&engine, SessionInfo::default()).unwrap();
+        assert!(active.kanata.configured);
+        assert!(active.kanata.enabled);
+        assert!(active.kanata.applied);
+        assert!(active.kanata.active());
+
+        engine.set_profile(Profile::template());
+        let not_applied = collect(&engine, SessionInfo::default()).unwrap();
+        assert!(not_applied.kanata.configured);
+        assert!(not_applied.kanata.enabled);
+        assert!(!not_applied.kanata.applied);
+        assert!(not_applied.kanata.not_applied());
+
+        crate::kanata::set_enabled(&mut engine, false, false).unwrap();
+        let disabled = collect(&engine, SessionInfo::default()).unwrap();
+        assert!(disabled.kanata.configured);
+        assert!(!disabled.kanata.enabled);
+        assert!(disabled.kanata.disabled());
+        assert!(!disabled.kanata.active());
     }
 }

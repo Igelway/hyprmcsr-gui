@@ -33,6 +33,15 @@ pattern is to launch Kanata in `onStart` and stop it in `onDestroy`.
 
 The Input tab shows this shared/per-profile summary next to **Apply**.
 
+While a session runs, the compact main window shows a small keyboard icon beside
+the profile name: a neutral dim keyboard with tooltip **Binds on** when the
+Hyprland/hyprmcsr binds are active, and an amber slashed keyboard with tooltip
+**Binds off** otherwise. When Kanata is actually active (configured, enabled and
+applied), a fine accent line appears under the icon and its tooltip gains a
+**Kanata on** line. When Kanata is not configured, disabled or not applied, no
+Kanata indicator is shown. The icon updates with the normal status refresh and
+shows no layer name.
+
 The tab is ordered for the common flow: **Use Kanata → (only on problems) status
 → Keyboard → Remaps → Apply → Import / Export / Advanced**.
 

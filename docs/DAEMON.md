@@ -41,7 +41,7 @@ inspection of other profiles.
 | `version` | `{}` | `{version, commit, protocol}` |
 | `daemon.status` | `{}` | `{pid, profile, socket, startedMs, uptimeMs, observing, session, lease, protocol}` |
 | `daemon.stop` | `{}` | `{stopping: true}` |
-| `status` | `{}` | `{profile, session, liveState, mode, availableModes, bindsEnabled, window, minecraftRoot, instanceId, minecraftLaunchable, observer, wallLockMs}` (`window.exists` is checked from the stored Hyprland address and is `false` after a crash) |
+| `status` | `{}` | `{profile, session, liveState, mode, availableModes, bindsEnabled, kanata, window, minecraftRoot, instanceId, minecraftLaunchable, observer, wallLockMs}` (`window.exists` is checked from the stored Hyprland address and is `false` after a crash; `kanata` is `{configured, enabled, applied}` from the lightweight managed-config/toggle/profile-pair check, without parsing setup or probing the executable) |
 | `profiles.list` | `{}` | `{profiles: [{name, path, isCurrent, valid}]}` |
 | `profiles.get` | `{name}` | `{name, config, warnings}` |
 | `profiles.create` | `{name, base?}` | `{name, path}` |
@@ -183,12 +183,21 @@ hold only view state and never parse shell output. It is split into two windows:
   compact running bar has persisted expanded/collapsed/hidden states in
   `gui.json` that also select its fixed fitted width. During a run the compact
   floating form (height 66, fitted width by bar state and profile name) shows
-  the profile colour stripe, status dot/name, Stop, the compact quick-launch
-  bar (hidden keeps only the Minecraft tile; restore it in Settings → System),
-  and an expand control; an active notice temporarily replaces the quick-launch
-  bar with a single-line notice row; opening Settings, checking updates
-  and switching profiles are rejected while running, and the expanded running
-  view shows those controls disabled with the mockup's locked tooltips.
+  the profile colour stripe, status dot/name, a small keyboard icon directly
+  beside the profile name, Stop, the compact quick-launch bar (hidden keeps only
+  the Minecraft tile; restore it in Settings → System), and an expand control.
+  The keyboard icon has no chip or label: a neutral dim keyboard with tooltip
+  `Binds on` while binds are active, and an amber slashed keyboard with tooltip
+  `Binds off` otherwise. When Kanata is actually active (configured, enabled and
+  applied), a fine accent line appears under the icon and the tooltip gains a
+  `Kanata on` line; Kanata is hidden completely when not configured, disabled or
+  not applied, and no layer name is shown. Both update with the normal
+  two-second status refresh (they do not require opening Settings → Input) and
+  stay visually separate from the green run dot. An active notice temporarily
+  replaces the quick-launch bar with a single-line notice row; opening Settings,
+  checking updates and switching profiles are rejected while running, and the
+  expanded running view shows those controls disabled with the mockup's locked
+  tooltips.
 - **Settings window** — a separate OS window with tabs: Profile, Modes, Input,
   Programs, Monitors, Tools & Repos, Advanced and System. The window scrolls
   except while an expanded raw JSON editor fills it; the main window does not.

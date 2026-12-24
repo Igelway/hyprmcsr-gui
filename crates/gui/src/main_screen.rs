@@ -791,6 +791,87 @@ fn compact_counter<'a>(tools: &[QuickTool]) -> Element<'a, Message> {
     tip(button, format!("Show quick launch\n{} tools", tools.len()))
 }
 
+const COMPACT_BINDS_ICON_OPACITY: f32 = 0.7;
+const COMPACT_BINDS_OFF_OPACITY: f32 = 1.0;
+const COMPACT_BINDS_HOVER_HEIGHT: f32 = 42.0;
+const COMPACT_KANATA_MARKER_WIDTH: f32 = 10.0;
+const COMPACT_KANATA_MARKER_HEIGHT: f32 = 2.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompactInputStatus {
+    pub binds_enabled: bool,
+    pub kanata_active: bool,
+}
+
+impl CompactInputStatus {
+    pub fn from_shared(shared: &Shared) -> Option<Self> {
+        let status = shared.status.as_ref()?;
+        Some(Self {
+            binds_enabled: status.binds_enabled,
+            kanata_active: status.kanata.active(),
+        })
+    }
+
+    pub fn icon(&self) -> Icon {
+        if self.binds_enabled {
+            Icon::Keyboard
+        } else {
+            Icon::KeyboardOff
+        }
+    }
+
+    pub fn icon_opacity(&self) -> f32 {
+        if self.binds_enabled {
+            COMPACT_BINDS_ICON_OPACITY
+        } else {
+            COMPACT_BINDS_OFF_OPACITY
+        }
+    }
+
+    pub fn shows_kanata_marker(&self) -> bool {
+        self.kanata_active
+    }
+
+    pub fn tooltip(&self) -> String {
+        let binds = if self.binds_enabled {
+            "Binds on"
+        } else {
+            "Binds off"
+        };
+        if self.kanata_active {
+            format!("{binds}\nKanata on")
+        } else {
+            binds.to_string()
+        }
+    }
+}
+
+fn compact_binds_indicator<'a>(status: CompactInputStatus) -> Element<'a, Message> {
+    let icon = icons::image::<Message>(
+        status.icon(),
+        app::COMPACT_BINDS_ICON_WIDTH,
+        status.icon_opacity(),
+    );
+    let content: Element<'a, Message> = if status.shows_kanata_marker() {
+        column![
+            icon,
+            container(text(""))
+                .width(Length::Fixed(COMPACT_KANATA_MARKER_WIDTH))
+                .height(Length::Fixed(COMPACT_KANATA_MARKER_HEIGHT))
+                .style(style::stripe(style::accent())),
+        ]
+        .spacing(2)
+        .align_x(Alignment::Center)
+        .into()
+    } else {
+        icon
+    };
+    let hover_area = container(content)
+        .center_x(Length::Fixed(app::COMPACT_BINDS_ICON_WIDTH))
+        .center_y(Length::Fixed(COMPACT_BINDS_HOVER_HEIGHT));
+    tip(hover_area, status.tooltip())
+}
+
 const COMPACT_OUTER_PADDING: f32 = 9.0 + 13.0;
 const COMPACT_STRIPE_AND_GAP: f32 = 4.0 + 13.0;
 const COMPACT_ROW_GAP: f32 = 8.0;
@@ -805,7 +886,7 @@ const COMPACT_TILE_GAP: f32 = 8.0;
 /// Width left for tool tiles in the expanded compact bar after reserving the
 /// profile, Stop, collapse and expand controls inside the fitted window. The
 /// view wraps the tiles in a bounded horizontal scrollable using this budget
-/// so many tools never clip the controls out of the 605 px window.
+/// so many tools never clip the controls out of the fitted compact window.
 pub fn compact_expanded_tool_viewport(profile_chars: usize) -> f32 {
     let window = crate::app::compact_main_size(QuickLaunchBar::Expanded, profile_chars).width;
     let crow_width = window - COMPACT_OUTER_PADDING - COMPACT_STRIPE_AND_GAP;
@@ -814,6 +895,7 @@ pub fn compact_expanded_tool_viewport(profile_chars: usize) -> f32 {
     // crow has six children: profile, divider, quick area, divider, Stop and
     // the expand chevron.
     let chrome = profile_width
+        + app::COMPACT_BINDS_ICON_RESERVED_WIDTH
         + 2.0 * COMPACT_DIVIDER_WIDTH
         + COMPACT_STOP_WIDTH
         + COMPACT_ACTION_WIDTH
@@ -829,12 +911,15 @@ fn compact_view<'a>(shared: &'a Shared) -> Element<'a, Message> {
         .map(style::profile_stripe_color)
         .unwrap_or_else(style::border_strong);
     let tools = repositories(shared);
-    let profile = row![
+    let mut profile = row![
         status_dot(style::ok()),
         text(shared.profile.clone()).size(15).font(font_medium())
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+    if let Some(status) = CompactInputStatus::from_shared(shared) {
+        profile = profile.push(compact_binds_indicator(status));
+    }
 
     let notice = shared.notices.latest_in_window(Origin::Main);
     let mut quick: Vec<Element<'a, Message>> = Vec::new();
@@ -1205,6 +1290,118 @@ mod tests {
             .iter()
             .find(|notice| notice.action == "session.stop")
             .expect("a stop notice")
+    }
+
+    fn running_with(binds_enabled: bool, kanata: hyprmcsr_core::kanata::KanataState) -> Shared {
+        Shared {
+            status: Some(Status {
+                session: SessionInfo {
+                    status: SessionStatus::Running,
+                    started_ms: Some(1),
+                },
+                binds_enabled,
+                kanata,
+                ..Status::default()
+            }),
+            ..Shared::default()
+        }
+    }
+
+    fn kanata_state(
+        configured: bool,
+        enabled: bool,
+        applied: bool,
+    ) -> hyprmcsr_core::kanata::KanataState {
+        hyprmcsr_core::kanata::KanataState {
+            configured,
+            enabled,
+            applied,
+        }
+    }
+
+    #[test]
+    fn compact_binds_icon_shows_on_and_off_with_exact_tooltips() {
+        let on =
+            CompactInputStatus::from_shared(&running_with(true, kanata_state(false, false, false)))
+                .expect("running status");
+        assert_eq!(on.icon(), Icon::Keyboard);
+        assert_eq!(on.icon_opacity(), 0.7);
+        assert_eq!(on.tooltip(), "Binds on");
+        assert!(!on.tooltip().contains("Back on"));
+
+        let off = CompactInputStatus::from_shared(&running_with(
+            false,
+            kanata_state(false, false, false),
+        ))
+        .expect("running status");
+        assert_eq!(off.icon(), Icon::KeyboardOff);
+        assert_eq!(off.icon_opacity(), 1.0);
+        assert_eq!(off.tooltip(), "Binds off");
+        assert!(!off.tooltip().contains("muted"));
+        assert!(!off.tooltip().contains("wall"));
+    }
+
+    #[test]
+    fn compact_kanata_marker_and_tooltip_only_show_when_active() {
+        let cases = [
+            (kanata_state(false, false, false), false),
+            (kanata_state(true, false, false), false),
+            (kanata_state(true, true, false), false),
+            (kanata_state(true, true, true), true),
+        ];
+        for (kanata, active) in cases {
+            let status =
+                CompactInputStatus::from_shared(&running_with(true, kanata.clone())).unwrap();
+            assert_eq!(status.kanata_active, active, "{kanata:?}");
+            assert_eq!(status.shows_kanata_marker(), active, "{kanata:?}");
+            assert_eq!(
+                status.tooltip(),
+                if active {
+                    "Binds on\nKanata on"
+                } else {
+                    "Binds on"
+                },
+                "{kanata:?}"
+            );
+        }
+
+        let off_active =
+            CompactInputStatus::from_shared(&running_with(false, kanata_state(true, true, true)))
+                .unwrap();
+        assert_eq!(off_active.tooltip(), "Binds off\nKanata on");
+
+        assert_eq!(
+            (COMPACT_KANATA_MARKER_WIDTH, COMPACT_KANATA_MARKER_HEIGHT),
+            (10.0, 2.0)
+        );
+    }
+
+    #[test]
+    fn compact_binds_icon_and_kanata_marker_stay_distinct_from_the_green_run_dot() {
+        assert_ne!(style::warn(), style::ok());
+        assert_ne!(style::accent(), style::ok());
+        let on =
+            CompactInputStatus::from_shared(&running_with(true, kanata_state(true, true, true)))
+                .unwrap();
+        let off = CompactInputStatus::from_shared(&running_with(
+            false,
+            kanata_state(false, false, false),
+        ))
+        .unwrap();
+        assert_ne!(on.icon(), Icon::KeyboardOff);
+        assert_ne!(off.icon(), Icon::Keyboard);
+        assert!(on.icon_opacity() < 1.0);
+        assert_eq!(off.icon_opacity(), 1.0);
+        assert_eq!(
+            (
+                app::COMPACT_BINDS_ICON_PROFILE_GAP,
+                app::COMPACT_BINDS_ICON_WIDTH
+            ),
+            (8.0, 18.0)
+        );
+        assert_eq!(app::COMPACT_BINDS_ICON_RESERVED_WIDTH, 26.0);
+        assert!(!on.tooltip().to_lowercase().contains("run"));
+        assert!(!on.tooltip().to_lowercase().contains("active"));
     }
 
     fn running_shared() -> Shared {
