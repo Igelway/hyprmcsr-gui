@@ -342,12 +342,11 @@ pub const COMPACT_LAUNCH_AUTO_COLLAPSE: Duration = Duration::from_secs(5);
 /// Compact widths are fitted to the HTML mockup's `width: fit-content`:
 /// the baseline is the five-letter mockup profile `teams`; longer or shorter
 /// profile names adjust the fitted width.
-pub const COMPACT_INDICATOR_WIDTH: f32 = 64.0;
-pub const COMPACT_INDICATOR_GAP: f32 = 6.0;
-pub const COMPACT_INDICATOR_PROFILE_GAP: f32 = 8.0;
-/// Reserved compact-row width for the binds and Kanata status chips.
-pub const COMPACT_STATUS_INDICATORS_WIDTH: f32 =
-    COMPACT_INDICATOR_PROFILE_GAP + 2.0 * COMPACT_INDICATOR_WIDTH + COMPACT_INDICATOR_GAP;
+pub const COMPACT_BINDS_ICON_WIDTH: f32 = 18.0;
+pub const COMPACT_BINDS_ICON_PROFILE_GAP: f32 = 8.0;
+/// Reserved compact-row width for the binds keyboard icon beside the profile.
+pub const COMPACT_BINDS_ICON_RESERVED_WIDTH: f32 =
+    COMPACT_BINDS_ICON_PROFILE_GAP + COMPACT_BINDS_ICON_WIDTH;
 pub const COMPACT_EXPANDED_BASE_WIDTH: f32 = 605.0;
 pub const COMPACT_COLLAPSED_BASE_WIDTH: f32 = 373.0;
 pub const COMPACT_HIDDEN_BASE_WIDTH: f32 = 310.0;
@@ -364,7 +363,7 @@ pub fn compact_main_size(bar: QuickLaunchBar, profile_chars: usize) -> Size {
         QuickLaunchBar::Hidden => COMPACT_HIDDEN_BASE_WIDTH + profile_extra * 8.0,
     };
     Size::new(
-        (width + COMPACT_STATUS_INDICATORS_WIDTH).ceil(),
+        (width + COMPACT_BINDS_ICON_RESERVED_WIDTH).ceil(),
         COMPACT_HEIGHT,
     )
 }
@@ -1471,14 +1470,14 @@ mod tests {
     fn compact_window_sizes_follow_the_bar_state_and_profile() {
         // The mockup profile `teams` matches the HTML fit-content widths.
         let teams = |bar| compact_main_size(bar, 5);
-        assert_eq!(teams(QuickLaunchBar::Expanded), Size::new(747.0, 66.0));
-        assert_eq!(teams(QuickLaunchBar::Collapsed), Size::new(515.0, 66.0));
-        assert_eq!(teams(QuickLaunchBar::Hidden), Size::new(452.0, 66.0));
+        assert_eq!(teams(QuickLaunchBar::Expanded), Size::new(631.0, 66.0));
+        assert_eq!(teams(QuickLaunchBar::Collapsed), Size::new(399.0, 66.0));
+        assert_eq!(teams(QuickLaunchBar::Hidden), Size::new(336.0, 66.0));
         // Shorter profiles shrink the fitted window.
         let coop = |bar| compact_main_size(bar, 4);
-        assert_eq!(coop(QuickLaunchBar::Expanded), Size::new(739.0, 66.0));
-        assert_eq!(coop(QuickLaunchBar::Collapsed), Size::new(507.0, 66.0));
-        assert_eq!(coop(QuickLaunchBar::Hidden), Size::new(444.0, 66.0));
+        assert_eq!(coop(QuickLaunchBar::Expanded), Size::new(623.0, 66.0));
+        assert_eq!(coop(QuickLaunchBar::Collapsed), Size::new(391.0, 66.0));
+        assert_eq!(coop(QuickLaunchBar::Hidden), Size::new(328.0, 66.0));
         let widths = [
             size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5)).0,
             size_pixels(compact_main_size(QuickLaunchBar::Collapsed, 5)).0,
@@ -1656,7 +1655,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_status_indicators_follow_status_refresh_without_input_tab() {
+    fn compact_input_status_follows_status_refresh_without_input_tab() {
         let mut app = running_compact_app(QuickLaunchBar::Collapsed);
         app.shared.status = Some(Status {
             binds_enabled: true,
@@ -1667,9 +1666,10 @@ mod tests {
             },
             ..status_with(hyprmcsr_core::protocol::SessionStatus::Running)
         });
-        let before = main_screen::compact_status_indicators(&app.shared);
-        assert_eq!(before.len(), 2);
-        assert!(before.iter().all(|indicator| indicator.active));
+        let before = main_screen::CompactInputStatus::from_shared(&app.shared)
+            .expect("compact input status");
+        assert_eq!(before.tooltip(), "Binds on\nKanata on");
+        assert!(before.shows_kanata_marker());
         assert!(app.settings_id.is_none());
 
         let _ = app.update(Message::StatusLoaded(Ok(Status {
@@ -1681,19 +1681,51 @@ mod tests {
             },
             ..status_with(hyprmcsr_core::protocol::SessionStatus::Running)
         })));
-        let after = main_screen::compact_status_indicators(&app.shared);
-        let binds = after
-            .iter()
-            .find(|indicator| indicator.label == "binds")
-            .expect("binds indicator");
-        assert_eq!(binds.tooltip, "Hyprland binds: off/muted");
-        let kanata = after
-            .iter()
-            .find(|indicator| indicator.label == "kanata")
-            .expect("kanata indicator");
-        assert_eq!(kanata.tooltip, "Kanata remaps: disabled");
+        let after = main_screen::CompactInputStatus::from_shared(&app.shared)
+            .expect("compact input status");
+        assert_eq!(after.tooltip(), "Binds off");
+        assert!(!after.shows_kanata_marker());
+        assert_eq!(after.icon(), crate::icons::Icon::KeyboardOff);
         assert_ne!(app.settings.tab, SettingsTab::Input);
         assert!(app.settings_id.is_none());
+    }
+
+    #[test]
+    fn compact_size_stays_stable_when_input_status_toggles() {
+        let mut app = running_compact_app(QuickLaunchBar::Collapsed);
+        let profile_chars = app.shared.profile.chars().count();
+        let initial_size = size_pixels(compact_main_size(QuickLaunchBar::Collapsed, profile_chars));
+
+        app.shared.status = Some(Status {
+            binds_enabled: true,
+            kanata: hyprmcsr_core::kanata::KanataState {
+                configured: true,
+                enabled: true,
+                applied: true,
+            },
+            ..status_with(hyprmcsr_core::protocol::SessionStatus::Running)
+        });
+        let _ = app.update(Message::StatusLoaded(Ok(Status {
+            binds_enabled: false,
+            kanata: hyprmcsr_core::kanata::KanataState {
+                configured: false,
+                enabled: false,
+                applied: false,
+            },
+            ..status_with(hyprmcsr_core::protocol::SessionStatus::Running)
+        })));
+        assert_eq!(
+            size_pixels(compact_main_size(QuickLaunchBar::Collapsed, profile_chars)),
+            initial_size
+        );
+        assert_eq!(
+            app.main_window_layout,
+            Some(MainWindowLayout::Compact {
+                bar: QuickLaunchBar::Collapsed,
+                profile_chars,
+                notice: false,
+            })
+        );
     }
 
     #[test]

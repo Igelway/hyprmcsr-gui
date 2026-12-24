@@ -22,6 +22,8 @@ pub enum Icon {
     Delete,
     DeleteDanger,
     Plus,
+    Keyboard,
+    KeyboardOff,
 }
 
 macro_rules! handle {
@@ -48,6 +50,8 @@ handle!(duplicate, "../assets/icons/duplicate.png");
 handle!(delete, "../assets/icons/trash.png");
 handle!(delete_danger, "../assets/icons/trash_danger.png");
 handle!(plus, "../assets/icons/plus.png");
+handle!(keyboard, "../assets/icons/keyboard.png");
+handle!(keyboard_off, "../assets/icons/keyboard_off.png");
 
 fn handle(icon: Icon) -> Handle {
     match icon {
@@ -65,6 +69,8 @@ fn handle(icon: Icon) -> Handle {
         Icon::Delete => delete(),
         Icon::DeleteDanger => delete_danger(),
         Icon::Plus => plus(),
+        Icon::Keyboard => keyboard(),
+        Icon::KeyboardOff => keyboard_off(),
     }
 }
 
@@ -107,10 +113,12 @@ mod tests {
             Icon::Delete => include_bytes!("../assets/icons/trash.png"),
             Icon::DeleteDanger => include_bytes!("../assets/icons/trash_danger.png"),
             Icon::Plus => include_bytes!("../assets/icons/plus.png"),
+            Icon::Keyboard => include_bytes!("../assets/icons/keyboard.png"),
+            Icon::KeyboardOff => include_bytes!("../assets/icons/keyboard_off.png"),
         }
     }
 
-    fn all_icons() -> [Icon; 14] {
+    fn all_icons() -> [Icon; 16] {
         [
             Icon::Gear,
             Icon::Update,
@@ -126,6 +134,8 @@ mod tests {
             Icon::Delete,
             Icon::DeleteDanger,
             Icon::Plus,
+            Icon::Keyboard,
+            Icon::KeyboardOff,
         ]
     }
 

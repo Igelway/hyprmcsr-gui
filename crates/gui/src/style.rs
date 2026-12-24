@@ -642,19 +642,6 @@ pub fn stripe(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// Small neutral pill for compact input-status indicators.
-pub fn compact_indicator_chip(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(panel_alt())),
-        border: Border {
-            color: border(),
-            width: 1.0,
-            radius: 12.0.into(),
-        },
-        ..container::Style::default()
-    }
-}
-
 /// Thin vertical separator used between compact-window groups.
 pub fn divider(_theme: &Theme) -> container::Style {
     container::Style {
