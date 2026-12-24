@@ -477,7 +477,7 @@ impl Tab {
             Message::SaveAndRefresh => settings::save_config(
                 shared,
                 &data.config,
-                "Profile saved; instances reloaded.",
+                "Profile saved.",
                 "profiles.save",
                 SettingsTab::Profile,
                 Reload::Settings,

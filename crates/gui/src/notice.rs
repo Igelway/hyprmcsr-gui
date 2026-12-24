@@ -234,6 +234,24 @@ impl Notices {
             .retain(|notice| !(notice.origin == origin && notice.action == action));
     }
 
+    /// Drops every notice that belongs to one window, for example when that
+    /// window is closed.
+    pub fn clear_origin(&mut self, origin: Origin) {
+        self.items.retain(|notice| notice.origin != origin);
+    }
+
+    /// Drops every notice bound to one place, for example a Settings tab that
+    /// is being reloaded.
+    pub fn clear_place(&mut self, place: Place) {
+        self.items.retain(|notice| notice.place != place);
+    }
+
+    /// Drops every notice bound to a Settings tab.
+    pub fn clear_tab_notices(&mut self) {
+        self.items
+            .retain(|notice| !matches!(notice.place, Place::SettingsTab(_)));
+    }
+
     pub fn dismiss(&mut self, id: u64) {
         self.items.retain(|notice| notice.id != id);
     }

@@ -751,6 +751,7 @@ impl App {
 
     fn switch_profile(&mut self, name: String) -> Task<Message> {
         self.shared.profile = name;
+        self.shared.notices.clear_origin(Origin::Settings);
         self.shared.persist_gui();
         self.settings.reset_for_profile();
         let close_editor = self.close_projector_editor_window();
@@ -794,6 +795,7 @@ impl App {
                 }
                 if Some(id) == self.settings_id {
                     self.settings_id = None;
+                    self.shared.notices.clear_origin(Origin::Settings);
                     // The editor belongs to Settings; closing Settings closes
                     // it too and keeps the pending edits in the tab.
                     return self.close_settings_and_editor();
@@ -846,6 +848,7 @@ impl App {
                 if self.settings_id.is_some() {
                     return Task::none();
                 }
+                self.shared.notices.clear_origin(Origin::Settings);
                 let settings = settings_window_settings();
                 self.shared.settings_width = settings.size.width;
                 if self.shared.gui.float_window {
@@ -891,10 +894,13 @@ impl App {
                 }
                 core_tasks(&self.shared.profile)
             }
-            Message::Refresh => Task::batch([
-                core_tasks(&self.shared.profile),
-                settings::tasks(&self.shared.profile),
-            ]),
+            Message::Refresh => {
+                self.shared.notices.clear_tab_notices();
+                Task::batch([
+                    core_tasks(&self.shared.profile),
+                    settings::tasks(&self.shared.profile),
+                ])
+            }
             Message::RefreshInputAfterSession { profile } => {
                 if profile != self.shared.profile {
                     return Task::none();
@@ -963,6 +969,9 @@ impl App {
             Message::JarsLoaded(result) => match result {
                 Ok(jars) => {
                     self.shared.resolve(Origin::Main, "jars");
+                    self.shared
+                        .notices
+                        .clear_place(Place::SettingsTab(SettingsTab::Tools));
                     self.shared.jars = Some(jars);
                     Task::none()
                 }
@@ -1908,5 +1917,49 @@ mod tests {
             size,
             Some(size_pixels(compact_main_size(QuickLaunchBar::Expanded, 5)))
         );
+    }
+
+    #[test]
+    fn reopening_settings_clears_stale_error_banners_and_keeps_main_notices() {
+        let mut app = App::default();
+        app.shared.notify(
+            Level::Error,
+            Origin::Main,
+            Place::Toast,
+            "main.keep",
+            "Main error stays.",
+            None,
+        );
+        let _ = app.update(Message::OpenSettings);
+        let id = app.settings_id.expect("settings window id");
+        let _ = app.update(Message::Settings(settings::Message::SwitchTab(
+            SettingsTab::Programs,
+        )));
+        let _ = app.update(Message::Settings(settings::Message::ProgramsTab(
+            settings::programs_tab::Message::ProgramAdd,
+        )));
+        assert!(
+            app.shared
+                .notices
+                .in_window(Origin::Settings)
+                .next()
+                .is_some(),
+            "{}",
+            app.shared.error_text()
+        );
+
+        let _ = app.update(Message::WindowClosed(id));
+        let _ = app.update(Message::OpenSettings);
+
+        assert!(
+            app.shared
+                .notices
+                .in_window(Origin::Settings)
+                .next()
+                .is_none(),
+            "stale settings notices returned: {}",
+            app.shared.error_text()
+        );
+        assert!(app.shared.error_text().contains("Main error stays."));
     }
 }
