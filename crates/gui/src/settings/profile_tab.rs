@@ -576,53 +576,60 @@ impl Tab {
             );
         }
 
-        let profiles_card = card(
-            column![
-                profiles_header,
-                list,
-                color_row,
-                rule::horizontal(1),
-                row![
-                    text_input("New profile name", &self.new_profile)
-                        .on_input(Message::NewProfileName)
-                        .width(Length::Fixed(240.0)),
-                    tip(
-                        button(text("Create"))
-                            .on_press(Message::CreateProfile)
-                            .style(style::primary_button),
-                        "Create a new profile with the entered name.",
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                row![
-                    text_input("Duplicate current as", &self.duplicate_name)
-                        .on_input(Message::DuplicateName)
-                        .width(Length::Fixed(240.0)),
-                    tip(
-                        button(text("Duplicate"))
-                            .on_press(Message::DuplicateProfile)
-                            .style(style::secondary_button),
-                        "Copy the current profile under the entered name.",
-                    ),
-                    tip(
-                        button(text("Set default"))
-                            .on_press(Message::SetDefaultProfile)
-                            .style(style::secondary_button),
-                        "Use this profile when the GUI starts.",
-                    ),
-                    delete_button(
-                        "Delete the current profile after confirmation.",
-                        Message::RequestDeleteProfile,
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(12),
-        );
+        let create_row = row![
+            text_input("New profile name", &self.new_profile)
+                .on_input(Message::NewProfileName)
+                .width(Length::Fixed(240.0)),
+            tip(
+                button(text("Create"))
+                    .on_press(Message::CreateProfile)
+                    .style(style::primary_button),
+                "Create a new profile with the entered name.",
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let mut profiles_content = column![profiles_header, list].spacing(12);
+        if shared.profiles.is_empty() {
+            profiles_content = profiles_content.push(rule::horizontal(1)).push(create_row);
+        } else {
+            profiles_content = profiles_content
+                .push(color_row)
+                .push(rule::horizontal(1))
+                .push(create_row)
+                .push(
+                    row![
+                        text_input("Duplicate current as", &self.duplicate_name)
+                            .on_input(Message::DuplicateName)
+                            .width(Length::Fixed(240.0)),
+                        tip(
+                            button(text("Duplicate"))
+                                .on_press(Message::DuplicateProfile)
+                                .style(style::secondary_button),
+                            "Copy the current profile under the entered name.",
+                        ),
+                        tip(
+                            button(text("Set default"))
+                                .on_press(Message::SetDefaultProfile)
+                                .style(style::secondary_button),
+                            "Use this profile when the GUI starts.",
+                        ),
+                        delete_button(
+                            "Delete the current profile after confirmation.",
+                            Message::RequestDeleteProfile,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+        }
+        let profiles_card = card(profiles_content);
 
         let config_card = match &data.config {
+            _ if shared.no_profile() => card(column![
+                text("Minecraft launcher").size(17),
+                t_muted("Create a profile to configure the Minecraft launcher.").size(12),
+            ]),
             Some(profile) => {
                 let backend = self.launcher_backend(data);
                 let options = self.instance_options();

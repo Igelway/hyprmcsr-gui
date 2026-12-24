@@ -115,6 +115,17 @@ impl Main {
                 Task::done(app::Message::QuickLaunchHover(hovered))
             }
             Message::StartSession => {
+                if shared.no_profile() {
+                    shared.notify(
+                        Level::Warning,
+                        Origin::Main,
+                        Place::Toast,
+                        "profile.required",
+                        "Create a profile in Settings before starting a session.",
+                        None,
+                    );
+                    return Task::none();
+                }
                 if shared.locked() {
                     return shared.fail_main(
                         Place::Toast,
@@ -158,7 +169,11 @@ impl Main {
                 )
             }
             Message::StartMinecraft => {
-                if shared.busy || shared.minecraft_starting.is_some() || !shared.locked() {
+                if shared.no_profile()
+                    || shared.busy
+                    || shared.minecraft_starting.is_some()
+                    || !shared.locked()
+                {
                     return Task::none();
                 }
                 shared.busy = true;
@@ -281,6 +296,9 @@ impl Main {
                 }
             }
             Message::RunJar(name) => {
+                if shared.no_profile() {
+                    return Task::none();
+                }
                 shared.busy = true;
                 let launch_name = name.clone();
                 app::rpc_task(
@@ -562,7 +580,8 @@ fn header<'a>(shared: &'a Shared, running: bool) -> Element<'a, Message> {
 }
 
 fn start_button(shared: &Shared, color: Option<style::ProfileColor>) -> Element<'_, Message> {
-    let enabled = !shared.busy;
+    let no_profile = shared.no_profile();
+    let enabled = !shared.busy && !no_profile;
     let content = row![
         icons::image::<Message>(Icon::Play, 18.0, if enabled { 1.0 } else { 0.38 }),
         text("Start session").size(17).font(font_semibold()),
@@ -581,7 +600,11 @@ fn start_button(shared: &Shared, color: Option<style::ProfileColor>) -> Element<
     };
     tip(
         button,
-        "Apply binds, monitors and tools for the selected profile.",
+        if no_profile {
+            "Create a profile in Settings first."
+        } else {
+            "Apply binds, monitors and tools for the selected profile."
+        },
     )
 }
 
@@ -698,7 +721,7 @@ fn minecraft_tile(shared: &Shared, compact: bool) -> Element<'_, Message> {
 }
 
 fn tool_tile<'a>(tool: &QuickTool, shared: &Shared, compact: bool) -> Element<'a, Message> {
-    let enabled = !shared.busy;
+    let enabled = !shared.busy && !shared.no_profile();
     let hint = match &tool.slug {
         Some(slug) => format!("{}\n{}", tool.name, slug),
         None => tool.name.clone(),
@@ -1122,6 +1145,24 @@ fn compact_notice<'a>(notice: &'a notice::Notice, shared: &'a Shared) -> Element
 }
 
 fn quick_card<'a>(shared: &'a Shared, running: bool) -> Element<'a, Message> {
+    if shared.no_profile() {
+        return container(
+            column![
+                text("Quick launch").size(19).font(font_medium()),
+                t_muted("Create a profile in Settings to use Quick launch.").size(12),
+            ]
+            .spacing(14),
+        )
+        .padding(Padding {
+            top: 16.0,
+            right: 20.0,
+            bottom: 20.0,
+            left: 20.0,
+        })
+        .width(Fill)
+        .style(style::card)
+        .into();
+    }
     let tools = repositories(shared);
     let mut tiles = row![minecraft_tile(shared, false)]
         .spacing(10)
@@ -1169,6 +1210,17 @@ fn quick_card<'a>(shared: &'a Shared, running: bool) -> Element<'a, Message> {
         .into()
 }
 
+pub(crate) fn status_heading(shared: &Shared) -> &'static str {
+    if shared.no_profile() {
+        return "Stopped";
+    }
+    shared
+        .status
+        .as_ref()
+        .map(|status| status.session_label())
+        .unwrap_or("Connecting…")
+}
+
 pub fn view(shared: &Shared) -> Element<'_, Message> {
     let running = shared.locked();
     if running && shared.gui.compact_main_window {
@@ -1178,14 +1230,14 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
     let color = profile_color(shared);
     let (status_label, dot_color) = match shared.status.as_ref() {
         Some(status) => (
-            status.session_label().to_string(),
+            status_heading(shared).to_string(),
             if status.running() {
                 style::ok()
             } else {
                 style::muted()
             },
         ),
-        None => ("Connecting…".to_string(), style::muted()),
+        None => (status_heading(shared).to_string(), style::muted()),
     };
 
     let big = text(status_label).size(25).font(font_medium());
@@ -1195,7 +1247,16 @@ pub fn view(shared: &Shared) -> Element<'_, Message> {
         .into();
 
     let mut hero_main = column![title].spacing(4);
-    if !running {
+    if !running && shared.no_profile() {
+        hero_main = hero_main.push(
+            container(t_muted("No profile yet. Open Settings to create one.").size(13)).padding(
+                Padding {
+                    left: 23.0,
+                    ..Padding::ZERO
+                },
+            ),
+        );
+    } else if !running {
         hero_main = hero_main.push(
             container(
                 row![
